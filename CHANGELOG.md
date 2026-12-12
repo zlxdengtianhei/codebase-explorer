@@ -27,10 +27,13 @@ output reachable.
   fits a file that shrank, `source` and `query` now stop with an error that points to
   `cbe stale`.
 - **Effect on 4.0.0 users:** readers and coding agents that looked code up through `cbe` read
-  whole classes and files where they asked for a few lines. On our 87-question reader benchmark
-  81 of 658 `cbe` calls returned more than 20 KB (the largest 67 KB), which inflated the
-  readers' token counts reported for 4.0.0. The maps themselves (pages, catalogue, explanations)
-  are unchanged and need no regeneration.
+  whole classes and files where they asked for a few lines. Replaying the 930 `cbe` calls of the
+  first round of our 87-question reader benchmark (no model call): 6 printed more than 20 KB
+  with 4.0.0 (the largest 44 KB) and 2 with 4.0.1, both a `query` of a long function or of one
+  with many callers; in all, 4.0.1 printed 10% fewer bytes. On 50 random segment IDs from 12
+  repositories, 4.0.1 printed the same lines as 3.3.0 for all 50 (685 lines), 4.0.0 for 1
+  (8,474 lines). The maps themselves (pages, catalogue, explanations) are unchanged and need no
+  regeneration.
 
 ### Other changes
 
