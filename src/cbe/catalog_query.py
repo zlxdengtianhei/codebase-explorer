@@ -89,8 +89,9 @@ def _resolve_member_target(catalog: dict[str, Any], raw_target: str) -> tuple[st
             owner_cls, member = scope.rsplit(".", 1)
             for candidate_kind in ("class", "interface", "type"):
                 owner_id = f"{rel}::{candidate_kind}::{owner_cls}"
-                if owner_id in catalog.get("symbols", {}):
-                    return owner_id, member
+                for owner in (owner_id, f"{owner_id}::s0"):  # a long class is cut into segments
+                    if owner in catalog.get("symbols", {}):
+                        return owner, member
             if rel in catalog.get("files", {}):
                 return rel, scope
         return None
@@ -625,7 +626,7 @@ def query(
 
     # Single-hop live workspace source slice + verify_facts + query_consumer guidance
     has_source_target = bool(record.get("ranges") or record.get("file") or member_name)
-    is_file = symbol_id in catalog["files"] and symbol_id not in catalog["symbols"]
+    is_file = symbol_id in catalog["files"] and symbol_id not in catalog["symbols"] and not member_name
     if is_file and not whole_file:
         nlines = (catalog.get("inventory", {}).get(symbol_id) or {}).get("nlines")
         record["source_hint"] = (f"whole file not printed{f' ({nlines} lines)' if nlines else ''}; "

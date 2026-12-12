@@ -127,3 +127,18 @@ def test_find_shows_a_unit_once(tmp_path: Path) -> None:
 def test_languages_say_which_call_graphs_we_checked(name: str, status: str) -> None:
     langs = {row["name"]: row for row in grammars.available_languages()["languages"]}
     assert langs[name]["call_graph"]["status"] == status
+
+
+def test_member_of_a_segmented_class_slices_the_member(tmp_path: Path) -> None:
+    repo, run, ids = _make_run(tmp_path)
+    record = catalog_query.query(run, f"{PATH}::variable::Engine.LIMIT")
+    assert record["id"] == ids["seg"] and record["member_target"]
+    (slc,) = record["live_source"]
+    assert slc["text"].strip() == "LIMIT = 3" and slc["match_kind"] == "class_attribute"
+
+
+def test_member_resolved_to_a_file_keeps_its_slice(tmp_path: Path) -> None:
+    repo, run, ids = _make_run(tmp_path)
+    record = catalog_query.query(run, f"{PATH}::method::Missing.step_7")
+    assert record["id"] == PATH and not record.get("source_hint")
+    assert any("def step_7" in s["text"] for s in record["live_source"])

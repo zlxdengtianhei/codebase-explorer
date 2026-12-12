@@ -19,6 +19,10 @@ output reachable.
 - **A file path printed the whole file.** `cbe source --id FILE` and `cbe query FILE` now list
   the file's units with their lines; `cbe source --id FILE --whole-file` prints the file. A
   file with a single unit prints that unit. The live file must exist either way.
+- **A member of a long class fell back to its file.** `cbe query path::method::Class.member`
+  for a class cut into segments did not find the class (its ID ends in `::s0`) and answered
+  with the whole file's list of units around the member's lines (44 KB on one tox query). Now
+  it answers with the class's explanation and the member's lines.
 - **A range outside the live file printed the whole file.** When a recorded range no longer
   fits a file that shrank, `source` and `query` now stop with an error that points to
   `cbe stale`.
