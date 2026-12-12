@@ -76,7 +76,8 @@ def test_source_uses_frozen_bytes_and_rejects_corruption_without_stdout(tmp_path
         assert cli.main(["source", "--run-dir", str(run), "--id", uid, "--context", "1"]) == 0
         assert "pkg/jobs.py:L" in capsys.readouterr().out
     (tmp_path / "repo/pkg/jobs.py").write_text("LIVE FILE CHANGED\n", encoding="utf-8")
-    assert cli.main(["source", "--run-dir", str(run), "--id", "pkg/jobs.py"]) == 0
+    # 4.0.1: a file ID lists its units; the whole file only with --whole-file.
+    assert cli.main(["source", "--run-dir", str(run), "--id", "pkg/jobs.py", "--whole-file"]) == 0
     printed = capsys.readouterr().out
     assert "LIVE FILE CHANGED" in printed and "negative" not in printed
     # Removing the live file MUST raise SourceUnavailableError (no silent fallback to context.json!)

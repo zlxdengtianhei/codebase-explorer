@@ -1,5 +1,45 @@
 # Changelog
 
+## 4.0.1 (2026-12-12)
+
+A fix release: `cbe source` and `cbe query` printed far more code than the ID asked for. A lookup
+prints the lines 3.3.0 printed again; the one new switch, `--whole-file`, keeps the old whole-file
+output reachable.
+
+### What 4.0.0 did wrong, and what it cost
+
+- **A segment ID printed its whole class.** A long class is cut into segments (IDs ending in
+  `::s0`, `::s1`, …). 4.0.0 parsed the live file again, found the declaration by name and
+  printed all of it: on a benchmark repository, `src/core/core.controller.js::class::Chart::s0` (lines
+  103–112 in the map) printed the whole 1,160-line class with `source` and 1,241 lines with
+  `query`; 3.3.0 printed lines 103–112. Now a segment prints its own lines. While the file is
+  unchanged since the map was made (same SHA-256 as in the catalogue), any ID prints
+  exactly the lines the map recorded, as 3.3.0 did; when the file changed, the symbol is found
+  again in the live file as in 4.0.0, and a segment moves with its class.
+- **A file path printed the whole file.** `cbe source --id FILE` and `cbe query FILE` now list
+  the file's units with their lines; `cbe source --id FILE --whole-file` prints the file. A
+  file with a single unit prints that unit. The live file must exist either way.
+- **A range outside the live file printed the whole file.** When a recorded range no longer
+  fits a file that shrank, `source` and `query` now stop with an error that points to
+  `cbe stale`.
+- **Effect on 4.0.0 users:** readers and coding agents that looked code up through `cbe` read
+  whole classes and files where they asked for a few lines. On our 87-question reader benchmark
+  81 of 658 `cbe` calls returned more than 20 KB (the largest 67 KB), which inflated the
+  readers' token counts reported for 4.0.0. The maps themselves (pages, catalogue, explanations)
+  are unchanged and need no regeneration.
+
+### Other changes
+
+- `cbe find` shows a unit once: a match whose symbol belongs to a unit already listed (another
+  segment of the same class, a member folded into it) is left out.
+- `cbe languages` reports `call_graph: works` only for the languages whose codegraph graphs we
+  have checked on real repositories (C, Python, JavaScript, TypeScript, Go, Rust, C#) and
+  `untested` for the rest of codegraph's list (C++, Java, Ruby, PHP, Kotlin, Swift, TSX).
+- README: CodeWiki 2.0 also updates incrementally; CBE's update is smaller in absolute tokens.
+  The −3.8-point result against CodeWiki 2.0 on the four rubric-scored repositories is for CBE
+  without `--build-page`. `docs/reference.md` no longer shows a 3.x ID. Two source comments that
+  pointed at an internal review file are gone.
+
 ## 4.0.0 (2026-12-12)
 
 4.0 replaces the code graph, reads source for lookups from the working tree, and updates a map

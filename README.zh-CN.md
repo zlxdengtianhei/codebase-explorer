@@ -14,7 +14,7 @@ https://github.com/zlxdengtianhei/codebase-explorer/releases/download/walkthroug
 
 文件树只告诉你文件在哪，不告诉你每一块是干什么的。CBE 把仓库读一遍，给每个函数、方法和类写一段短讲解，再只拿这些讲解、一层一层聚成树：整个仓是干什么的、有哪几个系统、每个系统里的模块、模块里的函数。页面上放的是文字；签名、调用边和源码行用三条命令查，所以页面短，事实准。人从顶往下读这张地图；编码 agent 从 `docs/INDEX.md` 起，按名字查。
 
-**花多少、哪些没做得更好。** 和 CodeWiki 2.0 用同一个模型（DeepSeek V4.1 Flash）、在同样 12 个仓上各生成一次，CBE 的花费约为它的十二分之一（2.65 对 31.00 美元，两边按同一张假设价表折算，不是账单），每仓用时 4—25 分钟，CodeWiki 2.0 是 38 分钟到 4 小时 18 分。代码有了新提交后，`--update` 更新地图花的 token 中位数是全量重生成的 22%（8 个仓，上游真实提交）。没有证据表明地图让回答更好：读者答 87 道关于代码的题，给 CBE 的页、给 CodeWiki 2.0 的页、只给源码，三者的得分在起伏之内分不出；在 CodeWikiBench 上 CBE 比 CodeWiki 2.0 低 3.8 分（满分 100），缺的多是构建、打包和安装。每个数的条件见[效果怎样](#效果怎样)与[成本](#成本)。
+**花多少、哪些没做得更好。** 和 CodeWiki 2.0 用同一个模型（DeepSeek V4.1 Flash）、在同样 12 个仓上各生成一次，CBE 的花费约为它的十二分之一（2.65 对 31.00 美元，两边按同一张假设价表折算，不是账单），每仓用时 4—25 分钟，CodeWiki 2.0 是 38 分钟到 4 小时 18 分。代码有了新提交后，`--update` 更新地图花的 token 中位数是全量重生成的 22%（8 个仓，上游真实提交）。CodeWiki 2.0 也有增量更新，占它自己全量的比例和 CBE 相近；CBE 赢在绝对量，因为它的全量本来就小（3 个仓上：42k 对 248k、33k 对 1.59M、81k 对 5.91M token）。没有证据表明地图让回答更好：读者答 87 道关于代码的题，给 CBE 的页、给 CodeWiki 2.0 的页、只给源码，三者的得分在起伏之内分不出；在 CodeWikiBench 上 CBE（没开 `--build-page`）比 CodeWiki 2.0 低 3.8 分（满分 100），缺的多是构建、打包和安装。每个数的条件见[效果怎样](#效果怎样)与[成本](#成本)。
 
 **想试一下：** `uv tool install codebase-explorer`（需要 Python 3.12 或 3.13）。然后二选一：在 Claude Code 里用你自己的订阅生成；或在命令行接任意 OpenAI 兼容的端点生成（模型用 `--model` 指定）。步骤见[快速上手](#快速上手)。
 
@@ -205,7 +205,7 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 **4.0：对 CodeWiki 2.0、对不给地图。** 两边生成都用 DeepSeek V4.1 Flash、同一批仓；每个比较都逐题成对，95% 区间来自按仓分层的 10,000 次自助抽样。区间跨 0 的，我们就说分不出。
 
 - **读者答题：CBE、CodeWiki 2.0、只给源码，三者分不出。** 8 个仓 87 道题（SWE-QA-Pro 45 道、RepoProbe 26 道、为这次测试写的 16 道），每题在一个新会话里由两家读者模型（Mistral Large 4 与 Qwen3.8 Flash，最多 20 次工具调用）回答；读者都能读源码，按臂另给 CBE 的页与命令，或 CodeWiki 2.0 的页；两家判官模型（GLM 5.3 Flash 与 MiMo v2.6 Flash）对照要点打分。CBE 减 CodeWiki 2.0：+0.010 [−0.030, +0.053] 与 −0.002 [−0.037, +0.031]（分值 0—1）；CBE 减只给源码：+0.020 [−0.017, +0.060] 与 +0.008 [−0.031, +0.045]；只给页、不给命令，减 CodeWiki 2.0：+0.019 [−0.015, +0.057] 与 −0.023 [−0.056, +0.011]。读者读进的 token 也分不出（CBE ÷ CodeWiki 2.0：0.98 [0.85, 1.14] 与 1.10 [0.93, 1.32]）。一个可能的原因：不管给了什么，读者在 97%—100% 的会话里都打开了源码，页面只占它读进内容的一小块。第二轮把 `cbe find` 的输出缩短、在进门页写明“先用 `cbe` 定位、读切片”，结果同样分不出。
-- **CodeWikiBench：CBE 比 CodeWiki 2.0 低。** 在 Chart.js、graphrag、marktext、FluentValidation 上，两边输入都删掉 README 和 `docs/`，两位判官（GLM 5.3 Flash 与 Mistral Large 4），CBE 减 CodeWiki 2.0 为 −3.80 [−6.65, −1.37] 分（满分 100；两位判官各 −2.82 与 −4.78），大于判官重判的起伏（1.7）和重生成的起伏（0.75）。丢的 rubric 条目多是构建、打包、发布、安装和集成，其次是 graphrag 的几种检索策略与提示词、FluentValidation 的异步与本地化。判官判为讲到的 20 条 CBE 条目回源码核，17 条讲对。
+- **CodeWikiBench：CBE 比 CodeWiki 2.0 低。** 在 Chart.js、graphrag、marktext、FluentValidation 上，两边输入都删掉 README 和 `docs/`，CBE 一边是没开 `--build-page` 的页，两位判官（GLM 5.3 Flash 与 Mistral Large 4），CBE 减 CodeWiki 2.0 为 −3.80 [−6.65, −1.37] 分（满分 100；两位判官各 −2.82 与 −4.78），大于判官重判的起伏（1.7）和重生成的起伏（0.75）。丢的 rubric 条目多是构建、打包、发布、安装和集成，其次是 graphrag 的几种检索策略与提示词、FluentValidation 的异步与本地化。判官判为讲到的 20 条 CBE 条目回源码核，17 条讲对。
 - **提交之后更新**花的 token 中位数是全量重生成的 0.217，见[代码改了之后更新地图](#代码改了之后更新地图)。
 - **对 3.3.0：两个方向都量不出差别。** 同样 4 个 CodeWikiBench 仓（删掉 README 与 `docs/`；DeepSeek V4.1 Flash；判官 GLM 5.3 Flash 与 MiMo v2.6 Flash，0—100），4.0 减 3.3.0 两家判官平均 +2.23 [−0.80, +5.60]（GLM +2.11，MiMo +2.34）。3.3.0 用 Joern 建图（marktext 上 Joern 图失败，改为不带图），两边各生成一次。读者答题上，87 题 4.0 减 3.3.0 是 +0.016 [−0.022, +0.057]（Mistral Large 4）和 −0.005 [−0.043, +0.033]（Qwen 3.8 Flash）。
 
@@ -245,13 +245,13 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 
 - **codegraph 会往你的仓里写东西。** 它把索引放在仓根的 `.codegraph/`（自带 `.gitignore`）；`--full` 删掉重建。CBE 运行它时关掉遥测（`CODEGRAPH_TELEMETRY=0`、`DO_NOT_TRACK=1`），只传一份精简的环境变量。codebase-memory-mcp 的索引放在仓外的 `~/.cache/cbe/cbm-cache`。
 - **图里每条边都是后端连上了的。** 连不到仓内目标的调用直接不记，不标成“未解析”，所以没有边不等于没有调用。三个后端都不导出控制流和数据流。
-- **语言。** `cbe languages` 对 CBE 能解析的每种语言都报 `call_graph: works`、后端 `codegraph`，这是 codegraph 自己的语言清单。我们用 codegraph 在真实仓上建过、没有 diagnostics 的语言是 Python、JavaScript、TypeScript、Go、Rust 和 C#（13 个仓），另有 cJSON 的 4 个 C 文件（[docs/reference.md](docs/reference.md#worked-example-cjson-step-by-step) 的工作示例）。C++、Java、Ruby、PHP、Kotlin、Swift 和 TSX 我们还没在真实仓上用 codegraph 核过。
+- **语言。** `cbe languages` 只对下面我们核过的语言报 `call_graph: works`、后端 `codegraph`，codegraph 语言清单里其余的语言报 `untested`。我们用 codegraph 在真实仓上建过、没有 diagnostics 的语言是 Python、JavaScript、TypeScript、Go、Rust 和 C#（13 个仓），另有 cJSON 的 4 个 C 文件（[docs/reference.md](docs/reference.md#worked-example-cjson-step-by-step) 的工作示例）。C++、Java、Ruby、PHP、Kotlin、Swift 和 TSX 我们还没在真实仓上用 codegraph 核过。
 
 不管用哪个图后端，每种语言的解析和切块都照常。默认安装加两个 extras 带 13 种语言的 tree-sitter 语法。图命令和选项的细节：[docs/reference.md](docs/reference.md#code-graph-backends)。代码图是什么、CBE 用哪些、为什么：[docs/code-graphs.zh-CN.md](docs/code-graphs.zh-CN.md)。
 
 ## 已知限制
 
-- **没有证据表明地图让回答更好。** 对 CodeWiki 2.0、对只给源码，读者的得分和读进的 token 都分不出（见[效果怎样](#效果怎样)）。在 CodeWikiBench 上 CBE 比 CodeWiki 2.0 低 3.8 分，缺的多是构建、打包和安装。
+- **没有证据表明地图让回答更好。** 对 CodeWiki 2.0、对只给源码，读者的得分和读进的 token 都分不出（见[效果怎样](#效果怎样)）。在 CodeWikiBench 上 CBE（没开 `--build-page`）比 CodeWiki 2.0 低 3.8 分，缺的多是构建、打包和安装。
 - **宿主路会把源码读两遍。** 在编码 agent 里，子代理为了写讲解自己读源码文件，CBE 只数自己发的提示词；上面 1.61 与 1.51 是 API 路的读数。3.0 的宿主运行因此没有 `source_read_tokens`。那边诚实的数是宿主记的提示词总量，它比 2.3.0 少一半。
 - **关掉思考对讲解质量的影响没测。** CBE 让子代理用宿主能开的最低思考强度写讲解，宿主允许就关掉思考；分层与总览两类任务给宿主的低档。开思考时讲解质量怎样，我们没有 A/B 读数。
 - **`cbe source` 与 `cbe query` 读的是工作区。** 它们打印文件此刻的内容，靠重新解析找到符号；代码在那次运行之后改过的话，讲解可能还在讲旧代码（`cbe stale` 列出哪些）。它们要仓库在磁盘上：发布的示例只有在你用 `--repo` 指向那个仓的 checkout 时才打印源码；`cbe query --docs-only` 只读目录。

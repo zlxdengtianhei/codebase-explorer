@@ -305,7 +305,10 @@ def format_ranges(ranges: list[dict]) -> str:
 
 
 def find(run_dir: Path, term: str, limit: int = 25) -> list[dict[str, Any]]:
-    """Locate matches; detailed evidence stays behind query."""
+    """Locate matches; detailed evidence stays behind query.
+
+    A unit shows once: a match whose symbol belongs to a unit already listed (another
+    segment of the same class, a member folded into it) is left out."""
     from cbe.records import summary_sentence
 
     catalog = query_catalog(run_dir)
@@ -338,7 +341,13 @@ def find(run_dir: Path, term: str, limit: int = 25) -> list[dict[str, Any]]:
     results.sort(key=lambda row: (0 if needle in {row["id"].casefold(), row["name"].casefold(),
                                                   str(catalog["symbols"].get(row["id"], {}).get("display_name", "")).casefold()}
                                  else 1))
-    return results[:limit]
+    rows, units_seen = [], set()
+    for row in results:
+        unit = (catalog["symbols"].get(row["id"]) or {}).get("unit") or row["id"]
+        if unit not in units_seen:
+            units_seen.add(unit)
+            rows.append(row)
+    return rows[:limit]
 
 
 def find_text(results: list[dict]) -> str:
@@ -399,9 +408,14 @@ def _slice_record_live(
     member_name: str | None = None,
     context_lines: int = 0,
     snap: dict[str, Any] | None = None,
+    inventory: dict[str, Any] | None = None,
 ) -> list[LiveSlice]:
-    """Slice live workspace source for ``record`` (supports class attributes, declarations, files)."""
+    """Slice live workspace source for ``record`` (supports class attributes, declarations, files).
+
+    ``inventory`` is the catalogue's per-file inventory: its SHA-256 tells whether the live
+    file is the one the map was made from, and its symbol lines give a segment's origin."""
     snap = snap or {}
+    inventory = inventory or {}
     ranges = record.get("ranges") or []
     slices: list[LiveSlice] = []
     if not ranges:
@@ -439,11 +453,11 @@ def _slice_record_live(
     for row in ranges:
         rel_path = row["path"]
         raw_lines = [(int(a), int(b)) for a, b in (row.get("lines") or [])]
-        if is_file_query:
+        if is_file_query:  # --whole-file: the live file as it is now, however long
             live = live_slice.slice_live_source(
                 live_repo,
                 rel_path,
-                fallback_lines=raw_lines or None,
+                fallback_lines=None,
                 context_lines=context_lines,
                 snapshot_commit=snap.get("snapshot_commit"),
                 planned_at=snap.get("planned_at"),
@@ -470,18 +484,44 @@ def _slice_record_live(
                     planned_at=snap.get("planned_at"),
                 ))
         else:
-            live = live_slice.slice_live_source(
-                live_repo,
-                rel_path,
-                canonical_key=symbol_id,
-                symbol_name=record.get("display_name") or record.get("name"),
-                fallback_lines=raw_lines or None,
-                context_lines=context_lines,
-                snapshot_commit=snap.get("snapshot_commit"),
-                planned_at=snap.get("planned_at"),
-            )
-            slices.append(live)
+            entry = inventory.get(rel_path) or {}
+            origin = None
+            if live_slice.SEGMENT_SUFFIX.search(symbol_id):
+                base = live_slice.SEGMENT_SUFFIX.sub("", symbol_id)
+                starts = [int(lines[0][0]) for sym in entry.get("symbols") or []
+                          if live_slice.SEGMENT_SUFFIX.sub("", str(sym.get("id", ""))) == base
+                          for lines in [sym.get("lines") or []] if lines]
+                origin = min(starts) if starts else None
+            # One slice per recorded span (3.3.0 printed each span, not the gap between them);
+            # a changed file can resolve several spans to one declaration, printed once.
+            for span in [[span] for span in _merged_spans(raw_lines)] or [[]]:
+                live = live_slice.slice_live_source(
+                    live_repo,
+                    rel_path,
+                    canonical_key=symbol_id,
+                    symbol_name=record.get("display_name") or record.get("name"),
+                    fallback_lines=span or None,
+                    context_lines=context_lines,
+                    snapshot_commit=snap.get("snapshot_commit"),
+                    planned_at=snap.get("planned_at"),
+                    recorded_sha256=entry.get("sha256"),
+                    segment_origin=origin,
+                )
+                if not any((s.rel_path, s.start_line, s.end_line) == (live.rel_path, live.start_line, live.end_line)
+                           for s in slices):
+                    slices.append(live)
     return slices
+
+
+def _merged_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Sorted spans with overlapping or adjacent ones joined."""
+    merged: list[list[int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return [(a, b) for a, b in merged]
 
 
 def query(
@@ -492,11 +532,14 @@ def query(
     repo: Path | None = None,
     docs_only: bool = False,
     context_lines: int = 0,
+    whole_file: bool = False,
 ) -> dict[str, Any]:
     """Single-hop closed-loop query: explanation + live workspace source slice + fact check + 1-hop neighbors.
 
     Pass ``repo`` to slice live workspace source (or omit to use the run's recorded repo).
     Pass ``docs_only=True`` to inspect explanations without touching the workspace.
+    A file ID lists the file's units and symbols with their lines; its whole text is read
+    only with ``whole_file=True``.
     NEVER silently falls back to frozen ``context.json`` source text: missing/inaccessible
     repo or source files raise ``SourceUnavailableError``.
     """
@@ -582,6 +625,13 @@ def query(
 
     # Single-hop live workspace source slice + verify_facts + query_consumer guidance
     has_source_target = bool(record.get("ranges") or record.get("file") or member_name)
+    is_file = symbol_id in catalog["files"] and symbol_id not in catalog["symbols"]
+    if is_file and not whole_file:
+        nlines = (catalog.get("inventory", {}).get(symbol_id) or {}).get("nlines")
+        record["source_hint"] = (f"whole file not printed{f' ({nlines} lines)' if nlines else ''}; "
+                                 f"cbe source --id ID prints one listed unit; "
+                                 f"cbe source --id {symbol_id} --whole-file prints the file")
+        has_source_target = False
     is_published_catalog_only = (
         repo is None
         and not snap.get("repo")
@@ -601,7 +651,7 @@ def query(
         record["consumer_context"] = ctx
         return record
 
-    if repo is not None or has_source_target:
+    if has_source_target or (repo is not None and not is_file):
         live_repo = _resolve_live_repo(run_dir, repo, snap)
         slices = _slice_record_live(
             live_repo,
@@ -610,6 +660,7 @@ def query(
             member_name=member_name,
             context_lines=context_lines,
             snap=snap,
+            inventory=catalog.get("inventory") or {},
         )
         slice_dicts = [s.to_dict() for s in slices]
         fact_dict: dict[str, Any] | None = None
@@ -696,7 +747,7 @@ def query_text(record: dict) -> str:
         lines.append(f"check: names {', '.join(record['ungrounded'])}, not found in this unit's source")
     for field in ("dependencies", "depended_on_by", "signature", "signatures", "ranges", "summary", "explain", "extras",
                   "uncertainties", "relations", "reverse_relations", "piece_of", "siblings", "pieces", "folded_members",
-                  "internal_edge_counts", "facts", "units", "symbols", "notice"):
+                  "internal_edge_counts", "facts", "units", "symbols", "notice", "source_hint"):
         value = record.get(field)
         if not value or (field == "summary" and remainder != (record.get("explain") or "").strip()):
             continue
@@ -729,14 +780,37 @@ def query_text(record: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def source(run_dir: Path, object_id: str, context: int = 0, *, repo: Path | None = None) -> str:
-    """Return numbered live workspace source slices (NEVER falls back to frozen ``context.json``)."""
+def source(run_dir: Path, object_id: str, context: int = 0, *, repo: Path | None = None,
+           whole_file: bool = False) -> str:
+    """Return numbered live workspace source slices (NEVER falls back to frozen ``context.json``).
+
+    A file ID prints the file's units with their lines, not the file; ``whole_file`` prints
+    the file. A file with one unit or symbol in the map prints that one; a file with none
+    prints whole: there is nothing to list. The live file must exist in every case."""
     if context < 0:
         raise SemanticError("--context must be nonnegative")
     catalog = query_catalog(run_dir)
     snap = snapshot_metadata(run_dir, catalog)
     live_repo = _resolve_live_repo(run_dir, repo, snap)
-    record = query(run_dir, object_id, repo=live_repo, docs_only=False, context_lines=context)
+    record = query(run_dir, object_id, repo=live_repo, docs_only=False, context_lines=context,
+                   whole_file=whole_file)
+    if record.get("source_hint"):
+        rows = record.get("units") or record.get("symbols") or []
+        if not (live_repo / record["id"]).is_file():
+            raise SourceUnavailableError(
+                f"live source file not found in workspace: {live_repo / record['id']}",
+                repo_root=str(live_repo), rel_path=record["id"],
+                snapshot_commit=snap.get("snapshot_commit"), planned_at=snap.get("planned_at"),
+                reason="file_not_found")
+        if len(rows) == 1:
+            return source(run_dir, rows[0]["id"], context, repo=live_repo)
+        if rows:
+            head = [f"# resolved: {record['resolved_from']} -> {record['id']}"] if record.get("resolved_from") else []
+            head.append(f"# {record['id']}: {record['source_hint']}")
+            return "\n".join(head + [f"{row['id']} | {format_ranges(row['ranges'])} | {row['summary']}"
+                                     for row in rows]) + "\n"
+        record = query(run_dir, object_id, repo=live_repo, docs_only=False, context_lines=context,
+                       whole_file=True)
     live_slices = record.get("live_source") or []
     if not live_slices:
         raise SemanticError(f"no source ranges for: {object_id}")

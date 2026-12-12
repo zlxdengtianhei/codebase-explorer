@@ -13,7 +13,7 @@ cbe query --run-dir . --id 'cJSON.c::function::cJSON_InitHooks::5275'
 Real output from a scratch copy of this directory (first lines; paths replaced):
 ```text
 cJSON_InitHooks | cJSON.c::function::cJSON_InitHooks::5275 | function | cJSON.c:L209-L238 | Allocation hooks and item lifecycle. | match: id,members,signatures,signature,folded_members,name,display_n…
-CJSON_CDECL | cJSON.c::function::CJSON_CDECL::4238 | function | cJSON.c:L165-L168 | Allocation hooks and item lifecycle. | match: members,signatures,folded_members
+cJSON.h module code (L297–L306) | cJSON.h::module_residual::::16165 | module_region | cJSON.h:L297-L306 | Declares the array iteration macro and allocator entry points. | match: explain
 
 cJSON_InitHooks  cJSON.c::function::cJSON_InitHooks::5275
 signature: CJSON_PUBLIC(void) cJSON_InitHooks(cJSON_Hooks* hooks)

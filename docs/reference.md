@@ -21,7 +21,7 @@ cbe --version
 cbe languages
 ```
 
-`cbe --version` prints `cbe 4.0.0`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
+`cbe --version` prints `cbe 4.0.1`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
 
 The standard installation includes Tree-sitter grammars for C, C++, Python, JavaScript, TypeScript/TSX, Java, and Go. The `languages` extra adds Ruby, Rust, PHP, and C#; `languages-community` adds the community grammars for Kotlin and Swift:
 
@@ -80,7 +80,7 @@ On one small Python repository (`responses`, 4 source files) the three backends 
 
 Tree-sitter provides syntax and code boundaries. Calls, imports, inheritance and references come from the graph backend. Each graph records the backend and its version, input hashes, capabilities and diagnostics. A graph that does not match the current source is rejected when building a context.
 
-`cbe languages` reports `call_graph: {"status": "works", "backend": "codegraph"}` for every language CBE parses: that is codegraph's own language list, not a CBE measurement. We have built codegraph graphs with no diagnostics on real repositories in Python, JavaScript, TypeScript, Go, Rust and C# (13 repositories, 375 to 15,636 graph nodes), and on four C files of cJSON ([worked example](#worked-example-cjson-step-by-step)). We have not checked C++, Java, Ruby, PHP, Kotlin, Swift or TSX on a real repository with codegraph. Source parsing and chunking support every language in the table of [Install and inspect a repository](#install-and-inspect-a-repository) whatever the graph backend.
+`cbe languages` reports `call_graph: {"status": "works", "backend": "codegraph"}` only for the languages we have checked, and `"status": "untested"` for the rest of codegraph's own language list (C++, Java, Ruby, PHP, Kotlin, Swift, TSX). We have built codegraph graphs with no diagnostics on real repositories in Python, JavaScript, TypeScript, Go, Rust and C# (13 repositories, 375 to 15,636 graph nodes), and on four C files of cJSON ([worked example](#worked-example-cjson-step-by-step)). We have not checked C++, Java, Ruby, PHP, Kotlin, Swift or TSX on a real repository with codegraph. Source parsing and chunking support every language in the table of [Install and inspect a repository](#install-and-inspect-a-repository) whatever the graph backend.
 
 ```sh
 cbe graph setup --check
@@ -114,7 +114,7 @@ C/C++ include paths, macros, build configuration, and generated sources affect a
 
 `find` searches the catalogue and `query` returns one entry by exact ID. `find` reads only `catalog.json`, so it works on any rendered run, complete or partial, and on a published example, without a model call. `query` reads the catalogue too and adds the live source slice described below. `--run-dir` may be relative.
 
-`cbe find --run-dir RUN --term TEXT [--limit N] [--json]` matches TEXT, ignoring case, against every catalogue field of each symbol: its ID, name, explanation, signatures, relations and graph edges. Exact name or ID matches come first; the other rows keep catalogue order. `--limit` defaults to 25. A search without a match prints nothing and exits 0. For Python files it also matches the concrete facts the program reads from the syntax tree (parameter defaults, named constants, option tables, format templates, literal raises); a hit there shows `match: facts`, and `cbe query` prints the facts of a symbol. Other languages have no facts table. On a 4.0 run of cJSON (the [worked example](#worked-example-cjson-step-by-step) below; DeepSeek V4.1 Flash, codegraph graph):
+`cbe find --run-dir RUN --term TEXT [--limit N] [--json]` matches TEXT, ignoring case, against every catalogue field of each symbol: its ID, name, explanation, signatures, relations and graph edges. Exact name or ID matches come first; the other rows keep catalogue order. A unit shows once: a match whose symbol belongs to a unit already listed (another `::sN` segment of the same class, a member folded into it) is left out. `--limit` defaults to 25. A search without a match prints nothing and exits 0. For Python files it also matches the concrete facts the program reads from the syntax tree (parameter defaults, named constants, option tables, format templates, literal raises); a hit there shows `match: facts`, and `cbe query` prints the facts of a symbol. Other languages have no facts table. On a 4.0 run of cJSON (the [worked example](#worked-example-cjson-step-by-step) below; DeepSeek V4.1 Flash, codegraph graph):
 
 ```text
 $ cbe find --run-dir /absolute/path/to/run --term cJSON_Parse --limit 3
@@ -179,15 +179,14 @@ This group covers when request hooks run and how early returns, errors, and tear
 
 Query the `unit_id` to get the whole group, with all three members' ranges (`cJSON.c:L165-L168, cJSON.c:L169-L172, cJSON.c:L173-L176`). `grp:` IDs also appear in `find` results.
 
-**Index-only symbols.** A symbol with `"how": "index_only"` has no explanation page: no unit lists it, so CBE indexes it without prose and records a `reason` (for example `not explained; indexed without prose`). The text view prints that reason as `explain:`, and the JSON view has `"page": null` and the same `reason`. The example below is from an earlier run, where the model gave its own reason; the output shape is the same: The 4.0 cJSON run above has no index-only symbol; this example is from a 3.x run of the same files, when IDs still ended in a byte offset:
+**Index-only symbols.** A symbol with `"how": "index_only"` has no explanation page: no unit lists it, so CBE indexes it without prose and records a `reason` (for example `not explained; indexed without prose`). The text view prints that reason as `explain:`, and the JSON view has `"page": null` and the same `reason`. The 4.0 cJSON run above has no index-only symbol; this example is from a 4.0 run of docker-py (DeepSeek V4.1 Flash):
 
 ```text
-$ cbe query --run-dir /absolute/path/to/run --id 'cJSON.c::function::cast_away_const::54779'
-cast_away_const  cJSON.c::function::cast_away_const::54779
-signature: static void* cast_away_const(const void* string)
-ranges: cJSON.c:L2073-L2076
-explain: One-expression const cast helper, no behavior worth prose.
-internal_edge_counts: {'cfg': 3, 'dataflow': 9}
+$ cbe query --run-dir /absolute/path/to/run --docs-only --id 'tests/integration/client_test.py::module_region::ClientTest.client'
+client  tests/integration/client_test.py::module_region::ClientTest.client
+signature: client = docker.from_env(version=TEST_API_VERSION)
+ranges: tests/integration/client_test.py:L13-L13
+explain: not explained; indexed without prose
 ...
 ```
 
@@ -209,7 +208,7 @@ What it catches and what it does not, from a replay on the seven example runs (n
 
 In the curl evaluation, at an earlier version that required the flag forms, all 5 failed `find`/`query` commands of the answering agent returned 2: 4 passed the search term or unit ID as a positional argument, and 1 named an unknown unit ([Q-A: curl](../evaluation/README.md#q-a-curl-e5)).
 
-`cbe source --run-dir RUN --id ID [--repo PATH] [--context N]` prints the source behind an ID as the working tree has it now. Like `query`, it reads the repository recorded in the run (or `--repo PATH`), parses the file again and finds the symbol by name and scope, so the printed lines follow the code when lines above it moved. It never falls back to the frozen copy in `context.json`: when the repository or the file cannot be read it prints the reason and exits 2. On the cJSON run above:
+`cbe source --run-dir RUN --id ID [--repo PATH] [--context N] [--whole-file]` prints the source behind an ID as the working tree has it now. Like `query`, it reads the repository recorded in the run (or `--repo PATH`). While the file is byte for byte the one the map was made from, it prints the lines the map recorded for the ID; when the file changed, it parses the file again and finds the symbol by name and scope, so the printed lines follow the code when lines above it moved. A long class is cut into segments (IDs ending in `::s0`, `::s1`, …); a segment ID prints that segment's lines, never the whole class, and after a change it moves with its class. A file path prints the file's units with their lines, one per line, not the file (a file with a single unit prints that unit); `--whole-file` prints the whole file. `query` on a file path lists the same units and does not print the file either. It never falls back to the frozen copy in `context.json`: when the repository or the file cannot be read it prints the reason and exits 2. On the cJSON run above:
 
 ```text
 $ cbe source --run-dir /absolute/path/to/run --id 'cJSON.c::function::cJSON_Parse'
@@ -365,7 +364,7 @@ Four files of [cJSON](https://github.com/DaveGamble/cJSON) at commit `6d9f244`, 
 
    ```sh
    uv tool install codebase-explorer      # or: pipx install codebase-explorer; from a checkout: uv tool install --python 3.13 .
-   cbe --version    # prints: cbe 4.0.0
+   cbe --version    # prints: cbe 4.0.1
    cbe languages    # c, cpp, python, javascript, typescript, tsx, java and go show "available": true
    ```
 

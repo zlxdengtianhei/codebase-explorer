@@ -1,6 +1,6 @@
 """Multi-language live-source fact extraction and drift verification (Module 4).
 
-Closes VERDICT.md Risk 1 and the `.py`-only limitation of ``grounding.py`` /
+Lifts the `.py`-only limitation of ``grounding.py`` /
 ``concrete_facts.py``: uses CBE's installed ``tree-sitter`` grammars (Python,
 JavaScript, TypeScript, TSX, Go, Java, C, C++) to extract constants, class
 attributes, dictionary/object default entries (such as ``Flask.default_config``),

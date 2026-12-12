@@ -92,6 +92,9 @@ def _lookup_parsers(sub) -> None:
                           help="live workspace repository path (never falls back to frozen context.json)")
     source_p.add_argument("--context", type=int, default=0, metavar="N",
                           help="include N surrounding lines (nonnegative; default: 0)")
+    source_p.add_argument("--whole-file", action="store_true",
+                          help="with a file path: print the whole file (without it, a file path lists "
+                               "the file's units and their lines)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -558,7 +561,8 @@ def main(argv: list[str] | None = None) -> int:
             print(summary.to_json(), end="")
             return 0
         if args.command == "source":
-            print(source(args.run_dir, args.id, context=args.context, repo=args.repo), end="")
+            print(source(args.run_dir, args.id, context=args.context, repo=args.repo,
+                         whole_file=args.whole_file), end="")
             return 0
 
         if args.command == "find":

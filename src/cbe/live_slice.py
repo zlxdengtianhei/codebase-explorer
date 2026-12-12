@@ -1,9 +1,11 @@
 """Single-hop live workspace AST source slicing (Module 6).
 
-Eliminates frozen ``context.json`` fallback (VERDICT.md E2 & Risk 2 & Risk 4):
+Reads source from the live workspace, never from the frozen ``context.json``:
 - Always reads directly from the live workspace repository on disk.
-- Re-parses the live file with Tree-sitter so slices stay exact even after lines
-  are inserted/deleted above the symbol.
+- When the file is byte-for-byte the one the map was made from, prints the recorded
+  line ranges exactly (a ``::sN`` segment is its own lines, not its whole class).
+- When the file changed, re-parses it with Tree-sitter so slices follow the code after
+  lines are inserted/deleted above the symbol; a segment moves with its declaration.
 - Slices class attributes and top-level constants (such as ``Flask.default_config``)
   to the exact member assignment lines rather than dumping an entire 1,500-line class.
 - Raises ``SourceUnavailableError`` (never falling back silently to frozen old source)
@@ -13,12 +15,16 @@ Eliminates frozen ``context.json`` fallback (VERDICT.md E2 & Risk 2 & Risk 4):
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from cbe import declarations, grammars
 from cbe.symbols import SemanticError
+
+#: A chunk ID that ends in ``::sN`` names one segment of a declaration cut into pieces.
+SEGMENT_SUFFIX = re.compile(r"::s\d+$")
 
 
 class SourceUnavailableError(SemanticError):
@@ -75,7 +81,7 @@ class LiveSlice:
     numbered_text: str
     language: str
     resolved_symbol: str
-    match_kind: str  # class_attribute | constant | declaration | file_range
+    match_kind: str  # recorded_range | segment | class_attribute | constant | declaration | file_range
     line_count: int
     sha256: str
 
@@ -126,7 +132,8 @@ def _format_slice(
     lo = max(1, start_line - max(0, context_lines))
     hi = min(nlines, end_line + max(0, context_lines))
     if lo > hi:
-        lo, hi = 1, nlines
+        raise SemanticError(f"lines L{start_line}-L{end_line} are outside {rel_path} ({nlines} lines): "
+                            "the file changed after the map was made; cbe stale lists what changed")
     selected = lines[lo - 1:hi]
     text = "\n".join(selected)
     numbered_lines = [f"# {rel_path}:L{lo}-L{hi}"] + [
@@ -318,6 +325,61 @@ def _parse_target_parts(
     return kind, effective_name, owner_class, member
 
 
+def _match_declaration(
+    raw_bytes: bytes,
+    tree: Any,
+    spec: Any,
+    clean_rel: str,
+    canonical_key: str | None,
+    effective_name: str | None,
+    fallback_lines: list[tuple[int, int]] | None,
+) -> tuple[int, int, str] | None:
+    """``(first line, last line, symbol ID)`` of the live declaration ``canonical_key`` names.
+
+    Exact ID first, then the qualified name, then the short name; several candidates are
+    decided by the one nearest the first recorded line."""
+    try:
+        offsets = grammars.OffsetMap.from_bytes(raw_bytes)
+        decls = declarations.extract_declarations(spec, offsets, tree.root_node, clean_rel)
+    except Exception:
+        return None
+    if not decls:
+        return None
+
+    def _decl_lines(d: Any) -> tuple[int, int]:
+        if getattr(d, "node", None) is not None:
+            return d.node.start_point[0] + 1, d.node.end_point[0] + 1
+        s_char = offsets.char_of_byte(d.start_byte)
+        e_char = offsets.char_of_byte(max(d.start_byte, d.end_byte - 1))
+        lstarts = grammars.line_starts(offsets.text)
+        import bisect
+        sl = max(1, bisect.bisect_right(lstarts, s_char))
+        el = max(sl, bisect.bisect_right(lstarts, e_char))
+        return sl, el
+
+    def _pick(candidates: list[Any]) -> Any:
+        if len(candidates) == 1:
+            return candidates[0]
+        if candidates and fallback_lines:
+            target_line = fallback_lines[0][0]
+            return min(candidates, key=lambda d: abs(_decl_lines(d)[0] - target_line))
+        return candidates[0] if candidates else None
+
+    matched = None
+    if canonical_key:
+        matched = next((d for d in decls if d.symbol_id == canonical_key), None)
+    if matched is None and effective_name:
+        # Match dotted qualified name (e.g. Flask.make_response) first
+        matched = _pick([d for d in decls if d.qualified_name == effective_name])
+    if matched is None and effective_name:
+        short = effective_name.rsplit(".", 1)[-1]
+        matched = _pick([d for d in decls if d.name == short])
+    if matched is None:
+        return None
+    sl, el = _decl_lines(matched)
+    return sl, el, matched.symbol_id
+
+
 def slice_live_source(
     repo_root: Path,
     rel_path: str,
@@ -329,8 +391,16 @@ def slice_live_source(
     context_lines: int = 0,
     snapshot_commit: str | None = None,
     planned_at: str | None = None,
+    recorded_sha256: str | None = None,
+    segment_origin: int | None = None,
 ) -> LiveSlice:
     """Read and AST-slice a symbol, class attribute, constant, or line range from live workspace source.
+
+    ``fallback_lines`` are the lines the map recorded for the target. When the live file's
+    SHA-256 equals ``recorded_sha256`` they are printed exactly. A ``::sN`` segment is never
+    widened to its whole declaration: when the file changed, its recorded lines move by as
+    much as the declaration's first line moved from ``segment_origin`` (the recorded first
+    line of the declaration it was cut from).
 
     NEVER falls back to frozen ``context.json``. Raises ``SourceUnavailableError`` when the
     repository directory or target file is missing or unreadable.
@@ -383,6 +453,35 @@ def slice_live_source(
     else:
         tree = None
 
+    # 0. The recorded lines: exact while the file is unchanged; a segment stays a segment.
+    unchanged = recorded_sha256 is not None and hashlib.sha256(raw_bytes).hexdigest() == recorded_sha256
+    segment = bool(canonical_key and SEGMENT_SUFFIX.search(canonical_key))
+    if fallback_lines and (unchanged or segment):
+        shift = 0
+        if not unchanged and tree is not None and spec is not None and segment_origin is not None:
+            base_key = SEGMENT_SUFFIX.sub("", canonical_key or "")
+            found = _match_declaration(raw_bytes, tree, spec, clean_rel, base_key, effective_name,
+                                       [(segment_origin, segment_origin)])
+            if found is None:
+                raise SourceUnavailableError(
+                    f"declaration of segment {canonical_key!r} not found in live source file {full_path}",
+                    repo_root=str(repo),
+                    rel_path=clean_rel,
+                    snapshot_commit=snapshot_commit,
+                    planned_at=planned_at,
+                    reason="symbol_not_found_in_live_source",
+                )
+            shift = found[0] - segment_origin
+        return _format_slice(
+            clean_rel, lines,
+            min(a for a, _ in fallback_lines) + shift,
+            max(b for _, b in fallback_lines) + shift,
+            context_lines=context_lines,
+            language=language,
+            resolved_symbol=canonical_key or symbol_name or clean_rel,
+            match_kind="recorded_range" if unchanged else "segment",
+        )
+
     # 1. Exact class attribute / member slice (e.g. Flask.default_config) — NEVER dumps the whole class!
     if tree is not None and member:
         attr_span = _find_class_attribute_span(raw_bytes, tree.root_node, language, owner_class, member)
@@ -398,55 +497,16 @@ def slice_live_source(
 
     # 2. Exact declaration match via Tree-sitter declarations (position-independent!)
     if tree is not None and spec is not None and kind not in ("module_residual", "module_region", "file"):
-        try:
-            offsets = grammars.OffsetMap.from_bytes(raw_bytes)
-            decls = declarations.extract_declarations(spec, offsets, tree.root_node, clean_rel)
-        except Exception:
-            decls = []
-        if decls:
-            def _decl_lines(d: Any) -> tuple[int, int]:
-                if getattr(d, "node", None) is not None:
-                    return d.node.start_point[0] + 1, d.node.end_point[0] + 1
-                s_char = offsets.char_of_byte(d.start_byte)
-                e_char = offsets.char_of_byte(max(d.start_byte, d.end_byte - 1))
-                lstarts = grammars.line_starts(offsets.text)
-                import bisect
-                sl = max(1, bisect.bisect_right(lstarts, s_char))
-                el = max(sl, bisect.bisect_right(lstarts, e_char))
-                return sl, el
-
-            matched = None
-            if canonical_key:
-                matched = next((d for d in decls if d.symbol_id == canonical_key), None)
-            if matched is None and effective_name:
-                # Match dotted qualified name (e.g. Flask.make_response) first
-                exact_scope = [d for d in decls if d.qualified_name == effective_name]
-                if len(exact_scope) == 1:
-                    matched = exact_scope[0]
-                elif exact_scope and fallback_lines:
-                    target_line = fallback_lines[0][0]
-                    matched = min(exact_scope, key=lambda d: abs(_decl_lines(d)[0] - target_line))
-                elif exact_scope:
-                    matched = exact_scope[0]
-            if matched is None and effective_name:
-                short = effective_name.rsplit(".", 1)[-1]
-                exact_name = [d for d in decls if d.name == short]
-                if len(exact_name) == 1:
-                    matched = exact_name[0]
-                elif exact_name and fallback_lines:
-                    target_line = fallback_lines[0][0]
-                    matched = min(exact_name, key=lambda d: abs(_decl_lines(d)[0] - target_line))
-                elif exact_name:
-                    matched = exact_name[0]
-            if matched is not None:
-                sl, el = _decl_lines(matched)
-                return _format_slice(
-                    clean_rel, lines, sl, el,
-                    context_lines=context_lines,
-                    language=language,
-                    resolved_symbol=matched.symbol_id,
-                    match_kind="declaration",
-                )
+        found = _match_declaration(raw_bytes, tree, spec, clean_rel, canonical_key, effective_name, fallback_lines)
+        if found is not None:
+            sl, el, resolved = found
+            return _format_slice(
+                clean_rel, lines, sl, el,
+                context_lines=context_lines,
+                language=language,
+                resolved_symbol=resolved,
+                match_kind="declaration",
+            )
 
     # 3. Top-level constant / variable declaration match (e.g. DEFAULT_TIMEOUT, CONFIG)
     if tree is not None and effective_name and kind not in ("module_residual", "module_region", "file"):

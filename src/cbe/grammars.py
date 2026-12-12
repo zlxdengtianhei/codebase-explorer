@@ -151,13 +151,16 @@ class GrammarSpec:
 
 
 #: Default call-graph coverage via ``codegraph`` / ``cbm`` backends.
+#: ``works``: we built codegraph graphs on real repositories in that language with no diagnostics.
+#: ``untested``: on codegraph's own language list; we have not checked it on a real repository.
 _CALL_GRAPH: dict[str, dict[str, str]] = {
     **{
         name: {"status": "works", "backend": "codegraph"}
-        for name in (
-            "c", "cpp", "python", "javascript", "typescript", "tsx",
-            "java", "go", "ruby", "rust", "php", "c_sharp", "kotlin", "swift",
-        )
+        for name in ("c", "python", "javascript", "typescript", "go", "rust", "c_sharp")
+    },
+    **{
+        name: {"status": "untested", "backend": "codegraph"}
+        for name in ("cpp", "tsx", "java", "ruby", "php", "kotlin", "swift")
     },
 }
 
