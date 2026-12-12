@@ -129,7 +129,7 @@ def test_product_read_query_instructions_use_available_commands(tmp_path, capsys
     skill = (Path(__file__).resolve().parents[1] / "plugin/skills/codebase-explorer/SKILL.md").read_text()
     section = skill.split("## Read and query the result")[1].split("## Script-driven")[0]
     assert "unit_detail" not in section and "unit_id" in section
-    assert "--edges cfg,dataflow" in section and "--edges all --json" in section
+    assert "--docs-only" in section and "--edges all --json" in section
     placeholders = {"RUN": str(run), "ID": ids[0]}
     ran = 0
     for line in section.splitlines():

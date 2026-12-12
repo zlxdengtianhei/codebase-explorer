@@ -14,6 +14,8 @@ https://github.com/zlxdengtianhei/codebase-explorer/releases/download/walkthroug
 
 A file tree shows where files are, not what each part is for. CBE reads a repository once, writes one short explanation for every function, method and class, and then groups those explanations into a tree, one layer at a time: what the repository is for, its systems, their modules, and the functions under them. The pages hold prose. Signatures, call edges and source lines are looked up with three commands, so the pages stay short and the facts stay exact. A person reads the map from the top. A coding agent starts at `docs/INDEX.md` and looks up names.
 
+**What it costs, and what it does not do better.** With the same model as CodeWiki 2.0 (DeepSeek V4.1 Flash) on the same 12 repositories, CBE made its map for about one-twelfth of the money (US$2.65 against US$31.00, priced from one assumed price table for both, not an invoice) and in 4 to 25 minutes per repository against 38 minutes to 4 hours 18 minutes. After a commit, `--update` refreshes the map for a median of 22% of the tokens of a full regeneration (8 repositories, real upstream commits). The map is not shown to make answers better: the scores of readers answering 87 questions about the code could not be told apart between CBE's pages, CodeWiki 2.0's pages and the source alone; and on CodeWikiBench CBE scored 3.8 points lower than CodeWiki 2.0 (0–100 scale), mostly on building, packaging and installing. The conditions of every number are in [How well it works](#how-well-it-works) and [What it costs](#what-it-costs).
+
 **To try it:** `uv tool install codebase-explorer` (Python 3.12 or 3.13). Then generate inside Claude Code on your own subscription, or from the command line with any OpenAI-compatible endpoint (you name the model with `--model`). The steps are in [Quickstart](#quickstart).
 
 ## What you get
@@ -21,7 +23,8 @@ A file tree shows where files are, not what each part is for. CBE reads a reposi
 - **A map you can read in one sitting.** `docs/INDEX.md` lists every system, and under it each module with one line on what it is responsible for. The page keeps to about 1,500 tokens; when two levels would pass that, it lists the top level only and says so.
 - **Pages cut by a token budget, prose only.** The tree and the explanations are written once; the program then cuts them into pages at render time, by a 2,500-token budget, printing a group's children as sections of the same page while they fit. A page carries its responsibility line, a short summary, links to the children it does not print, and one paragraph per function, method and class. A page also names the files its members live in, on one line under the title, most members first: after a 3.0 experiment, a model that read pages without paths guessed a wrong file path.
 - **A tree built from the explanations, layer by layer.** A model groups the detail, not the source; the program checks every answer. How many layers exist follows from the answers: a layer with at most eight groups is the top.
-- **Facts from commands, not from the model.** `cbe find`, `cbe query` and `cbe source` resolve names from the pages. `cbe source` prints from the frozen snapshot and checks each file's SHA-256 against the digest recorded at freeze time before printing anything.
+- **Facts from commands, not from the model.** `cbe find`, `cbe query` and `cbe source` resolve names from the pages. `cbe source` and `cbe query` print the symbol's lines from the working tree as it is now, not from a stored copy: CBE parses the file again with tree-sitter, so a symbol is still found after lines above it moved, and a class attribute such as `Flask.default_config` prints as its own assignment, not as the whole class. When the working tree cannot be read, the command says so and prints nothing; it never falls back to old text. `cbe query` also checks the constants and defaults an explanation names against that live source.
+- **An update after a commit, not a new run.** `--update RUN` keeps every explanation whose code did not change and asks again only for changed and new code and for the groups above it.
 - **A narrated film in one command.** `cbe video` turns a finished run into a two-to-three-minute film with voice and slides. The program assembles the script from the map's own text, so the film calls no model and the same run gives the same film.
 
 The `Modules` section of a real `docs/INDEX.md`, generated for tsdown by the final 3.0 run (unedited):
@@ -48,7 +51,7 @@ CBE is on PyPI as `codebase-explorer`. CBE needs Python 3.12 or 3.13. There are 
 **A. The usual way: inside your coding agent, on your own subscription.** The steps below use Claude Code; the skill makes its subagents write the explanations at the lowest reasoning effort their host offers, with thinking off where the host allows it. The layer and overview tasks decide something (the tree, the whole-repository page), so they get the host's low level instead of thinking off.
 
 1. Install CBE: `uv tool install codebase-explorer` (or `pipx install codebase-explorer`). A relative `--run-dir` for `find`, `query` and `source`, and `cbe stale`, need 2.3.0 or newer.
-2. Optional, for the call graph: `cbe graph setup` downloads Joern and a Java runtime into your user cache directory (about 1.9 GB; tested on Linux x86_64, not yet on macOS).
+2. Optional, for a better call graph: install [codegraph](https://github.com/colbymchenry/codegraph) (MIT; `npm i -g @colbymchenry/codegraph`, or its standalone installer, see [Code graph](#code-graph)). `cbe graph setup --check` says which graph backends CBE finds. Without one, CBE builds a smaller graph itself.
 3. In your project, install the skill: `cbe-install install --host claude-code`.
 4. Start Claude Code there and ask: "Use the codebase-explorer skill to generate documentation for this repository."
 5. The agent prints the planned file, token, module and task counts, runs the subagents, and verifies the result.
@@ -61,7 +64,7 @@ Other agents load the same skill: `cbe-install install --host` takes `claude-cod
 
 1. Install CBE as in step 1 above.
 2. Put the key in an environment variable: `export CBE_API_KEY=...`
-3. Optional: build the call graph (`cbe graph setup`, then `cbe graph build /abs/repo --output /abs/graph.json`).
+3. Optional: build the call graph (`cbe graph build /abs/repo --output /abs/graph.json`; it uses codegraph when it finds it, see [Code graph](#code-graph)).
 4. Generate. Paths must be absolute:
 
    ```sh
@@ -75,8 +78,8 @@ Then look things up. `RUN` is the absolute run directory, and the ID is the seco
 
 ```sh
 cbe find   --run-dir "$RUN" --term url_for
-cbe query  --run-dir "$RUN" --id 'src/flask/helpers.py::function::url_for::6511'
-cbe source --run-dir "$RUN" --id 'src/flask/helpers.py::function::url_for::6511' --context 2
+cbe query  --run-dir "$RUN" --id 'src/flask/helpers.py::function::url_for'
+cbe source --run-dir "$RUN" --id 'src/flask/helpers.py::function::url_for' --context 2
 ```
 
 Every other command and option is in [docs/reference.md](docs/reference.md).
@@ -86,12 +89,12 @@ Every other command and option is in [docs/reference.md](docs/reference.md).
 ```mermaid
 flowchart TD
   A["Freeze the source: a hashed copy"] --> B["Tree-sitter splits every file at syntax boundaries"]
-  B --> C["Joern builds call and import graph (optional)"]
+  B --> C["codegraph, codebase-memory-mcp or the built-in<br/>tree-sitter graph: calls and imports (optional)"]
   C --> D["Model writes one short detail for each function,<br/>method and class, batch by batch"]
   D -->|"symbols skipped"| D2["Program asks again, only for those;<br/>the source read stays under 1.5 times"]
   D2 --> D
   D --> F["Model groups the detail, one layer at a time;<br/>it reads no source, only the detail<br/>and the layer below"]
-  F --> E["Program checks the layer: every member once,<br/>2 to 12 members, bounded summaries"]
+  F --> E["Program checks the layer: every member once;<br/>size and summary length are signals"]
   E -->|"next layer"| F
   E -->|"at most eight groups: the top"| G["Model writes the whole-repository page<br/>from the top groups"]
   G --> H["Program renders INDEX.md, pages, catalog.json"]
@@ -103,12 +106,13 @@ flowchart TD
 
 Teal steps are ordinary code and make no model call. Amber steps are model calls.
 
-- **Freeze.** CBE keeps a hashed copy of the source, so every line number and quote can be checked later.
+- **Freeze.** CBE keeps a hashed copy of the source the model read, so `cbe stale` and `--update` can tell later what changed.
 - **Split.** Tree-sitter cuts each file at syntax boundaries. Every byte lands in some chunk.
-- **Explain.** This is the only step that reads source. The model writes one detail for each function, method and class: one to three sentences, about 25 to 60 tokens. It names symbols by the short numbers in a list, so it cannot invent an ID. The program asks again only for the symbols the model skipped. A run stops asking for gaps once the embedded source would pass 1.5 times the source; the rest is listed as unexplained.
-- **Group.** The model reads the detail, never the source, and groups it into modules: each group gets a two-to-six-word title, one line of responsibility and a two-to-three-sentence summary. It also sees a candidate grouping and call counts from the program, and may split, merge or move candidates, except a linked set: a declaration and its implementation, a test and the code it tests, or a header and its source stay in one group (the program joins them before the leaf chunks are cut and sends an answer that splits them back once). The next layer groups those modules the same way, and so on. The program checks every answer: each member in exactly one group, 2 to 12 members, bounded summaries. A group above twelve members is asked again once; when the answer comes back wrong again the program cuts it along its candidate grouping and marks the result. A layer with at most eight groups is the top.
+- **Batch.** Files are put into reading batches by how strongly they call, import and extend each other (Leiden community detection on the graph, or on import lines and directories without one), so a batch holds code that belongs together.
+- **Explain.** This is the only step that reads source. The model writes one detail for each function, method and class, sized to what it does: one phrase for a getter, the steps and conditions for an orchestrator. Length is a recorded signal, never a reason to ask again. It names symbols by the short numbers in a list, so it cannot invent an ID. The program asks again only for the symbols the model skipped. A run stops asking for gaps once the embedded source would pass 1.5 times the source; the rest is listed as unexplained.
+- **Group.** The model reads the detail, never the source, and groups it into modules: each group gets a two-to-six-word title, one line of responsibility and a two-to-three-sentence summary. It also sees a candidate grouping and call counts from the program, and may split, merge or move candidates, except a linked set: a declaration and its implementation, a test and the code it tests, or a header and its source stay in one group (the program joins them before the leaf chunks are cut). The next layer groups those modules the same way, and so on. The program checks every answer: each member in exactly one group. Group size (2 to 12) and summary length are recorded signals; the answer is kept as written. A layer with at most eight groups is the top.
 - **Sum up.** The model writes the whole-repository page from the top groups: who uses the code, what it solves, and where to start reading.
-- **Render.** The program writes `docs/INDEX.md`, the pages, `DEPENDENCIES.md` and `RUN.md`, and the `catalog.json` that `find`, `query` and `source` read. Pages are cut at render time from the frozen explanations by a 2,500-token budget: the same run re-renders with another budget or with `--pages group` (one page per tree node) without a model call, and `RUN.md` records the boundary it used. `RUN.md` lists the layers, every cut and merge the program made, and the read budget.
+- **Render.** The program writes `docs/INDEX.md`, the pages, `DEPENDENCIES.md` and `RUN.md`, and the `catalog.json` that `find`, `query` and `source` read. Pages are cut at render time from the frozen explanations by a 2,500-token budget: the same run re-renders with another budget, with `--pages group` (one page per tree node) or with `--pages wide` (the same budget, fewer navigation levels) without a model call, and `RUN.md` records the boundary it used. When a re-render or an update renames or removes a page, `docs/redirects.json` and a short stub at the old path point to the new page, so old links do not break. `RUN.md` lists the layers, every cut and merge the program made, and the read budget.
 
 Reviewing the explanations is optional and off by default: `--review` (bare = a sample of the largest batch, every batch if that one has a finding) or `--review all` asks a second model to check explanations against the source and rewrites each flagged batch once. On flask a sampled review was 14% of the run's input tokens, and reading every batch adds about 80% (both measured on 2.3.0; the review code did not change). `RUN.md` says which batches were read and what was found.
 
@@ -123,7 +127,7 @@ flowchart LR
   I -->|"look up a name"| N["cbe find: the symbol's ID"]
   M -->|"need the fact, not the prose"| N
   N --> Q["cbe query: signature and calls"]
-  N --> S["cbe source: lines from the frozen copy,<br/>after each file's SHA-256 is checked"]
+  N --> S["cbe source: the lines as they are now,<br/>found again by parsing the working tree"]
 ```
 
 ## Make a narrated film
@@ -136,6 +140,18 @@ The film follows the map's reading path: the overall purpose, then every system,
 
 The film at the top of this page is tsdown's final run: 12 lines of narration, 2 minutes 25 seconds, 2.98 MB, and no model call.
 
+## Update a map after the code changed
+
+```sh
+cbe stale --repo /abs/repo                       # which units and pages no longer match (no model call)
+cbe generate /abs/repo --model MODEL --base-url URL --api-key-env CBE_API_KEY --update /abs/old-run
+cbe host plan . --update /abs/old-run            # the same in your coding agent
+```
+
+`cbe stale` compares each symbol's signature, body (comments and whitespace ignored) and outgoing calls with the run, so a change inside one function marks that function, not its file, and a moved file is reported as moved. `--update RUN` plans a new run from the earlier one: an explanation is kept word for word when every symbol it covers has the same source text; a reading batch with nothing changed needs no model call, and a batch with some changes asks only for the changed and new symbols, with only their source. The earlier grouping and overview are kept too; only the layer-1 groups whose units changed, and the layers above them, are asked again. A run with nothing changed calls no model.
+
+Measured on 8 repositories (Python, TypeScript, Go and Rust; 3 to 19 changed source files, 16 to 1,114 changed lines, each the next 1 or 2 real upstream commits), DeepSeek V4.1 Flash, one update and one full regeneration of the same commit each: the update used a median of 0.217 of the full run's tokens (input including cache reads, plus output; 95% interval 0.115 to 0.335 by bootstrap over repositories), and 0.486 of its wall clock (95% interval 0.354 to 0.583). Every updated run passed `cbe host verify`, every unit the diff touched was explained again, and 96% to 99.9% of the explanations were carried over unchanged. Two full regenerations of the same commit differed by −8% to +13% in tokens, much less than the 78% saved.
+
 ## Optional: a page on building and integrating
 
 ```sh
@@ -143,13 +159,24 @@ cbe generate /abs/repo --model MODEL --base-url URL --api-key-env CBE_API_KEY --
 cbe host plan . --build-page        # the same in your coding agent
 ```
 
-CBE explains the source, and the source rarely says how to install the project, build it, embed it in a framework or move to the next major version; the README, `docs/` and the build manifests do. `--build-page` (or `"build_page": true` in the API config file) adds one model task that reads those files, never the source, and writes `docs/BUILD.md`; `INDEX.md` links to it. The facts at the top of the page (name, version, scripts, peer dependencies, console scripts, extras, CMake and Make targets) are read by the program from the manifests it parses (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`, `setup.cfg`, `go.mod`, `CMakeLists.txt`, `Makefile`), and each fact names the line of the key it came from; a manifest it does not parse (`pom.xml`, `build.gradle(.kts)`, `Gemfile`, `setup.py`, `meson.build`) is read into the task's input only, and the page then says which manifests the facts came from. Each point the model writes cites the file and lines it comes from, and the program refuses a citation to a file or line the task was not shown. The task reads at most 24,000 tokens by default (`--build-page 40000` sets another budget): the README and the manifests first, then documentation files in turn by topic, and the page lists what was read and what was skipped. It is off by default; without it a run reads and writes exactly what it did before.
+CBE explains the source, and the source rarely says how to install the project, build it, embed it in a framework or move to the next major version; the README, `docs/` and the build manifests do. `--build-page` (or `"build_page": true` in the API config file) adds one model task that reads those files, never the source, and writes `docs/BUILD.md`; `INDEX.md` links to it. Besides the README and `docs/`, it reads the files that carry the build story when those are missing: sub-package manifests, .NET project files, packaging and bundler configuration (`electron-builder.yml`, `rollup.config.js`, `Dockerfile`, `*.desktop`), CI and release workflows, and change and migration notes. The facts at the top of the page (name, version, entry points, export subpaths, commands, engines, scripts, peer dependencies, console scripts, extras, CMake and Make targets, MSBuild target frameworks and package references) are read by the program from the manifests it parses (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`, `setup.cfg`, `go.mod`, `CMakeLists.txt`, `Makefile`, `*.csproj` and other MSBuild files), and each fact names the line of the key it came from; a manifest it does not parse (`pom.xml`, `build.gradle(.kts)`, `Gemfile`, `setup.py`, `meson.build`) is read into the task's input only, and the page then says which manifests the facts came from. Each point the model writes cites the file and lines it comes from, and the program refuses a citation to a file or line the task was not shown. The task reads at most 48,000 tokens by default (`--build-page 60000` sets another budget), and the page lists what was read and what was skipped. `cbe generate --resume --build-page` redoes only this page on an existing run. It is off by default; without it a run reads and writes exactly what it did before.
 
-Measured on Chart.js (`src/` as in the 3.0 re-run, plus its README, `package.json`, `composer.json` and the Markdown under `docs/`; DeepSeek V4.1 Flash; one run): the task read 13 files, 23,967 tokens of its 24,000-token budget (the README, two manifests and 10 documentation files; 128 files skipped) and wrote 7,275. The prompt the task was given was 24,591 tokens, the extra 624 being the task instruction; that read is 7.6% of the run's 325,137 prompt tokens. It runs beside the explanation batches; this one took 65 seconds. The read ratio was 1.78 against 1.67 and 1.68 without the page. With CodeWikiBench (61 rubric items, two judges, DeepSeek V4.1 Flash and GLM 5.3 Flash; one repository, one run) the "Development and Integration" item rose from 0.27 to 0.87, both when the page was added to an earlier run's pages and in the new run; DeepWiki scored 0.67 and 0.87 on the same item. Its framework-integration and migration leaves went from 0 to 1, and accessibility stayed at 0: the page does not cover it. The rubric was written from Chart.js's own documentation, which the page now reads, so the item shows that those topics are covered, not that the page is better written. The budget is fixed, so it weighs more on a small repository: 24,000 tokens is 0.7 times cJSON's source.
+Measured at 3.0, with the earlier 24,000-token default and the earlier file selection, on Chart.js (`src/` as in the 3.0 re-run, plus its README, `package.json`, `composer.json` and the Markdown under `docs/`; DeepSeek V4.1 Flash; one run): the task read 13 files, 23,967 tokens of its 24,000-token budget (the README, two manifests and 10 documentation files; 128 files skipped) and wrote 7,275. The prompt the task was given was 24,591 tokens, the extra 624 being the task instruction; that read is 7.6% of the run's 325,137 prompt tokens. It runs beside the explanation batches; this one took 65 seconds. The read ratio was 1.78 against 1.67 and 1.68 without the page. With CodeWikiBench (61 rubric items, two judges, DeepSeek V4.1 Flash and GLM 5.3 Flash; one repository, one run) the "Development and Integration" item rose from 0.27 to 0.87, both when the page was added to an earlier run's pages and in the new run; DeepWiki scored 0.67 and 0.87 on the same item. Its framework-integration and migration leaves went from 0 to 1, and accessibility stayed at 0: the page does not cover it. The rubric was written from Chart.js's own documentation, which the page now reads, so the item shows that those topics are covered, not that the page is better written. The budget is fixed, so it weighs more on a small repository: 24,000 tokens is 0.7 times cJSON's source.
+
+On CodeWikiBench across four repositories whose README and `docs/` were removed before generation (Chart.js, graphrag, marktext, FluentValidation; generation with DeepSeek V4.1 Flash), adding the 4.0 page to the same CBE run, against the same run without a build page, scored +2.85 [+0.46, +5.94] points with one judge (GLM 5.3 Flash) and +1.30 [−2.12, +4.75] with the other (MiMo v2.6 Flash), on the 0–100 scale. We had set beforehand that both lower bounds must be above 0; one is not, so we cannot tell the run with the page from the run without it, and the page stays off by default. On the same scale the earlier, narrower page against no page was −0.13 [−1.28, +0.84] (GLM 5.3 Flash) and +2.44 [−1.02, +6.17] (Mistral Large 4). The items the 4.0 page added were build topics (on marktext, file associations, Linux package formats and releasing went from 0 to 1 with both judges). Of the 10 newly scored items checked against the source, 7 were right, 2 partly right and 1 wrong (an ASP.NET Core integration assembly named wrongly on FluentValidation). The page costs about US$0.008 per repository at the same assumed price table.
 
 ## What it costs
 
-Two runs through the API path, `cbe generate` with DeepSeek V4.1 Flash, one run each and no review:
+**Against CodeWiki 2.0, same model, same repositories.** Each tool generated once per repository through its own API path with DeepSeek V4.1 Flash; every call went through a counting proxy. CBE ran with a codegraph graph (and, on the four CodeWikiBench repositories, `--build-page`). Dollars are nominal: both sides are priced from one assumed table (US$0.28 per million uncached input tokens, 0.028 cached, 0.42 output), not from an invoice.
+
+| Repositories | CBE: input / output tokens, US$ | CodeWiki 2.0: input / output tokens, US$ | Wall clock per repository, CBE / CodeWiki 2.0 |
+|---|---|---|---|
+| 8 (beszel, docker-py, jsonargparse, pint, sanic, tox, tsdown, walker) | 3.15 M / 1.43 M, 1.47 | 276 M / 5.44 M, 17.63 | 4–25 min / 38 min–3 h 45 min |
+| 4 (Chart.js, graphrag, marktext, FluentValidation) | 2.34 M / 1.33 M, 1.18 | 217 M / 4.06 M, 13.37 | 12–22 min / 1 h 47 min–4 h 18 min |
+
+CBE read about 1/90 of CodeWiki 2.0's input tokens; most of CodeWiki 2.0's input was cache reads, which the table prices at a tenth, so the dollar ratio is about 1/12. One regeneration of jsonargparse moved CBE's tokens by 5% and CodeWiki 2.0's by 21%. CBE sends each source file to the model once and asks again only for what was skipped. On the four repositories CodeWiki 2.0 made 3,931 calls against CBE's 164, and about 90% of its input tokens were cache reads.
+
+**Earlier measurements (3.0).** Two runs through the API path, `cbe generate` with DeepSeek V4.1 Flash, one run each and no review:
 
 | Measure | tsdown (43 files, 38.7k source tokens) | cJSON (4 files, 34.4k source tokens) |
 |---|---:|---:|
@@ -175,7 +202,16 @@ Building the graph makes no model call. An older cost table for repositories up 
 
 ## How well it works
 
-Everything here was measured on this machine; the tables are in the task records of the 3.0 round and the older ones in [`evaluation/tree/results/`](evaluation/tree/results/).
+**4.0, against CodeWiki 2.0 and against no map.** Both generators used DeepSeek V4.1 Flash, on the same repositories, and every comparison is paired question by question with 95% intervals from 10,000 bootstrap draws stratified by repository. Where an interval crosses zero we say we cannot tell the two apart.
+
+- **Readers answering questions: we cannot tell CBE, CodeWiki 2.0 and the source alone apart.** 87 questions on 8 repositories (45 from SWE-QA-Pro, 26 from RepoProbe, 16 written for this test), each answered in a fresh session by two reader models (Mistral Large 4 and Qwen3.8 Flash, at most 20 tool calls) that could read the source and, depending on the arm, CBE's pages and commands or CodeWiki 2.0's pages; two judge models (GLM 5.3 Flash and MiMo v2.6 Flash) scored each answer against its key points. CBE minus CodeWiki 2.0: +0.010 [−0.030, +0.053] and −0.002 [−0.037, +0.031] (score 0 to 1); CBE minus source only: +0.020 [−0.017, +0.060] and +0.008 [−0.031, +0.045]; pages only, without the commands, minus CodeWiki 2.0: +0.019 [−0.015, +0.057] and −0.023 [−0.056, +0.011]. Reader input tokens could not be told apart either (CBE ÷ CodeWiki 2.0: 0.98 [0.85, 1.14] and 1.10 [0.93, 1.32]). One likely reason: the readers opened source files in 97% to 100% of sessions whatever they were given, and the pages were a small part of what they read. A second round with shorter `cbe find` output and a "locate with `cbe`, read the slice" instruction in the entry page did not change this either.
+- **CodeWikiBench: CBE scored lower than CodeWiki 2.0.** On Chart.js, graphrag, marktext and FluentValidation, with README and `docs/` removed from both inputs and two judges (GLM 5.3 Flash and Mistral Large 4), CBE minus CodeWiki 2.0 was −3.80 [−6.65, −1.37] points on the 0–100 scale (−2.82 and −4.78 per judge), larger than the judges' re-scoring noise (1.7) and the regeneration noise (0.75). The missed rubric items are mostly about building, packaging, publishing, installing and integrating, then some retrieval strategies and prompts in graphrag and async and localization in FluentValidation. Of 20 CBE items a judge marked as covered, 17 were right when checked against the source.
+- **Updating after a commit** costs a median of 0.217 of a full regeneration's tokens; see [Update a map after the code changed](#update-a-map-after-the-code-changed).
+- **Against 3.3.0: no measurable difference either way.** On the same four CodeWikiBench repositories (README and `docs/` removed; DeepSeek V4.1 Flash; judges GLM 5.3 Flash and MiMo v2.6 Flash, 0–100), 4.0 minus 3.3.0 was +2.23 [−0.80, +5.60] averaged over the two judges (GLM +2.11, MiMo +2.34). 3.3.0 built its graph with Joern (marktext without a graph after the Joern graph failed there), and each side was generated once. With readers, 4.0 minus 3.3.0 on the 87 questions was +0.016 [−0.022, +0.057] (Mistral Large 4) and −0.005 [−0.043, +0.033] (Qwen 3.8 Flash).
+
+The 4.0 readings are not shown to support "better answers than CodeWiki" or "fewer reader tokens"; we do not claim either.
+
+**3.0 and earlier.** Everything here was measured on this machine; the tables are in the task records of the 3.0 round and the older ones in [`evaluation/tree/results/`](evaluation/tree/results/).
 
 - **The tree.** Both 3.0 runs above finished with no empty nodes and no duplicate page titles, each tree 2 layers deep with 6 groups at the top. Layer count is not a target: it follows from how many groups the model makes and stops at eight or fewer.
 - **Finding the functions to change.** 10 real questions per repository ("where does X happen"), answerable with `cbe find`, `cbe query` and `cbe source`, asked in one clean session each for 2.3.0 and for 3.0.0.dev0 on the same model (the 3.0 session ran on the build before its last round of fixes). Hits: 3.0 found 25 of 29 expected functions on flask and 27 of 27 on tsdown; 2.3.0 found 23 of 29 and 25 of 27. The 3.0 answers also listed more related functions (45 vs 32, 43 vs 34), so they hit more and are less precise. Reading tokens: 3.0 used half on flask and 2.5 times as much on tsdown. The two repositories point in opposite directions, so **we cannot tell the two versions apart on either hits or tokens**. One measured cost of prose-only pages: one 3.0 answer guessed a wrong file path, which one `cbe find` would have corrected.
@@ -185,36 +221,51 @@ What we do not claim: that grouping by function lets an agent locate code better
 
 ## Code graph
 
-Without a graph, CBE still works. With one, the explanation tasks and the dependency view also get static import, call and control-flow evidence. The graph comes from [Joern](https://joern.io/), which needs Java 21 or newer. `cbe graph setup` downloads the pinned Joern and, if no suitable Java is found, a Java runtime into your user cache directory (about 1.9 GB in total). `cbe graph setup --check` downloads nothing and reports what is installed. `cbe graph build` then writes the graph file that `--graph` takes. It does not export dataflow unless you pass `--with-dataflow`, because a generation run does not read it and it was over half of the graph file on flask (23 of 41 MB). To install Joern by hand, see [docs/reference.md](docs/reference.md#optional-graph-analyzers).
+Without a graph, CBE still works. With one, the reading batches follow calls and imports, and the explanation tasks and the dependency view get static call, import, inheritance and reference evidence. `cbe graph build` writes the graph file that `--graph` takes. It picks the first backend it finds, in this order:
 
-| Status | Languages | Conditions |
-|---|---|---|
-| Works on real repositories | C, C++, Python, JavaScript, TypeScript, Java, Go, Ruby | Python imports use Grimp (the `graphs` extra); JavaScript and TypeScript imports use dependency-cruiser (Node.js). Go calls across packages can stay unresolved. Ruby's dynamic dispatch can bind a call to a method of the same name on another class: CBE marks such calls ambiguous, and some wrong bindings remain. |
-| Needs an extra tool | Rust, PHP | Rust needs `cargo` and a Cargo project layout. PHP needs `php` (7 or later). |
-| Builds, calls partly resolved | C# | On a 55-file repository the graph builds (declarations, control flow, imports). Of its 2,322 calls, 689 resolve to one repository method and 394 to a set of overloads (Joern's C# frontend does not type arguments well enough to pick the overload); 246 point outside the repository and 993 stay unresolved. |
-| Fails on real repositories | Kotlin | Joern 4.0.654 failed on a 146-file Kotlin repository. Two-file examples work, so small inputs may succeed. |
-| Not tested | Swift, TSX | |
+| Backend | What it is | How to get it | How CBE finds it |
+|---|---|---|---|
+| `codegraph` (default) | [colbymchenry/codegraph](https://github.com/colbymchenry/codegraph), MIT. A local code index with a Rust parsing kernel; CBE reads its SQLite database. Tested with 1.6.7. | `curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh \| sh` (macOS, Linux; bundles its own runtime), or `npm i -g @colbymchenry/codegraph`. CBE needs only the CLI: you do not need `codegraph install`, which wires it into coding agents. | `--codegraph-bin PATH`, then `CBE_CODEGRAPH_BIN`, then `codegraph` on `PATH`, then `~/.cache/cbe/tools/codegraph/bin/codegraph` |
+| `cbm` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp), MIT. A single static binary. Tested with 0.12.1. | `curl -fsSL https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/install.sh \| bash -s -- --skip-config` (installs to `~/.local/bin`; `--skip-config` keeps it from configuring your coding agents), or a release archive from its GitHub releases page. | `--cbm-bin PATH`, then `CBE_CBM_BIN`, then `codebase-memory-mcp` on `PATH`, then `~/.cache/cbe/tools/cbm/codebase-memory-mcp` |
+| `ast` | Built into CBE: a small graph from the tree-sitter grammars CBE already installs. No download. | Nothing to install. | Always available |
 
-`cbe languages` prints the same status for each language as `call_graph`. Source parsing and chunking work for every language in the table whatever the call-graph status is. Tree-sitter grammars for 13 languages come with the default install and two extras. More on analyzers and graph options: [docs/reference.md](docs/reference.md#optional-graph-analyzers). What code graphs are, which ones CBE uses and why, and where each language is known to be wrong: [docs/code-graphs.md](docs/code-graphs.md).
+`cbe graph setup --check` downloads nothing: it prints which backends it found, with versions, and exits 2 when neither codegraph nor cbm is found. `cbe graph build --backend codegraph` (or `cbm`, `ast`) asks for one backend and fails if it is missing; the default `auto` falls back down the list and records `fallback_backend_used` in the graph's diagnostics when it ends at `ast`.
+
+What each backend gave on one small Python repository (`responses`, 4 source files; edges by kind):
+
+| Backend | Calls | Imports | Contains | References | Extends | Build time |
+|---|---:|---:|---:|---:|---:|---:|
+| codegraph 1.6.7 | 531 | 11 | 329 | 52 | 3 | 1.3 s |
+| codebase-memory-mcp 0.12.1 | 150 | 0 | 45 | 123 | 7 | 5.0 s |
+| `ast` (built in) | 221 | 1 | 0 | 0 | 0 | 0.5 s |
+
+The `ast` fallback links a call to a declaration of the same name in the repository, and an import by the module or path written in it (Python imports, JavaScript and TypeScript `from` and `require`, C and C++ `#include`); it has no containment, reference or inheritance edges. Use codegraph when you can.
+
+Things to know:
+
+- **codegraph writes into your repository.** It keeps its index in `.codegraph/` at the repository root (with its own `.gitignore`); `--full` deletes and rebuilds it. CBE runs it with telemetry off (`CODEGRAPH_TELEMETRY=0`, `DO_NOT_TRACK=1`) and with a reduced environment. codebase-memory-mcp keeps its index in `~/.cache/cbe/cbm-cache`, outside the repository.
+- **Every edge is one the backend linked.** A call it could not link to a target in the repository is left out rather than marked unresolved, so a missing edge does not mean there is no call. None of the three backends exports control flow or data flow.
+- **Languages.** `cbe languages` reports `call_graph: works` with backend `codegraph` for every language CBE parses; that is codegraph's own language list. We have built codegraph graphs with no diagnostics on real repositories in Python, JavaScript, TypeScript, Go, Rust and C# (13 repositories), and on four C files of cJSON (the worked example in [docs/reference.md](docs/reference.md#worked-example-cjson-step-by-step)). C++, Java, Ruby, PHP, Kotlin, Swift and TSX we have not checked on a real repository with codegraph.
+
+Source parsing and chunking work for every language whatever the graph backend. Tree-sitter grammars for 13 languages come with the default install and two extras. More on graph commands and options: [docs/reference.md](docs/reference.md#code-graph-backends). What code graphs are, which ones CBE uses and why: [docs/code-graphs.md](docs/code-graphs.md).
 
 ## Known limitations
 
+- **We cannot show that the map makes answers better.** Against CodeWiki 2.0 and against the source alone, readers' answer scores and reading tokens could not be told apart (see [How well it works](#how-well-it-works)). On CodeWikiBench CBE scored 3.8 points lower than CodeWiki 2.0, mostly on building, packaging and installing.
 - **The host path reads source twice.** Through a coding agent, the subagents read the source files themselves to write the detail, and CBE counts only its own prompts; the 1.61 and 1.51 above are API-path readings. The 3.0 host runs wrote no `source_read_tokens` for that reason. The host-side prompt total is the honest number there, and it halved against 2.3.0.
-- **We cannot tell 3.0 from 2.3.0 on locating code.** 10 questions per repository, one session each, two repositories, two versions: the hits differ by two functions and the reading tokens disagree between the repositories. More runs are needed.
-- **The effect of thinking off on explanation quality is not measured.** 3.0 writes detail at the lowest reasoning effort the host offers, with thinking off where the host allows it, and its layer and overview tasks get the host's low level. We have no A/B reading of detail quality with thinking on.
-- The call graph needs Joern and Java 21 or newer. `cbe graph setup` downloads both (about 1.9 GB).
-- C# calls to overloaded methods resolve only to the set of overloads. On GuardClauses, 993 of 2,322 calls are marked unresolved; about 955 of those are calls to methods outside the repository, `nameof` or constructor calls, and 14 are calls inside the repository that CBE cannot link. A second repository (MediatR) was spot-checked: 10 sampled call pairs were right. Kotlin graphs fail on real repositories under the pinned Joern version; two-file examples work.
-- Ruby's dynamic dispatch can bind a call to the wrong class's method. CBE marks many of these as ambiguous, and some wrong bindings remain.
+- **The effect of thinking off on explanation quality is not measured.** CBE writes detail at the lowest reasoning effort the host offers, with thinking off where the host allows it, and its layer and overview tasks get the host's low level. We have no A/B reading of detail quality with thinking on.
+- **`cbe source` and `cbe query` read the working tree.** They print what the file says now, found again by parsing it; if the code changed since the run, the explanation can describe older code (`cbe stale` lists where). They need the repository on disk: a published example prints source only when you pass `--repo` with a checkout of that repository; `cbe query --docs-only` reads only the catalog.
+- Graph edges come from codegraph, codebase-memory-mcp or a small built-in fallback, not from a compiler. Calls through dynamic dispatch, reflection or callbacks can be missing, and a call the backend could not link is left out, not marked.
 - C and C++ files are not preprocessed. A header with many macros is cut into coarse chunks, and a macro can be taken for a function name.
 - A model writes the explanations. `cbe host verify` passing shows that the structure and references are consistent. It does not show that an explanation is correct. Check explanations against the source (`cbe source`).
 - `docs/BUILD.md` (`--build-page`) is written from documentation, which can be older than the code. The program checks that every cited file and line exists, not that the lines say what the point says, and CBE does not run the commands the page names.
-- There are no incremental updates. When the source changes, `cbe stale` lists the units and pages that describe changed files (judged per file); to refresh them, generate again.
+- `--update` keeps an explanation when its symbols' source text is unchanged, even if code it calls changed; the groups above a changed unit are asked again, the explanations of unchanged callers are not.
 - `cbe video` needs headless Chrome, the Kokoro-82M model and its voices file, and ffmpeg. The script is assembled from the map's text rather than rewritten, so its wording is only as good as the map's.
 
 ## Examples and docs
 
-- Generated documents: [flask](examples/flask/docs/INDEX.md), [cJSON](examples/cjson/), [fmt](examples/fmt/), [gson](examples/gson/), [ruby_llm](examples/ruby_llm/), [tsdown](examples/tsdown/), [polyglot](examples/polyglot/). Each example's README names the CBE commit that generated it; most were generated by an earlier version.
-- [docs/reference.md](docs/reference.md): install options, languages, graph analyzers, `find`, `query`, `source`, named declaration coverage.
+- Generated documents: [flask](examples/flask/docs/INDEX.md), [cJSON](examples/cjson/), [fmt](examples/fmt/), [gson](examples/gson/), [ruby_llm](examples/ruby_llm/), [tsdown](examples/tsdown/), [polyglot](examples/polyglot/). Each example's README names the CBE commit that generated it. All were generated by earlier versions, with the Joern graph that 4.0 no longer uses, so their `RUN.md` and edge IDs (`cpg:...`) differ from a 4.0 run; `find` and `query` read them as before.
+- [docs/reference.md](docs/reference.md): install options, languages, graph backends, `find`, `query`, `source`, named declaration coverage.
 - [docs/running.md](docs/running.md): host-agent and API runs, the run directory, resume and verify, cost details, troubleshooting.
 - [docs/videos.md](docs/videos.md): the films, and how `cbe video` makes one.
 - [evaluation/README.md](evaluation/README.md) and [CHANGELOG.md](CHANGELOG.md).

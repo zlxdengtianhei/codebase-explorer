@@ -1,0 +1,58 @@
+name: Graph backends
+# Builds a code graph with each backend CBE supports (codegraph, codebase-memory-mcp and the
+# built-in ast graph) on CBE's own source. The two external backends are downloaded at pinned
+# releases and checked against the SHA-256 values their releases publish.
+on: [push, pull_request]
+permissions:
+  contents: read
+env:
+  CODEGRAPH_VERSION: "1.6.7"
+  CODEGRAPH_SHA256: "55910bef8053997c5ffd0224e87d6543a498f0ad7ac320458fb33df662217a16"
+  CBM_VERSION: "0.12.1"
+  CBM_SHA256: "8453015145f072c1b9b019cbdd02cea8cc6f18cc5e116036dd20992631c638c7"
+jobs:
+  graph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.1.0
+      - name: Install CBE
+        run: |
+          uv venv --python 3.13 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" .
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Download codegraph and codebase-memory-mcp at pinned versions
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o codegraph.tar.gz "https://github.com/colbymchenry/codegraph/releases/download/v${CODEGRAPH_VERSION}/codegraph-linux-x64.tar.gz"
+          echo "${CODEGRAPH_SHA256}  codegraph.tar.gz" | sha256sum -c -
+          tar -xzf codegraph.tar.gz
+          curl -fsSL -o cbm.tar.gz "https://github.com/DeusData/codebase-memory-mcp/releases/download/v${CBM_VERSION}/codebase-memory-mcp-linux-amd64.tar.gz"
+          echo "${CBM_SHA256}  cbm.tar.gz" | sha256sum -c -
+          mkdir cbm && tar -xzf cbm.tar.gz -C cbm
+          echo "CBE_CODEGRAPH_BIN=$RUNNER_TEMP/codegraph-linux-x64/bin/codegraph" >> "$GITHUB_ENV"
+          echo "CBE_CBM_BIN=$RUNNER_TEMP/cbm/codebase-memory-mcp" >> "$GITHUB_ENV"
+      - name: Report the backends
+        run: cbe graph setup --check
+      - name: Build a graph with each backend
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/sample"
+          cp -r src/cbe "$RUNNER_TEMP/sample/"
+          for backend in codegraph cbm ast; do
+            cbe graph build "$RUNNER_TEMP/sample" --backend "$backend" --output "$RUNNER_TEMP/graph-$backend.json" > "$RUNNER_TEMP/build-$backend.json"
+            python3 - "$backend" "$RUNNER_TEMP/build-$backend.json" <<'PY'
+          import json, sys
+          backend, path = sys.argv[1], sys.argv[2]
+          result = json.load(open(path))
+          kinds = {}
+          for row in result["quality"]["edge_counts"]:
+              kinds[row["kind"]] = kinds.get(row["kind"], 0) + row["total"]
+          print(backend, result["backend"]["name"], result["files"], "files", result["nodes"], "nodes", kinds)
+          assert result["backend"]["name"] == backend, result["backend"]
+          assert result["nodes"] > 0 and kinds.get("call", 0) > 0, kinds
+          assert not [d for d in result["diagnostics"] if d.get("code") == "fallback_backend_used"], result["diagnostics"]
+          PY
+          done

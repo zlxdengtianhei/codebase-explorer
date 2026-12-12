@@ -30,6 +30,14 @@ def test_grounding_needs_a_mention_and_accepts_one_grounded_name() -> None:
                                 grounding.repo_names(["alpha"])) == []
 
 
+def test_grounding_ignores_backticked_source_filenames() -> None:
+    assert grounding.ungrounded(
+        "`make_celery.py` and `__init__.py` wire up the worker.",
+        "from task_app import create_app\nworker = create_app()\n",
+        frozenset(),
+    ) == []
+
+
 def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()

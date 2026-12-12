@@ -352,14 +352,216 @@ def _wall_seconds(run_dir: Path, state: dict[str, Any]) -> float:
     return round(time.time() - epoch(state["created_at"]), 3)
 
 
-def _invalidate_clustering(run_dir: Path, state: dict[str, Any]) -> None:
-    """Drop the layer tasks and their answers (the detail changed); the next call makes them again."""
-    for tid, task in list(state["tasks"].items()):
-        if task["kind"] in LAYER_KINDS:
-            del state["tasks"][tid]
+def _git_head_commit(repo: Path) -> str | None:
+    """Best-effort short/full git HEAD commit SHA for snapshot metadata."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            sha = proc.stdout.strip()
+            return sha or None
+    except Exception:
+        pass
+    return None
+
+
+def _unit_record_hashes(records: dict[str, dict]) -> dict[str, str]:
+    """Stable per-unit digest used for localized incremental layer reconciliation."""
+    return {
+        uid: hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+        for uid, record in records.items()
+    }
+
+
+def _reconcile_layer_delta(
+    run_dir: Path,
+    state: dict[str, Any],
+    records: dict[str, dict],
+    *,
+    delta_report: Any = None,
+) -> layers.EarlyStopStats:
+    """Incrementally dirty ONLY affected layer-1 chunks with two-level semantic early stop.
+
+    Level 1: units whose code delta did not alter signature/out_calls AND whose semantic
+    contract fingerprint (``layers.unit_contract_fingerprint``) stayed unchanged stop here
+    without dirtying layer 1 or upper layers.
+    Level 2: when layer-1 chunks ARE dirtied, existing upper layers (level >= 2 and overview)
+    are held pending a semantic fingerprint comparison once layer 1 settles; if layer 1's
+    recomputed semantic summary fingerprint is unchanged, upper layers are NOT recomputed.
+    """
+    tasks = state["tasks"]
+    clustering = state.setdefault("clustering", {})
+    prev_hashes: dict[str, str] = dict(clustering.get("unit_hashes") or {})
+    prev_contracts: dict[str, str] = dict(clustering.get("contract_hashes") or {})
+    curr_hashes = _unit_record_hashes(records)
+    curr_contracts = {uid: layers.unit_contract_fingerprint(rec) for uid, rec in records.items()}
+
+    raw_changed = {
+        uid for uid in prev_hashes.keys() | curr_hashes.keys()
+        if prev_hashes.get(uid) != curr_hashes.get(uid)
+    }
+    clustering["unit_hashes"] = curr_hashes
+    clustering["contract_hashes"] = curr_contracts
+    if not prev_hashes or not raw_changed:
+        stats = layers.EarlyStopStats(
+            skipped_upper_layers=True,
+            reason="no_unit_changes",
+        )
+        clustering["early_stop"] = stats.to_dict()
+        return stats
+
+    added_units = set(curr_hashes) - set(prev_hashes)
+    removed_units = set(prev_hashes) - set(curr_hashes)
+
+    # Level-1 early stop: delegate to shared ``layers.classify_level1_delta`` so
+    # host reconciliation and standalone ``evaluate_early_stop`` share one rule.
+    _, delta_propagating = layers.classify_level1_delta(delta_report)
+    delta_sig_or_calls = set(delta_propagating)
+
+    level1_stopped: list[str] = []
+    changed_units: set[str] = set(added_units) | set(removed_units) | (delta_sig_or_calls & set(curr_hashes))
+    for uid in sorted(raw_changed - added_units - removed_units):
+        contract_same = prev_contracts.get(uid) == curr_contracts.get(uid)
+        if contract_same and uid not in delta_sig_or_calls:
+            level1_stopped.append(uid)
+        else:
+            changed_units.add(uid)
+
+    if not changed_units:
+        stats = layers.EarlyStopStats(
+            level1_stopped_units=level1_stopped,
+            propagated_l1_tasks=[],
+            propagated_upper_layers=False,
+            skipped_upper_layers=True,
+            reason="level1_contract_unchanged",
+        )
+        clustering["early_stop"] = stats.to_dict()
+        log_event(
+            run_dir,
+            "delta",
+            f"level-1 early stop: {len(level1_stopped)} modified unit(s) kept identical semantic contract",
+            level1_stopped=level1_stopped,
+        )
+        return stats
+
+    # Snapshot current L1 semantic fingerprint before dirtying so Level-2 early stop can compare
+    l1_ids_before = _layer_task_ids(state, 1)
+    if l1_ids_before and all(_settled(state, tasks[tid]) for tid in l1_ids_before):
+        prev_l1_groups = _layer_groups(run_dir, state, 1, None)
+        if prev_l1_groups:
+            clustering.setdefault("layer_fingerprints", {})["1"] = layers.layer_semantic_fingerprint(prev_l1_groups)
+            clustering["pending_upper_check"] = {
+                "level": 1,
+                "prev_fp": clustering["layer_fingerprints"]["1"],
+            }
+
+    affected_l1: list[str] = []
+
+    for tid in _layer_task_ids(state, 1):
+        task = tasks[tid]
+        members = list(task.get("members") or [])
+        member_set = set(members)
+        if not (member_set & changed_units):
+            continue
+        # Remove deleted units from this chunk; keep untouched chunks intact
+        updated_members = [m for m in members if m in curr_hashes]
+        if updated_members:
+            task["members"] = updated_members
+            task["candidates"] = [
+                [u for u in grp if u in curr_hashes]
+                for grp in (task.get("candidates") or [])
+            ]
+            task["candidates"] = [grp for grp in task["candidates"] if grp] or [updated_members]
+            task["linked"] = [
+                [u for u in grp if u in curr_hashes]
+                for grp in (task.get("linked") or [])
+                if all(u in curr_hashes for u in grp)
+            ]
+            task["status"] = "pending"
+            task["attempts"] = 0
+            task["round_attempts"] = 0
+            task["output"] = None
             (state_dir(run_dir) / "accepted" / f"{tid}.json").unlink(missing_ok=True)
             _partial_path(run_dir, tid).unlink(missing_ok=True)
-    state.pop("clustering", None)
+            affected_l1.append(tid)
+        else:
+            del tasks[tid]
+            (state_dir(run_dir) / "accepted" / f"{tid}.json").unlink(missing_ok=True)
+            _partial_path(run_dir, tid).unlink(missing_ok=True)
+            affected_l1.append(tid)
+
+    # Attach newly added units to an existing affected chunk (or create one)
+    if added_units:
+        l1_ids = _layer_task_ids(state, 1)
+        if l1_ids:
+            target_tid = affected_l1[0] if affected_l1 and affected_l1[0] in tasks else l1_ids[-1]
+            target_task = tasks[target_tid]
+            existing = list(target_task.get("members") or [])
+            new_list = sorted(added_units - set(existing))
+            if new_list:
+                target_task["members"] = existing + new_list
+                target_task["candidates"] = list(target_task.get("candidates") or []) + [new_list]
+                target_task["status"] = "pending"
+                target_task["attempts"] = 0
+                target_task["round_attempts"] = 0
+                target_task["output"] = None
+                (state_dir(run_dir) / "accepted" / f"{target_tid}.json").unlink(missing_ok=True)
+                _partial_path(run_dir, target_tid).unlink(missing_ok=True)
+                if target_tid not in affected_l1:
+                    affected_l1.append(target_tid)
+
+    propagated_upper = False
+    if affected_l1 or removed_units or added_units:
+        # Hold upper layers for Level-2 semantic early-stop ONLY when unit membership didn't structurally change
+        # and a previous L1 semantic fingerprint exists; otherwise invalidate upper layers immediately.
+        if not clustering.get("pending_upper_check") or added_units or removed_units:
+            clustering.pop("pending_upper_check", None)
+            for tid, task in list(tasks.items()):
+                if (task["kind"] == "layer" and int(task.get("level") or 1) >= 2) or task["kind"] == "overview":
+                    del tasks[tid]
+                    (state_dir(run_dir) / "accepted" / f"{tid}.json").unlink(missing_ok=True)
+                    _partial_path(run_dir, tid).unlink(missing_ok=True)
+            chunks_meta = clustering.get("chunks") or {}
+            clustering["chunks"] = {k: v for k, v in chunks_meta.items() if str(k) == "1" or k == 1}
+            propagated_upper = True
+        log_event(
+            run_dir,
+            "delta",
+            f"incremental layer reconcile: {len(changed_units)} changed unit(s), "
+            f"{len(affected_l1)} affected L1 chunk(s), {len(level1_stopped)} L1-early-stopped",
+            changed_units=len(changed_units),
+            affected_l1=affected_l1,
+            level1_stopped=level1_stopped,
+        )
+
+    stats = layers.EarlyStopStats(
+        level1_stopped_units=level1_stopped,
+        level2_stopped_nodes=[],
+        propagated_l1_tasks=affected_l1,
+        propagated_upper_layers=propagated_upper,
+        skipped_upper_layers=not propagated_upper,
+        reason="pending_level2_semantic_check" if not propagated_upper else "propagated_to_upper_layers",
+    )
+    clustering["early_stop"] = stats.to_dict()
+    return stats
+
+
+def reconcile_incremental_layers(
+    run_dir: Path,
+    state: dict[str, Any],
+    records: dict[str, dict],
+    *,
+    delta_report: Any = None,
+) -> layers.EarlyStopStats:
+    """Public wrapper for two-level incremental layer reconciliation."""
+    return _reconcile_layer_delta(run_dir, state, records, delta_report=delta_report)
 
 
 def _drop_wholes(run_dir: Path, state: dict[str, Any]) -> None:
@@ -393,13 +595,20 @@ def _prepare_layers(run_dir: Path, state: dict[str, Any]) -> None:
     if not _prepare_wholes(run_dir, state):
         return
     fingerprint = _detail_fingerprint(run_dir, state)
-    clustering = state.get("clustering")
-    if not clustering or clustering.get("input") != fingerprint:
-        _invalidate_clustering(run_dir, state)
-        clustering = state["clustering"] = {"input": fingerprint}
     records, edges = _aggregation_inputs(run_dir, state)
     if not records:
         return  # an empty run: _auto_complete_empty_modules published its one-node tree
+    clustering = state.get("clustering")
+    if not clustering:
+        clustering = state["clustering"] = {
+            "input": fingerprint,
+            "unit_hashes": _unit_record_hashes(records),
+            "contract_hashes": {uid: layers.unit_contract_fingerprint(rec) for uid, rec in records.items()},
+            "layer_fingerprints": {},
+        }
+    elif clustering.get("input") != fingerprint:
+        _reconcile_layer_delta(run_dir, state, records)
+        clustering["input"] = fingerprint
     if not _layer_task_ids(state, 1):
         planned = layers.leaf_plan(records, edges)
         chunks = layers.leaf_chunks(records, planned["candidates"], planned["linked"])
@@ -421,6 +630,50 @@ def _prepare_layers(run_dir: Path, state: dict[str, Any]) -> None:
         if not ids or not all(_settled(state, tasks[tid]) for tid in ids):
             return
         groups = _layer_groups(run_dir, state, level, below)
+        new_fp = layers.layer_semantic_fingerprint(groups)
+        pending_check = clustering.get("pending_upper_check")
+        if isinstance(pending_check, dict) and int(pending_check.get("level") or 0) == level:
+            prev_fp = str(pending_check.get("prev_fp") or "")
+            clustering.pop("pending_upper_check", None)
+            clustering.setdefault("layer_fingerprints", {})[str(level)] = new_fp
+            if prev_fp and new_fp == prev_fp:
+                # Level-2 semantic early stop: lower layer recomputed with identical semantic summary ->
+                # keep existing upper layers & overview without invalidation.
+                l2_stats = layers.EarlyStopStats(
+                    level1_stopped_units=list((clustering.get("early_stop") or {}).get("level1_stopped_units") or []),
+                    level2_stopped_nodes=[str(g.get("id") or g.get("title") or "") for g in groups],
+                    propagated_l1_tasks=list((clustering.get("early_stop") or {}).get("propagated_l1_tasks") or []),
+                    propagated_upper_layers=False,
+                    skipped_upper_layers=True,
+                    reason="level2_semantic_summary_unchanged",
+                )
+                clustering["early_stop"] = l2_stats.to_dict()
+                log_event(
+                    run_dir,
+                    "delta",
+                    f"level-2 early stop at layer {level}: semantic summary fingerprint unchanged ({new_fp}); upper layers preserved",
+                    level=level,
+                    fingerprint=new_fp,
+                )
+            else:
+                for tid, task in list(tasks.items()):
+                    if (task["kind"] == "layer" and int(task.get("level") or 1) > level) or task["kind"] == "overview":
+                        del tasks[tid]
+                        (state_dir(run_dir) / "accepted" / f"{tid}.json").unlink(missing_ok=True)
+                        _partial_path(run_dir, tid).unlink(missing_ok=True)
+                chunks_meta = clustering.get("chunks") or {}
+                clustering["chunks"] = {k: v for k, v in chunks_meta.items() if int(k) <= level}
+                l2_stats = layers.EarlyStopStats(
+                    level1_stopped_units=list((clustering.get("early_stop") or {}).get("level1_stopped_units") or []),
+                    level2_stopped_nodes=[],
+                    propagated_l1_tasks=list((clustering.get("early_stop") or {}).get("propagated_l1_tasks") or []),
+                    propagated_upper_layers=True,
+                    skipped_upper_layers=False,
+                    reason="level2_semantic_summary_changed",
+                )
+                clustering["early_stop"] = l2_stats.to_dict()
+        else:
+            clustering.setdefault("layer_fingerprints", {})[str(level)] = new_fp
         if len(groups) <= layers.TOP_MAX:
             if "overview" not in tasks:
                 tasks["overview"] = _task("overview", "overview")
@@ -662,12 +915,149 @@ def _runtime_environment() -> dict[str, Any]:
             "cbe": __version__, "dependencies": dependencies}
 
 
+def _symbol_digests(context: dict[str, Any]) -> dict[str, str]:
+    """One digest per inventory id: a symbol's source text across every chunk it was cut into,
+    or one segment's text where the inventory lists segments."""
+    pieces: dict[str, list[tuple[int, str]]] = {}
+    for chunk in context.get("chunks") or []:
+        sid = chunk.get("symbol_id") or chunk["id"]
+        digest = chunk.get("sha256") or hashlib.sha256((chunk.get("text") or "").encode("utf-8")).hexdigest()
+        pieces.setdefault(sid, []).append((int(chunk.get("segment_index") or 0), digest))
+    digests = {sid: hashlib.sha256("".join(d for _, d in sorted(rows)).encode()).hexdigest()
+               for sid, rows in pieces.items()}
+    # A class cut into segments is inventoried per segment (``…::s0``): those ids are chunk ids.
+    for chunk in context.get("chunks") or []:
+        digests.setdefault(chunk["id"], chunk.get("sha256")
+                           or hashlib.sha256((chunk.get("text") or "").encode("utf-8")).hexdigest())
+    return digests
+
+
+def _id_index(state: dict[str, Any], symbol_digests: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """Per inventory id: the reading batch it falls in and the digest of its source text.
+
+    A unit covers its own id, its members and the ids folded into it (a class segment, a
+    file's other leftover regions), so the comparison is per id, not per table row."""
+    index: dict[str, dict[str, Any]] = {}
+    for module in state["modules"]:
+        only = (module.get("part") or {}).get("ids")
+        keep = None if only is None else set(only)
+        for path in module["files"]:
+            for symbol in state["inventory"][path]["symbols"]:
+                if keep is None or symbol["id"] in keep:
+                    index[symbol["id"]] = {"module": module["number"], "path": path,
+                                           "digest": symbol_digests.get(symbol["id"])}
+    return index
+
+
+def _carry_over(run_dir: Path, state: dict[str, Any], context: dict[str, Any], previous: Path) -> dict[str, Any]:
+    """Keep from an earlier run of this repository what the code change did not touch.
+
+    A detail unit is kept when every symbol it explains has the same source text in both
+    snapshots (symbol ids carry no byte offset, so a line added above does not change them)
+    and all of them fall in one reading batch of the new plan. A batch whose units are all
+    kept needs no subagent; a batch with some kept asks only for its changed and new symbols,
+    with only their source. The earlier grouping layers and overview are kept too: once the
+    detail is settled, the in-run delta (``_reconcile_layer_delta``) re-asks only the
+    layer-1 chunks whose units changed and the layers above them. Kept units keep their
+    text; pages are packed again at render time, so a page can change when a layer above it
+    is re-asked."""
+    previous = Path(previous).resolve()
+    try:
+        before = json.loads((state_dir(previous) / "state.json").read_text(encoding="utf-8"))
+        before_context = json.loads((previous / "context.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HostRunError(f"--update needs a finished earlier run directory: {exc}") from exc
+    if Path(before.get("repo") or "").resolve() != Path(state["repo"]).resolve():
+        raise HostRunError("--update must name a run of the same repository")
+    if before.get("schema") != state["schema"]:
+        raise HostRunError("--update needs a run made by this CBE version; start a fresh plan")
+    new_ids = _id_index(state, _symbol_digests(context))
+    old_ids = _id_index(before, _symbol_digests(before_context))
+    explained_regions: set[tuple[str, str]] = set()  # (path, kind) of module code the earlier run explained
+    units_before = 0
+    kept: dict[int, list[dict]] = {}
+    for row in before["modules"]:
+        if row.get("part"):
+            continue  # a long file cut into parts is read again whole: its unit pieces are not stable
+        number = row["number"] + 1
+        tid = f"repair_{number}" if before["tasks"].get(f"repair_{number}", {}).get("status") == "done" \
+            else f"module_{number}"
+        if before["tasks"].get(tid, {}).get("status") != "done":
+            continue
+        output = _accepted(previous, tid) or {}
+        for unit in output.get("units") or []:
+            units_before += 1
+            covered = checks._covered_ids(unit)
+            if unit.get("kind") not in checks.GAP_KINDS and covered and covered[0] in old_ids:
+                explained_regions.add((old_ids[covered[0]]["path"], unit.get("kind")))
+            homes = {new_ids.get(sid, {}).get("module") for sid in covered}
+            same = all(sid in new_ids and sid in old_ids and new_ids[sid]["digest"] is not None
+                       and new_ids[sid]["digest"] == old_ids[sid]["digest"] for sid in covered)
+            if same and len(homes) == 1 and None not in homes:
+                kept.setdefault(homes.pop(), []).append(unit)
+    host = state_dir(run_dir)
+    done = gap_only = 0
+    for module in state["modules"]:
+        units = kept.get(module["number"])
+        if not units or module.get("part"):
+            continue
+        tid = f"module_{module['number'] + 1}"
+        task = state["tasks"][tid]
+        table = symbols.batch_table(module["files"], state["inventory"])
+        covered = checks.covered_ids(units, table)
+        # Module code is asked again where the earlier run explained that kind in that file, and
+        # everywhere in a file the earlier run did not have: a full run asks for a new file's
+        # module code, so an update that keeps the rest of the batch must ask for it too.
+        also = [row["id"] for row in table if row["kind"] not in checks.GAP_KINDS and row["id"] not in covered
+                and ((row["path"], row["kind"]) in explained_regions or row["path"] not in before["inventory"])]
+        gaps = checks.find_gaps(table, units)
+        if gaps or also:
+            write_json(_partial_path(run_dir, tid), {"units": units, "flags": [f"kept {len(units)} unit(s) from run "
+                                                                              f"{before['run_tag']}"],
+                                                    "invalid": [], "notes": "", "decoded": True, "ask": also})
+            gap_only += 1
+            continue
+        write_json(host / "accepted" / f"{tid}.json", checks.assemble_details(table, units))
+        task.update(status="done", output=f"host/accepted/{tid}.json",
+                    flags=[f"kept from run {before['run_tag']}: the source of all {len(units)} unit(s) is unchanged"])
+        done += 1
+    layer_kept = 0
+    if before.get("clustering"):
+        for tid, task in before["tasks"].items():
+            if task["kind"] not in {"layer", "overview"} or task["status"] != "done":
+                continue
+            answer = _accepted(previous, tid)
+            if answer is None:
+                continue
+            write_json(host / "accepted" / f"{tid}.json", answer)
+            # No subagent runs for a kept task in this run: its usage and attempts stay with the
+            # earlier run, so `cost` and `import-usage` count only this run's work.
+            history = {"usage", "exact_usage", "sent", "lease", "leased_at", "submitted_at", "seconds", "errors"}
+            state["tasks"][tid] = {**{k: v for k, v in task.items() if k not in history},
+                                   "attempts": 0, "usage": [], "sent": [], "errors": [], "lease": None,
+                                   "seconds": None, "flags": [f"kept from run {before['run_tag']}"]}
+            layer_kept += 1
+        if layer_kept:
+            state["clustering"] = {key: value for key, value in before["clustering"].items()
+                                   if key in {"input", "unit_hashes", "contract_hashes", "layer_fingerprints", "chunks"}}
+    state["update_from"] = {"run_dir": str(previous), "run_tag": before["run_tag"]}
+    return {"from_run_tag": before["run_tag"], "units_before": units_before,
+            "units_kept": sum(len(units) for units in kept.values()),
+            "modules_done": done, "modules_gap_only": gap_only,
+            "modules_full": len(state["modules"]) - done - gap_only,
+            "layer_tasks_kept": layer_kept}
+
+
 def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIEW, jobs: int = 4,
          host: str = "other", driver: str = "host",
          graph_path: Path | None = None, batch_target_tokens: int = batching.TARGET_TOKENS,
-         batch_max_tokens: int = batching.MAX_TOKENS, build_tokens: int | None = None) -> dict[str, Any]:
+         batch_max_tokens: int = batching.MAX_TOKENS, build_tokens: int | None = None,
+         update_from: Path | None = None) -> dict[str, Any]:
     """Freeze the source and plan the tasks. ``build_tokens`` (off when None) also freezes the
-    README, docs and build manifests within that many tokens and queues the ``build`` task."""
+    README, docs and build manifests within that many tokens and queues the ``build`` task.
+
+    ``update_from`` names an earlier run of the same repository: what the code change did
+    not touch is kept from it (see ``_carry_over``), so only changed code is read again."""
     repo = repo.resolve()
     if not repo.is_dir():
         raise HostRunError("repository root is not a directory")
@@ -682,10 +1072,22 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     if (state_dir(run_dir) / "state.json").exists():
         raise HostRunError("run directory already has a run; resume it or choose a fresh directory")
     files = batching.scan(repo)
-    modules = batching.plan(files, target_tokens=batch_target_tokens, max_tokens=batch_max_tokens)
     selected = [item.path for item in files]
     context = _build_context(repo, selected, graph_path=graph_path)
     symbols.ensure_chunk_coverage(context, repo, selected)
+    graph_snapshot = None
+    if isinstance(context.get("graph"), dict):
+        from cbe.graph_backends.schema import GraphSnapshot
+        graph_snapshot = GraphSnapshot.from_dict(context["graph"])
+    total_source_tokens = sum(item.tokens for item in files)
+    default_min_batch = 4_000 if (graph_snapshot is not None or total_source_tokens >= 8_000) else None
+    modules = batching.plan(
+        files,
+        target_tokens=batch_target_tokens,
+        max_tokens=batch_max_tokens,
+        graph_snapshot=graph_snapshot,
+        min_batch_tokens=default_min_batch,
+    )
     modules = parts.split_modules(modules, context, batch_max_tokens)
     inventory = symbols.inventory_from_context(context, selected)
     tasks: dict[str, dict[str, Any]] = {}
@@ -699,7 +1101,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         tasks[f"review_{module.number + 1}"] = _task(f"review_{module.number + 1}", "review", module.number)
     state = {
         "schema": SCHEMA, "cbe_version": __version__, "run_tag": secrets.token_hex(3),
-        "repo": str(repo), "run_dir": str(run_dir), "host": host, "driver": driver,
+        "repo": str(repo), "snapshot_commit": _git_head_commit(repo),
+        "run_dir": str(run_dir), "host": host, "driver": driver,
         "review": review, "jobs": jobs, "created_at": _now(), "updated_at": _now(), "status": "running",
         "context": {"schema": context.get("schema"),
                     "graph_present": bool(context.get("graph")),
@@ -719,6 +1122,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     host_dir = state_dir(run_dir)
     for name in ("tasks", "outbox", "accepted", "raw"):
         (host_dir / name).mkdir(parents=True, exist_ok=True)
+    carried = _carry_over(run_dir, state, context, update_from) if update_from is not None else None
     if build_tokens is not None:
         inputs = build_page.collect(repo, build_tokens)
         write_json(host_dir / "build_inputs.json", inputs)
@@ -732,6 +1136,12 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     log_event(run_dir, "plan", f"{len(files)} files, {len(modules)} modules, {len(tasks)} tasks "
            f"(review {review}, jobs {jobs}, host {host})",
            modules=len(modules), files=len(files), review=review, jobs=jobs, host=host)
+    if carried is not None:
+        log_event(run_dir, "update", f"from run {carried['from_run_tag']}: kept {carried['units_kept']} of "
+                  f"{carried['units_before']} unit(s) and {carried['layer_tasks_kept']} grouping task(s); "
+                  f"{carried['modules_done']} reading batch(es) need no subagent, "
+                  f"{carried['modules_gap_only']} ask only for changed or new symbols",
+                  **{k: v for k, v in carried.items() if k != "from_run_tag"})
     runs_root = repo / ".codebase-analysis" / "runs"
     if run_dir.is_relative_to(runs_root):
         (repo / ".codebase-analysis" / "host-latest").write_text(str(run_dir) + "\n", encoding="utf-8")
@@ -739,8 +1149,37 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
             "source_tokens": sum(item.tokens for item in files), "modules": len(modules),
             "tasks": len(tasks), "review": review, "jobs": jobs,
             **({"build_page_tokens": state["build_page"]["read_tokens"]} if "build_page" in state else {}),
+            **({"update": carried} if carried is not None else {}),
             "progress_log": str(run_dir / "progress.log"),
             "next_action": f"cbe host next --run-dir {run_dir}"}
+
+
+def refresh_build(run_dir: Path, build_tokens: int) -> dict[str, Any]:
+    """Re-read the build page's inputs for an existing run and queue a fresh ``build`` task.
+
+    Nothing else is planned, read or rewritten: the next render keeps every other page and
+    replaces BUILD.md (``generate --resume --build-page``). The attempt count carries on, so
+    the raw answers of earlier build attempts stay archived under their own numbers."""
+    with locked_state(run_dir) as state:
+        inputs = build_page.collect(Path(state["repo"]), build_tokens)
+        host_dir = state_dir(run_dir)
+        write_json(host_dir / "build_inputs.json", inputs)
+        state["build_page"] = build_page.summary(inputs)
+        for stale in (host_dir / "accepted" / "build.json", host_dir / "outbox" / "build.json"):
+            stale.unlink(missing_ok=True)
+        previous = state["tasks"].pop("build", None)
+        if inputs["files"]:
+            task = _task("build", "build")
+            if previous:
+                task["attempts"] = task["attempt_base"] = previous["attempts"]
+            state["tasks"]["build"] = task
+        if state["status"] != "running":
+            state["status"] = "running"
+        log_event(run_dir, "build_refresh", f"build page inputs re-read: {len(inputs['files'])} file(s), "
+                  f"{inputs['read_tokens']:,} of {build_tokens:,} tokens; "
+                  + ("a fresh build task is queued" if inputs["files"] else "no file, so no task"),
+                  files=len(inputs["files"]), read_tokens=inputs["read_tokens"])
+        return build_page.summary(inputs)
 
 
 def update_graph(run_dir: Path, graph_path: Path) -> dict[str, Any]:
@@ -845,8 +1284,7 @@ def _detail_task(run_dir: Path, state: dict[str, Any], task: dict[str, Any], *, 
     """The detail task for one reading batch, built from the verified frozen context.
 
     ``gaps`` makes it a gap-fill ask: only the missing symbols and only their own
-    source blocks (design 2.2), never the whole batch again. A task whose earlier answer
-    was too long gets ``shorten``: only those units, with their own source."""
+    source blocks (design 2.2), never the whole batch again."""
     paths = list(state["modules"][task["module"]]["files"])
     part = state["modules"][task["module"]].get("part")
     _assert_paths_unchanged(state, paths)
@@ -855,17 +1293,6 @@ def _detail_task(run_dir: Path, state: dict[str, Any], task: dict[str, Any], *, 
     chunks = context.get("chunks") or []
     diagnostics = [row for row in context.get("diagnostics") or [] if row.get("path") in wanted]
     source_root = Path(state["repo"])
-    shorten = _shorten_units(run_dir, task)
-    if shorten:
-        partial = _load_partial(run_dir, task["id"])
-        table = _detail_table(state, task)
-        sources = _detail_sources(run_dir, state, table)
-        units = [unit for unit in partial["units"] if unit["id"] in set(shorten)]
-        covered = {sid for unit in units for sid in checks.covered_ids([unit], table)} | set(shorten)
-        rows = [row for row in table if row["id"] in covered]
-        caps = {unit["id"]: checks.unit_cap(unit, sources) for unit in units}
-        return prompts.shorten_prompt(rows, units, caps, chunks=chunks, source_root=source_root,
-                                      embed=embed)
     if gaps:
         missing, invalid, problem = gaps
         return prompts.gap_detail_prompt(
@@ -883,14 +1310,6 @@ def _detail_source_tokens(run_dir: Path, state: dict[str, Any], task: dict[str, 
         return 0  # the host subagent reads the files itself; that read is not measured here
     context = _verified_context(run_dir, state)
     paths = list(state["modules"][task["module"]]["files"])
-    shorten = _shorten_units(run_dir, task)
-    if shorten:
-        partial = _load_partial(run_dir, task["id"])
-        table = _detail_table(state, task)
-        sources = _detail_sources(run_dir, state, table)
-        units = [unit for unit in partial["units"] if unit["id"] in set(shorten)]
-        covered = {sid for unit in units for sid in checks.covered_ids([unit], table)} | set(shorten)
-        return sum(sources[sid]["tokens"] for sid in covered if sid in sources)
     only = {row["id"] for row in gaps[0]} if gaps else None
     return prompts.embedded_source_tokens(paths, context.get("chunks") or [], Path(state["repo"]), only=only,
                                           part=state["modules"][task["module"]].get("part"))
@@ -986,10 +1405,8 @@ def _record_sent(task: dict[str, Any], text: str, source_tokens: int) -> None:
 def _prompt(run_dir: Path, state: dict[str, Any], task: dict[str, Any]) -> tuple[str, int]:
     rules, body, source = _body(run_dir, state, task, embed=False)
     outbox = state_dir(run_dir) / "outbox" / f"{task['id']}.json"
-    # A too-long re-ask already carries the earlier detail in its body; adding the previous
-    # error and the raw output would only invite a copy of the long text back.
     note = _retry_note(run_dir, state, task)
-    if note is None and not _shorten_units(run_dir, task):
+    if note is None:
         note = _previous_error(task)
     text = (f"# Codebase Explorer task `{task['id']}` (run {state['run_tag']})\n\n{rules}\n\n"
             f"When you are done, write exactly one JSON object (no Markdown fences, no commentary) to this "
@@ -1007,7 +1424,7 @@ def completion_prompt(run_dir: Path, task_id: str) -> tuple[str, int]:
         note = _retry_note(run_dir, state, task)
         if note is not None:
             prompt += note
-        elif task["errors"] and not _shorten_units(run_dir, task):
+        elif task["errors"]:
             prompt += "\n\nPrevious completion failed. Correct it now. Original error: " + task["errors"][-1][:2000]
             # A grouping retry gets the whole member list again anyway; repeating its previous
             # answer would only add tokens to the read budget and invite copying it back.
@@ -1024,6 +1441,8 @@ def next_tasks(run_dir: Path, *, limit: int | None = None, owner: str | None = N
         _verified_context(run_dir, state)
         _auto_complete_empty_modules(run_dir, state)
         _prepare_layers(run_dir, state)
+        if not state.get("rendered"):
+            _maybe_render(run_dir, state, refresh=False)  # an update with nothing left to ask
         now = time.time()
         if reclaim_after is not None:
             for task in state["tasks"].values():
@@ -1129,21 +1548,22 @@ def _detail_sources(run_dir: Path, state: dict[str, Any], table: list[dict]) -> 
 
 
 def _length_counters(state: dict[str, Any]) -> dict[str, int]:
-    """Program counters for the detail length rule, printed in summary.json and RUN.md."""
-    return state.setdefault("explain_length", {"asked_again": 0, "units_asked_again": 0, "truncated": 0})
+    """Program counters for the detail length signal, printed in summary.json and RUN.md.
+
+    A long explanation is kept as written and counted here; it is never sent back: a second
+    subagent round costs a cold start and loses the conditions a reader needs."""
+    return state.setdefault("explain_length", {"over_signal": 0, "truncated": 0})
 
 
-def _shorten_units(run_dir: Path, task: dict[str, Any]) -> list[str]:
-    """Unit ids a task was sent back once for: they are too long (empty when none)."""
-    path = _partial_path(run_dir, task["id"])
-    if not path.is_file():
-        return []
-    return list(json.loads(path.read_text(encoding="utf-8")).get("shorten") or [])
-
-
-def _gaps(run_dir: Path, state: dict[str, Any], table: list[dict], units: list[dict]) -> list[dict]:
-    """Symbols no unit explains yet: every function, method and class (see ``checks.find_gaps``)."""
-    return checks.find_gaps(table, units)
+def _gaps(run_dir: Path, state: dict[str, Any], table: list[dict], units: list[dict],
+          also: list[str] | None = None) -> list[dict]:
+    """Symbols no unit explains yet: every function, method and class (see ``checks.find_gaps``),
+    plus the rows ``also`` names: module code an update asks for again because it changed."""
+    gaps = checks.find_gaps(table, units)
+    if also:
+        done = checks.covered_ids(units, table) | {row["id"] for row in gaps}
+        gaps += [row for row in table if row["id"] in set(also) and row["id"] not in done]
+    return gaps
 
 
 def _gap_inputs(run_dir: Path, state: dict[str, Any], task: dict[str, Any]) -> tuple | None:
@@ -1153,7 +1573,7 @@ def _gap_inputs(run_dir: Path, state: dict[str, Any], task: dict[str, Any]) -> t
     partial = _load_partial(run_dir, task["id"])
     if not partial.get("decoded"):
         return None
-    gaps = _gaps(run_dir, state, _detail_table(state, task), partial["units"])
+    gaps = _gaps(run_dir, state, _detail_table(state, task), partial["units"], partial.get("ask"))
     problem = (task["errors"][-1][:300] if task["errors"]
                and task["errors"][-1].startswith(("schema_error", "ungrounded")) else None)
     return gaps, partial.get("invalid") or [], problem
@@ -1225,13 +1645,8 @@ def _ground_answer(run_dir: Path, state: dict[str, Any], table: list[dict], deco
 
 
 def _retry_note(run_dir: Path, state: dict[str, Any], task: dict[str, Any]) -> str | None:
-    """The note a detail re-ask appends: only what is still missing.
-
-    A too-long re-ask carries its whole instruction in the body (the earlier text and the
-    per-unit limits), so it gets no gap note."""
+    """The note a detail re-ask appends: only what is still missing."""
     if task["kind"] not in DETAIL_KINDS:
-        return None
-    if _shorten_units(run_dir, task):
         return None
     gap_inputs = _gap_inputs(run_dir, state, task)
     if gap_inputs is None:
@@ -1252,29 +1667,13 @@ def _settle_detail(run_dir: Path, state: dict[str, Any], task: dict[str, Any], v
     table = _detail_table(state, task)
     partial = _load_partial(run_dir, task["id"])
     sources = _detail_sources(run_dir, state, table)
-    shorten = list(partial.get("shorten") or [])
     decoded = None
     if value is not None:
         try:
-            decoded = checks.decode_details(value, table,
-                                            have=[] if shorten else partial["units"],
-                                            known_ids=frozenset() if shorten
-                                            else _known_unit_ids(run_dir, state, exclude=task["module"]))
+            decoded = checks.decode_details(value, table, have=partial["units"],
+                                            known_ids=_known_unit_ids(run_dir, state, exclude=task["module"]))
         except ValueError as exc:
             error = f"schema_error:{exc}"
-    if decoded is not None and shorten:
-        # A too-long answer written again: only the units sent back may change, and a rewrite
-        # whose names do not occur in the source keeps the earlier text (the program then cuts it).
-        _ground_answer(run_dir, state, table, decoded, True)
-        kept = [unit for unit in decoded.units if not unit.get("ungrounded")]
-        targets = [unit for unit in partial["units"] if unit["id"] in set(shorten)]
-        _, shorten_flags = checks.apply_shortened(targets, kept)
-        partial["flags"] += decoded.flags + shorten_flags
-        partial["shorten"] = []
-        partial["decoded"] = True
-        partial["shortened"] = True
-        decoded = None
-    shorten_done = bool(partial.pop("shortened", False))
     if decoded is not None:
         grounding_error = _ground_answer(run_dir, state, table, decoded, final)
         partial["units"] += decoded.units
@@ -1288,58 +1687,39 @@ def _settle_detail(run_dir: Path, state: dict[str, Any], task: dict[str, Any], v
             return grounding_error, None, []
     gaps: list[dict] = []
     budget_stop = False
-    if not shorten_done:
-        gaps = _gaps(run_dir, state, table, partial["units"])
-        budget_stop = bool(gaps) and not final and _budget_gate(
-            state, _gap_source_tokens(run_dir, state, gaps))
-        if decoded is not None and not gaps:
-            # A rejected unit alone never earns a re-ask: if its symbols mattered they are gaps, and
-            # a unit that names no symbol (a stray string in the list) has nothing to recover.
-            error = None
-            partial["flags"] += [f"invalid unit h={row['h']}: {row['why']}" for row in decoded.invalid]
-        elif (not final and not budget_stop) or not partial["decoded"]:
-            if decoded is not None:
-                _partial_path(run_dir, task["id"]).parent.mkdir(exist_ok=True)
-                write_json(_partial_path(run_dir, task["id"]), partial)
-                error = (f"incomplete: {len(gaps)} symbol(s) with logic still without a unit "
-                         f"{[row['n'] for row in gaps][:20]}; {len(decoded.invalid)} unit(s) rejected")
-            return error, None, []
-        else:
-            error = None
-            if budget_stop:
-                state["budget_gated"] = True
-                log_event(run_dir, "budget", f"{task['id']}: the source read budget is spent; "
-                          f"{len(gaps)} symbol(s) stay unexplained", task=task["id"])
-                partial["flags"].append("source read budget reached: the remaining gaps were not asked again")
-            partial["flags"] += [f"invalid unit h={row['h']}: {row['why']}" for row in partial["invalid"]]
-            partial["flags"] += [f"unexplained: {row['id']}" for row in gaps]
+    gaps = _gaps(run_dir, state, table, partial["units"], partial.get("ask"))
+    budget_stop = bool(gaps) and not final and _budget_gate(
+        state, _gap_source_tokens(run_dir, state, gaps))
+    if decoded is not None and not gaps:
+        # A rejected unit alone never earns a re-ask: if its symbols mattered they are gaps, and
+        # a unit that names no symbol (a stray string in the list) has nothing to recover.
+        error = None
+        partial["flags"] += [f"invalid unit h={row['h']}: {row['why']}" for row in decoded.invalid]
+    elif (not final and not budget_stop) or not partial["decoded"]:
+        if decoded is not None:
+            _partial_path(run_dir, task["id"]).parent.mkdir(exist_ok=True)
+            write_json(_partial_path(run_dir, task["id"]), partial)
+            error = (f"incomplete: {len(gaps)} symbol(s) with logic still without a unit "
+                     f"{[row['n'] for row in gaps][:20]}; {len(decoded.invalid)} unit(s) rejected")
+        return error, None, []
+    else:
+        error = None
+        if budget_stop:
+            state["budget_gated"] = True
+            log_event(run_dir, "budget", f"{task['id']}: the source read budget is spent; "
+                      f"{len(gaps)} symbol(s) stay unexplained", task=task["id"])
+            partial["flags"].append("source read budget reached: the remaining gaps were not asked again")
+        partial["flags"] += [f"invalid unit h={row['h']}: {row['why']}" for row in partial["invalid"]]
+        partial["flags"] += [f"unexplained: {row['id']}" for row in gaps]
     _partial_path(run_dir, task["id"]).unlink(missing_ok=True)
     payload = checks.assemble_details(table, partial["units"], notes=partial["notes"])
-    over = checks.over_long_units(payload["units"], sources)
-    wanted = sum(checks.unit_source(unit, sources)[0] for unit in payload["units"]
-                 if unit["id"] in {row["id"] for row in over})
-    if over and not partial.get("shorten_used") and not final and not _budget_gate(state, wanted):
-        # The one re-ask: only these units go back, with their own source and the demand to keep
-        # the conditions. A second over-long answer is cut, never asked again.
-        partial["shorten"] = [row["id"] for row in over]
-        partial["shorten_used"] = True
-        _partial_path(run_dir, task["id"]).parent.mkdir(exist_ok=True)
-        write_json(_partial_path(run_dir, task["id"]), partial)
-        counters = _length_counters(state)
-        counters["asked_again"] += 1
-        counters["units_asked_again"] += len(over)
-        log_event(run_dir, "shorten", f"{task['id']}: {len(over)} explanation(s) over their length cap; "
-                  f"asking once for a shorter one that keeps the conditions (cap "
-                  + ", ".join(f"{row['cap']} for {row['id']}" for row in over[:6]) + ")",
-                  task=task["id"])
-        return (f"too_long: {len(over)} unit(s) over their length cap {[row['id'] for row in over][:10]}; "
-                "rewrite only those, shorter, keeping their conditions"), None, []
-    flags, cut_ids = checks.cap_details(payload["units"], sources, table)
+    flags, _ = checks.cap_details(payload["units"], sources, table)
     partial["flags"] += flags
-    if cut_ids:
-        _length_counters(state)["truncated"] += len(cut_ids)
-        log_event(run_dir, "shorten", f"{task['id']}: {len(cut_ids)} explanation(s) cut at a sentence end "
-                  "after the shorter answer still did not fit", task=task["id"])
+    _length_counters(state)["over_signal"] += sum(flag.startswith("length_signal:") for flag in flags)
+    if any(flag.startswith("length_signal:") for flag in flags):
+        state.setdefault("quality_signals", []).extend(
+            {"task": task["id"], "signal": flag} for flag in flags if flag.startswith("length_signal:")
+        )
     return None, payload, partial["flags"]
 
 
@@ -1364,14 +1744,13 @@ def _layer_names(run_dir: Path, state: dict[str, Any], task: dict[str, Any],
 
 def _settle_layer(run_dir: Path, state: dict[str, Any], task: dict[str, Any], value: dict[str, Any] | None,
                   error: str | None, final: bool) -> tuple[str | None, dict[str, Any] | None, list[str]]:
-    """Decode one layer answer (see ``layers.decode`` and design 2.3's program checks).
+    """Decode one layer answer (see ``layers.decode``).
 
-    A group above 12 members is asked again once, with the instruction to divide it by
-    function; a second oversized answer is cut by the program's candidate grouping. An
-    answer that does not partition the members is asked again once; on the last answer the
-    groups it placed are kept and its leftovers join their candidate group. A chunk with
-    no such home is grouped by the program's candidates and marked, so the run always
-    ends with a usable layer."""
+    Group size, split linked sets and summary length are quality signals: the answer is
+    kept. An answer that does not partition the members is asked again once; on the last
+    answer the groups it placed are kept and its leftovers join their candidate group. A
+    chunk with no such home is grouped by the program's candidates and marked, so the run
+    always ends with a usable layer."""
     if value is None and not (error or "").startswith("schema_error"):
         return error, None, []  # a provider-side failure: no answer to decode
     level = task.get("level") or 1
@@ -1385,15 +1764,15 @@ def _settle_layer(run_dir: Path, state: dict[str, Any], task: dict[str, Any], va
     _, edges = _aggregation_inputs(run_dir, state)
     if value is not None:
         try:
+            signals: list[layers.LayerQualitySignal] = []
             groups, flags = layers.decode(
                 value, chunk, labels, level, subtrees,
                 allow_split=shape_retry or final, names=_layer_names(run_dir, state, task, below),
-                edges=edges)
-        except layers.LayerShapeError as exc:
-            # Design 2.3: a group above 12 members, or a group of one, goes back to the
-            # same author once; the next answer is cut or merged by the program instead.
-            task["shape_retry"] = True
-            error = f"schema_error:{exc}"
+                edges=edges, signals_out=signals)
+            if signals:
+                state.setdefault("quality_signals", []).extend(
+                    {"task": task["id"], **sig.to_dict()} for sig in signals
+                )
         except layers.LayerError as exc:
             error = f"schema_error:{exc}"
         else:
@@ -1415,8 +1794,8 @@ def _settle_overview(run_dir: Path, state: dict[str, Any], task: dict[str, Any],
     limit = checks.overview_limit()
     if value is not None:
         try:
-            checks.check_overview(value, limit)
-            return None, {"overview": value["overview"].strip()}, []
+            sig_flags = checks.check_overview(value, limit) or []
+            return None, {"overview": value["overview"].strip()}, sig_flags
         except ValueError as exc:
             error = f"schema_error:{exc}"
     if not final:
@@ -1538,11 +1917,24 @@ def _apply_submit(run_dir: Path, state: dict[str, Any], task: dict[str, Any], re
         if state["review"] == "sample" and not state.get("review_escalated"):
             _escalate_review(run_dir, state, task, len(value["issues"]))
     elif task["kind"] in {"module", "repair"}:
-        # The layers describe a fixed detail snapshot: a repair or a late module changes
-        # the unit set, so the grouping is made again when the next call asks for it.
+        # Detail changed: drop whole-unit merges and incrementally reconcile
+        # only the affected layer-1 chunks + dependent upper layers via delta.
         _drop_wholes(run_dir, state)
+        detail_settled = all(_settled(state, other) for other in state["tasks"].values()
+                             if other["kind"] in {"module", "repair", "review"})
         if state.get("clustering"):
-            _invalidate_clustering(run_dir, state)
+            state["clustering"]["input"] = ""
+            # Compare with the layers only once every detail batch is back: a batch still out
+            # would read as removed units and dirty its chunk too (an update run plans several).
+            if _done_modules(state) and detail_settled:
+                records, _ = _aggregation_inputs(run_dir, state)
+                if records:
+                    _reconcile_layer_delta(run_dir, state, records)
+                    state["clustering"]["input"] = _detail_fingerprint(run_dir, state)
+    # Queue the work this answer unlocks (the next layer, the overview) before the status is
+    # computed: otherwise a run whose queued tasks are all done reads "complete" while its
+    # tree is still missing layers.
+    _prepare_layers(run_dir, state)
     _maybe_render(run_dir, state, force=task["kind"] == "overview")
     return {"accepted": True, "task": task["id"], "attempts": attempt, "task_status": "done",
             "normalized": bool(flags), "flags": flags}

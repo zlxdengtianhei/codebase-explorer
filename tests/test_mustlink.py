@@ -205,6 +205,7 @@ def test_chunking_cannot_split_a_linked_pair_after_the_merge():
 
 
 def test_an_answer_that_splits_a_linked_set_is_asked_again_once():
+    # Wave 2 (E4): splitting a linked set emits LayerQualitySignal without throwing LayerShapeError.
     units = _units(("a.py", "function", "load"), ("a.py", "function", "save"),
                    ("a.py", "function", "other"), ("a.py", "function", "last"))
     members = list(units)
@@ -214,14 +215,10 @@ def test_an_answer_that_splits_a_linked_set_is_asked_again_once():
                          "members": [labels[members[0]], labels[members[2]]]},
                         {"title": "Save", "capability": "Saves.", "summary": "Saves a file.",
                          "members": [labels[members[1]], labels[members[3]]]}]}
-    try:
-        layers.decode(split, chunk, labels, 1, {})
-    except layers.LayerShapeError as exc:
-        assert "linked these units" in str(exc)
-    else:
-        raise AssertionError("a split linked set must go back to the author")
-    groups, flags = layers.decode(split, chunk, labels, 1, {}, allow_split=True)
-    assert len(groups) == 2 and any("linked" in flag for flag in flags)
+    groups, flags, signals = layers.decode_with_signals(split, chunk, labels, 1, {})
+    assert len(groups) == 2
+    assert any(sig.code == "split_mustlink" for sig in signals)
+    assert any("linked" in flag for flag in flags)
 
 
 def test_a_candidate_block_says_which_sets_must_stay_together():
@@ -268,4 +265,5 @@ def test_the_run_hands_a_linked_set_to_one_layer_task_and_rejects_a_split(tmp_pa
     sets = [group for task in layer_tasks for group in task.get("linked") or []]
     assert any(any("index.d.ts::interface::Tooltip" in uid for uid in group)
                and any("plugin.tooltip.js" in uid for uid in group) for group in sets)
-    assert any("linked these units" in error for error in errors), errors
+    signals = state.get("quality_signals") or []
+    assert any(sig.get("code") == "split_mustlink" for sig in signals), signals

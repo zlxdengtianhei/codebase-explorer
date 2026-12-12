@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from cbe import parts, symbols
+from cbe import guidance, parts, symbols
 from cbe.token_budget import count_text_tokens
 
 
@@ -29,22 +29,9 @@ NO_FILE_RULES = (
     "Everything you need is in this file. Do not read source files, run code, search the web, or modify "
     "the repository. Do not invent details that the supplied material does not show.")
 
-#: The writing rules of a detail answer (design 2.1): one short piece per function,
-#: method and class; what it does, not what its signature already says.
-DETAIL_STYLE = """DETAIL STYLE:
-- Write one detail for every function, method and class in the list. A tiny one (a getter, a setter, a one-line predicate) gets one short phrase; do not skip it.
-- A run of trivial members of one class may share one grouped unit, but the sentence must name every symbol it covers (write the symbol's name).
-- A file-level entry (its name ends in "module code") covers everything in the file that is not a function, method or class: one sentence saying what the file holds.
-- A type alias or an interface gets one short phrase saying what it stands for.
-- Start with the subject: "`parse_config` reads the file and ...". The first sentence says what it does and what it returns or changes.
-- Then, only if this unit's own source has a branch or a caller requirement, add the one or two that matter most as "when X, it does Y": an if/elif/else or except case, a match arm, a conditional expression, a default value, or something the caller must already hold (an app context, a lock, an unprocessed input). Name the condition, not the statement.
-- Length: 1 to 3 sentences, about 25 to 60 tokens. Hard ceiling: 100 tokens; a unit whose source has no branch stays within 60. Do not drop a condition to fit the length: a shorter answer that loses the branch is worse than a longer one that keeps it.
-- When the same step runs over two sets under different conditions or in different orders, write one clause for each set. Do not merge two different rules into one phrase: the reader cannot tell them apart.
-- Do not restate the signature, parameter names or types, and do not retell the statements line by line.
-- A grouped unit needs a short `title` (2 to 6 words) and one `explain` that covers the group. Every symbol in the group must appear by name in that text.
-- Do not write call relations: call edges come from the program's graph, never from you.
-- `uncertainties` (optional list of strings): only a real boundary the source does not settle.
-- `extras` (optional list): {"topic": condition|failure|side_effect|field|contract, "note": one statement} only when the explain cannot carry it."""
+#: The writing rules of a detail answer (Module 4 ``guidance.py``): methods and
+#: judgment criteria first, 4 explanation forms, soft token signals last (no hard truncation).
+DETAIL_STYLE = guidance.get_role_guidance("detail_author").render_instructions(heading="DETAIL STYLE:")
 
 
 def symbol_lines(paths: list[str], inventory: dict[str, dict], table: list[dict],
@@ -153,8 +140,9 @@ def gap_detail_prompt(paths: list[str], inventory: dict[str, dict], gaps: list[d
         '{"units":[{"h":[12],"explain":"..."},{"h":[20,21],"title":"...","explain":"..."}]}',
         "Name symbols by the numbers below only. One unit per symbol, or one grouped unit whose "
         "sentence names every symbol in it.",
-        "Length: 1 to 3 sentences, about 25 to 60 tokens, hard ceiling 100 (60 when the source has no "
-        "branch). First sentence: what the symbol does and what it returns or changes; then the one "
+        "Soft signal: 1 to 3 sentences, about 25 to 60 tokens (around 100 when the source branches; "
+        "around 60 without a branch). Never drop a condition to fit a length number. "
+        "First sentence: what the symbol does and what it returns or changes; then the one "
         "or two conditions that matter most, as 'when X, it does Y'. Start with the subject; do not "
         "restate the signature or parameter types. Do not write call relations.",
         "",
@@ -249,97 +237,7 @@ def embedded_source_tokens(paths: list[str], chunks: list[dict] | None,
     return total
 
 
-def shorten_prompt(rows: list[dict], units: list[dict[str, Any]], caps: dict[str, int],
-                   *, chunks: list[dict] | None = None, source_root: Path | None = None,
-                   embed: bool = True) -> str:
-    """The one re-ask a too-long explanation gets: only those units, and their own source.
-
-    ``rows`` are the batch-table rows of the symbols the units cover, ``units`` the units
-    whose explanation was over its cap, ``caps`` the cap of each. The earlier detail is
-    shown so the model shortens it instead of writing from scratch, and the instruction
-    names the conditions it must keep: a shorter answer that loses a branch is the failure
-    this re-ask exists to avoid."""
-    from cbe.token_budget import count_text_tokens
-    header = ["REWRITE THESE DETAILS SHORTER: the details below came back above their length cap and are "
-              "written again once. Use ONLY the supplied source and the earlier detail.",
-              "",
-              'OUTPUT: exactly one JSON object, no Markdown fences, no commentary: '
-              '{"units":[{"h":[12],"explain":"..."}]}',
-              "Name symbols by the numbers below only.",
-              "Keep what the earlier detail got right: what the symbol does, what it returns or changes, and "
-              "the one or two conditions that matter most (an if/except case, a match arm, a default value, "
-              "or a caller prerequisite), written as 'when X, it does Y'. Write more compactly: drop "
-              "restatements of the signature, step-by-step narration and repeated context. Do NOT drop a "
-              "condition to save tokens; a shorter detail that loses the branch is worse than a long one. "
-              "A grouped unit must still name every symbol it covers.",
-              "",
-              "LIMITS AND EARLIER DETAILS (number, kind, name, target tokens, earlier detail):"]
-    by_id = {row["id"]: row for row in rows}
-    for unit in units:
-        cap = caps.get(unit["id"], 60)
-        used = count_text_tokens(unit.get("explain") or "")
-        target = max(20, int(cap * 0.8))
-        covered = [sid for sid in [*([unit["id"]] if not unit.get("members") else []),
-                                   *(unit.get("members") or []), *(unit.get("folded") or [])]
-                   if sid in by_id]
-        shown = ", ".join(f"h={by_id[sid]['n']} {by_id[sid]['kind']} `{by_id[sid]['name']}`" for sid in covered)
-        header.append(f"- {shown}: at most {target} tokens (cap {cap}; the earlier one used {used})")
-        header.append(f"  earlier: {' '.join((unit.get('explain') or '').split())}")
-        if unit.get("members"):
-            names = [f"`{by_id[sid]['name']}`" for sid in unit["members"] if sid in by_id]
-            header.append("  this unit covers several symbols; the rewrite must name each one: " + ", ".join(names))
-    body = [*header, "", "SOURCE OF THESE SYMBOLS (verbatim; these only, nothing else):"]
-    chunk_by_id = {chunk["id"]: chunk for chunk in chunks or []}
-
-    def row_chunks(row: dict) -> list[dict]:
-        # Every chunk the unit covers, as the length cap and the delivery check count them
-        # (host_run._detail_sources); a module residual is often many chunks.
-        return [chunk_by_id[sid] for sid in row.get("ids") or [row["id"]] if sid in chunk_by_id]
-
-    if embed:
-        for row in rows:
-            text = "".join(chunk.get("text") or "" for chunk in row_chunks(row))
-            body += [f"==== {row['path']} :: {row['name']} ====",
-                     text or "(source text was not available; shorten the earlier detail only)"]
-    else:
-        body[body.index("SOURCE OF THESE SYMBOLS (verbatim; these only, nothing else):")] = \
-            "SOURCE FILES AND LINES (read only these spans):"
-        for row in rows:
-            found = row_chunks(row)
-            target = str((source_root or Path(".")) / row["path"])
-            span = (",".join(f"L{chunk['start_line']}-L{chunk['end_line']}" for chunk in found) if found
-                    else ",".join(f"L{a}-L{b}" for a, b in row["lines"]))
-            body.append(f"- {target} ({span})")
-    return "\n".join(body)
-
-
-LAYER_INSTRUCTIONS = """You group code units into a module tree of a codebase. You see no source code: you see one line per code unit (what it does) or the summary of a group from the layer below, plus a program's candidate grouping and call counts.
-
-A layer answers one question:
-- units -> modules: what do these functions, methods and classes do together; why do they belong to one module?
-- modules -> systems: what do these modules provide to the outside; why do they belong together?
-- systems -> the whole: what does the system offer, and what does it depend on?
-
-Return groups. Each group has:
-- title: 2 to 6 words naming what the group is responsible for. Titles must differ from each other.
-- capability: ONE sentence (about 25 words or fewer) saying what the group is responsible for and why its members belong together.
-- summary: 2 or 3 sentences: when a reader should come here and what they find.
-- members: the list of member labels shown below. Every member must appear in exactly one group of your answer.
-- why (optional, one sentence): use it when you split, merge or move a candidate group.
-
-Rules:
-- Group size: 2 to 12 members. Do not return a group of one; merge it with its closest neighbour.
-- Check every group against that size before you answer. A candidate group above 12 members becomes two or three groups of 4 to 12; together they still cover its members.
-- Follow the work, not the directory names. A candidate group is only a hint: you may split it, merge it or move a member.
-- A candidate group headed "keep N linked set(s) in one group" holds units the program linked in the source: a type declaration and its implementation, a test and what it tests, or a header and its source. Those units stay in one group; split or move the rest of that candidate as the work needs.
-- A function called from 20 or more places may go into a shared-utilities group.
-- Write prose, not a listing: no call counts, symbols, file paths or generated labels in the sentences.
-
-The task body tells you how many members this chunk has and about how many groups that implies. Count the groups from the work, not from that hint.
-
-Answer with one JSON object and nothing else:
-{"groups": [{"title": "...", "capability": "...", "summary": "...", "members": ["u1", "u2"], "why": "..."}]}
-"""
+LAYER_INSTRUCTIONS = guidance.get_role_guidance("layer_architect").render_instructions()
 
 
 def layer_prompt(level: int, blocks: list[str], member_noun: str,

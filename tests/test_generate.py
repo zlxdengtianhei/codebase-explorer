@@ -221,8 +221,7 @@ def test_generate_renders_partial_run_and_resume_finishes_pending_parts(tmp_path
     assert "## Generation notes" in notes and "module_2" in notes
     with (run_dir / "calls.csv").open(newline="", encoding="utf-8") as stream:
         results = {(row["task"], row["attempt"]): row["result"] for row in csv.DictReader(stream)}
-    assert results[("overview", "1")] == "schema_error"
-    assert results[("overview", "2")] == "normalized"
+    assert results[("overview", "1")] == "normalized"
     assert "fail" in (run_dir / "progress.log").read_text(encoding="utf-8")
 
     seen.clear()
@@ -419,11 +418,11 @@ def test_generate_resume_rejects_a_different_graph(tmp_path) -> None:
 
 
 def test_overview_is_short_and_its_limit_is_shared_by_prompt_and_check() -> None:
-    # The overview is the whole-repository page: bounded, and the same bound is checked.
+    # Wave 2 (E4): overview length emits a soft length_signal without hard throwing or truncating.
     limit = checks.overview_limit()
-    checks.check_overview({"overview": "Overview. " * 20}, limit)
-    with pytest.raises(ValueError, match=f"at most {limit}"):
-        checks.check_overview({"overview": "word " * (limit + 50)}, limit)
+    assert checks.check_overview({"overview": "Overview. " * 20}, limit) == []
+    signals = checks.check_overview({"overview": "word " * (limit + 50)}, limit)
+    assert signals and any("length_signal:" in s for s in signals)
 
 
 def test_scan_keeps_own_source_in_build_dist_vendor_hidden_and_minified(tmp_path) -> None:

@@ -13,6 +13,7 @@ import posixpath
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from typing import Any
 
 from cbe import skeleton
 
@@ -143,3 +144,273 @@ def slugs(tree: Tree, titles: dict[str, str]) -> dict[str, str]:
         taken.add(slug)
         out[node] = slug
     return out
+
+
+# ----------------------------------------- permanent slugs & redirects (Module 5) ----
+
+REDIRECT_MARKER = "<!-- cbe-redirect:"
+
+
+def is_redirect_stub(text: str) -> bool:
+    """True when a Markdown file in ``docs/nodes/`` is a lightweight redirect stub."""
+    return text.lstrip().startswith(REDIRECT_MARKER)
+
+
+def _subtree_units(nid: str, nodes: dict[str, dict], children: dict[str, list[str]]) -> set[str]:
+    out = set(nodes.get(nid, {}).get("unit_ids") or [])
+    stack = list(children.get(nid) or [])
+    seen = {nid}
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        out.update(nodes.get(cur, {}).get("unit_ids") or [])
+        stack.extend(children.get(cur) or [])
+    return out
+
+
+def _heading_anchor(title: str) -> str:
+    """GitHub-style Markdown heading slug matching ``## <title>`` without raw HTML tags."""
+    ascii_title = unicodedata.normalize("NFKD", str(title or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
+
+
+def _printed(page_plan: Any, nid: str) -> bool:
+    """Whether a page prints ``nid`` as a heading; only the ``wide`` mode leaves nodes unprinted."""
+    return page_plan is None or not hasattr(page_plan, "prints") or page_plan.prints(nid)
+
+
+def build_slug_map(
+    nodes: dict[str, dict],
+    children: dict[str, list[str]],
+    page_plan: Any,
+    *,
+    previous_slug_map: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a budget-decoupled persistent slug registry (stored in ``docs/slug_map.json``).
+
+    Every logical tree node keeps its own stable slug regardless of whether ``page_plan``
+    prints it as a standalone page or absorbs it as a section inside a parent page.
+    """
+    prev_nodes = (previous_slug_map or {}).get("nodes") or {}
+    slug_entries: dict[str, dict[str, Any]] = {}
+    unit_to_slug: dict[str, str] = {}
+    for nid in sorted(nodes):
+        node = nodes[nid]
+        units = sorted(_subtree_units(nid, nodes, children))
+        page_root = page_plan.page_of(nid) if page_plan is not None else nid
+        title = str(node.get("title") or nid)
+        anchor_id = "" if page_root == nid or not _printed(page_plan, nid) else _heading_anchor(title)
+        logical_id = (
+            prev_nodes.get(nid, {}).get("logical_id")
+            or ("n-" + hashlib.sha1("\n".join(units or [nid]).encode("utf-8")).hexdigest()[:12])
+        )
+        slug_entries[nid] = {
+            "logical_id": logical_id,
+            "title": title,
+            "parent": node.get("parent"),
+            "units": units,
+            "page": f"nodes/{page_root}.md",
+            "page_root": page_root,
+            "anchor": anchor_id,
+            "absorbed": page_root != nid,
+        }
+        if not _printed(page_plan, nid):
+            slug_entries[nid]["printed"] = False
+        for uid in node.get("unit_ids") or []:
+            unit_to_slug[uid] = nid
+    return {
+        "schema": "cbe-slugs/1",
+        "nodes": slug_entries,
+        "unit_to_slug": unit_to_slug,
+    }
+
+
+def _best_node_for_units(
+    old_units: set[str],
+    nodes: dict[str, dict],
+    children: dict[str, list[str]],
+    owner: dict[str, str],
+) -> tuple[str | None, float]:
+    """Find the current logical node with the highest overlap for ``old_units``."""
+    if not old_units:
+        return None, 0.0
+    # First check direct leaf owners for crisp unit-to-node matching
+    owner_hits: Counter[str] = Counter()
+    for uid in old_units:
+        nid = owner.get(uid)
+        if nid:
+            owner_hits[nid] += 1
+    best_nid: str | None = None
+    best_score = 0.0
+    for nid in sorted(nodes):
+        cur_units = _subtree_units(nid, nodes, children)
+        if not cur_units:
+            continue
+        inter = len(old_units & cur_units)
+        if inter == 0:
+            continue
+        union = len(old_units | cur_units)
+        jaccard = inter / union
+        coverage = inter / len(old_units)
+        score = coverage * 0.7 + jaccard * 0.3
+        if score > best_score:
+            best_score = score
+            best_nid = nid
+    if best_nid is None and owner_hits:
+        best_nid = owner_hits.most_common(1)[0][0]
+        best_score = owner_hits[best_nid] / len(old_units)
+    return best_nid, best_score
+
+
+def build_redirects(
+    *,
+    previous_slug_map: dict[str, Any] | None,
+    previous_redirects: dict[str, Any] | None,
+    existing_node_files: set[str],
+    active_pages: set[str],
+    nodes: dict[str, dict],
+    children: dict[str, list[str]],
+    page_plan: Any,
+    owner: dict[str, str],
+    updated_at: str,
+) -> dict[str, Any]:
+    """Build flattened 1-hop redirects for every historical slug that is not an active main page.
+
+    Guarantees 0 dead links across budget changes, reclustering, and renames:
+    - Absorbed into a parent page -> ``absorbed_by_budget`` with section anchor ``#node-<slug>``.
+    - Reclustered / renamed -> ``reclustered`` or ``renamed`` pointing to the best-matching active page.
+    - Multi-hop historical redirects are flattened directly to the final active destination.
+    """
+    prev_nodes = (previous_slug_map or {}).get("nodes") or {}
+    prev_redir_map = (previous_redirects or {}).get("redirects") or {}
+
+    # Historical slugs that previously existed as published URLs or redirects
+    prev_published = {
+        slug for slug, info in prev_nodes.items()
+        if isinstance(info, dict) and not info.get("absorbed", False)
+    }
+    historical: set[str] = (
+        prev_published
+        | set(prev_redir_map.keys())
+        | set(existing_node_files)
+    )
+    obsolete = sorted(slug for slug in historical if slug not in active_pages)
+
+    redirects: dict[str, dict[str, Any]] = {}
+    for old_slug in obsolete:
+        # Case 1: Logical node still exists in current tree, absorbed by page budget into a parent page
+        if old_slug in nodes:
+            target_root = page_plan.page_of(old_slug)
+            redirects[old_slug] = {
+                "target_page": f"nodes/{target_root}.md",
+                "relative_target": f"{target_root}.md",
+                "anchor": (_heading_anchor(str(nodes[old_slug].get("title") or old_slug))
+                           if _printed(page_plan, old_slug) else ""),
+                "reason": "absorbed_by_budget",
+                "updated_at": updated_at,
+            }
+            continue
+
+        # Case 2: Node existed in previous slug_map -> find where its units landed after reclustering/rename
+        prev_info = prev_nodes.get(old_slug)
+        if isinstance(prev_info, dict):
+            old_units = set(prev_info.get("units") or [])
+            best_nid, overlap = _best_node_for_units(old_units, nodes, children, owner)
+            if best_nid is not None:
+                target_root = page_plan.page_of(best_nid)
+                cur_units = _subtree_units(best_nid, nodes, children)
+                reason = "renamed" if (old_units and old_units == cur_units) else "reclustered"
+                anchor_id = ("" if target_root == best_nid or not _printed(page_plan, best_nid)
+                             else _heading_anchor(str(nodes[best_nid].get("title") or best_nid)))
+                redirects[old_slug] = {
+                    "target_page": f"nodes/{target_root}.md",
+                    "relative_target": f"{target_root}.md",
+                    "anchor": anchor_id,
+                    "reason": reason,
+                    "updated_at": updated_at,
+                }
+                continue
+
+        # Case 3: Follow previous redirect target and flatten to final active page
+        prev_entry = prev_redir_map.get(old_slug)
+        if isinstance(prev_entry, dict):
+            prev_target_page = str(prev_entry.get("target_page") or "")
+            if prev_target_page.startswith("nodes/") and prev_target_page.endswith(".md"):
+                prev_target_slug = prev_target_page[len("nodes/"):-len(".md")]
+                if prev_target_slug in active_pages:
+                    redirects[old_slug] = {
+                        "target_page": f"nodes/{prev_target_slug}.md",
+                        "relative_target": f"{prev_target_slug}.md",
+                        "anchor": str(prev_entry.get("anchor") or ""),
+                        "reason": str(prev_entry.get("reason") or "reclustered"),
+                        "updated_at": updated_at,
+                    }
+                    continue
+                if prev_target_slug in nodes:
+                    target_root = page_plan.page_of(prev_target_slug)
+                    redirects[old_slug] = {
+                        "target_page": f"nodes/{target_root}.md",
+                        "relative_target": f"{target_root}.md",
+                        "anchor": (_heading_anchor(str(nodes[prev_target_slug].get("title") or prev_target_slug))
+                                   if _printed(page_plan, prev_target_slug) else ""),
+                        "reason": "absorbed_by_budget",
+                        "updated_at": updated_at,
+                    }
+                    continue
+
+        # Case 4: Fallback to INDEX.md (never 404!)
+        redirects[old_slug] = {
+            "target_page": "INDEX.md",
+            "relative_target": "../INDEX.md",
+            "anchor": "",
+            "reason": "retired",
+            "updated_at": updated_at,
+        }
+
+    # Final chain-flattening pass: guarantee every target_page is an active page or INDEX.md (1-hop max)
+    for old_slug, entry in list(redirects.items()):
+        tpage = entry["target_page"]
+        if tpage.startswith("nodes/") and tpage.endswith(".md"):
+            tslug = tpage[len("nodes/"):-len(".md")]
+            hops = 0
+            while tslug in redirects and tslug not in active_pages and hops < 10:
+                nxt = redirects[tslug]
+                entry["target_page"] = nxt["target_page"]
+                entry["relative_target"] = nxt["relative_target"]
+                entry["anchor"] = nxt["anchor"]
+                tpage = entry["target_page"]
+                if not (tpage.startswith("nodes/") and tpage.endswith(".md")):
+                    break
+                tslug = tpage[len("nodes/"):-len(".md")]
+                hops += 1
+
+    # An entry that says what it said before keeps its stamp, so a re-render that changes no
+    # redirect writes the same file.
+    for old_slug, entry in redirects.items():
+        prev_entry = prev_redir_map.get(old_slug)
+        if isinstance(prev_entry, dict) and prev_entry.get("updated_at") and \
+                {**prev_entry, "updated_at": None} == {**entry, "updated_at": None}:
+            entry["updated_at"] = prev_entry["updated_at"]
+    if previous_redirects and previous_redirects.get("redirects") == redirects:
+        updated_at = previous_redirects.get("updated_at") or updated_at
+    return {
+        "schema": "cbe-redirects/1",
+        "updated_at": updated_at,
+        "redirects": redirects,
+    }
+
+
+def render_redirect_stub(old_slug: str, entry: dict[str, Any]) -> str:
+    """Lightweight Markdown stub keeping legacy URLs 100% reachable (0 dead links)."""
+    rel = str(entry.get("relative_target") or "../INDEX.md")
+    anchor_id = str(entry.get("anchor") or "")
+    href = f"{rel}#{anchor_id}" if anchor_id else rel
+    reason = str(entry.get("reason") or "moved")
+    target_page = str(entry.get("target_page") or "INDEX.md")
+    return (
+        f"{REDIRECT_MARKER} {old_slug} -> {href} -->\n"
+        f"# Moved: `{old_slug}`\n\n"
+        f"This page moved ({reason}) to [{target_page}]({href}).\n"
+    )

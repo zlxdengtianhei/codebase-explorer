@@ -95,38 +95,92 @@ def test_cli_warns_failed_capability_without_failure_diagnostic(tmp_path, monkey
     assert json.loads(output.out)["quality"]["incomplete_capabilities"] == value["capabilities"]
 
 
-def test_build_persists_quality(tmp_path, monkeypatch):
-    from cbe import graph_backends
+def test_build_persists_quality(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "main.py").write_text("pass\n")
-    monkeypatch.setattr(graph_backends, "build_with_grimp", lambda *a: {
-        "backend": {"name": "grimp"}, "nodes": [{"id": "a", "path": "main.py"}],
-        "edges": [], "diagnostics": [], "capabilities": [
-            {"language": "python", "graph": "import", "status": "empty"}]})
+    (repo / "main.py").write_text("def run():\n    return 1\n")
     output = tmp_path / "graph.json"
-    result = graph.analyze_graph(repo, output, backend="imports")
+    result = graph.analyze_graph(repo, output, backend="ast")
     assert json.loads(output.read_text())["quality"] == result["quality"]
     assert result["quality"]["file_existence_checked"]
     assert result["quality"]["nodes_missing_files"]["count"] == 0
 
 
 def test_failed_build_keeps_auditable_quality_and_nonzero_exit(tmp_path, monkeypatch, capsys):
-    from cbe import graph_backends
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "main.py").write_text("pass\n")
-    monkeypatch.setattr(graph_backends, "build_with_grimp", lambda *a: {
-        "nodes": [], "edges": [],
-        "diagnostics": [{"code": "frontend_error", "message": "frontend failed"}],
-        "capabilities": [{"language": "python", "graph": "import", "status": "failed"}]})
     path = tmp_path / "graph.json"
-    assert cli.main(["graph", "build", str(repo), "--backend", "imports", "--output", str(path)]) == 2
+    # Requesting an unavailable backend persists an auditable empty graph with quality and exits 2
+    monkeypatch.delenv("CBE_CODEGRAPH_BIN", raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "empty-cache"))
+    assert cli.main(["graph", "build", str(repo), "--backend", "codegraph", "--output", str(path)]) == 2
     output = capsys.readouterr()
-    quality = json.loads(output.out)["quality"]
-    assert quality == json.loads(path.read_text())["quality"]
-    assert quality["empty_graph"] and quality["backend_completed"] is False
-    assert "frontend failed" in output.err and "no graph backend completed" in output.err
+    assert "not available" in output.err
+    assert path.is_file()
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    reported = json.loads(output.out)
+    assert reported["quality"] == saved["quality"]
+    assert saved["quality"]["empty_graph"] is True
+    assert saved["quality"]["backend_completed"] is False
+
+
+def test_graph_manifest_filters_non_registered_files_for_host_plan(tmp_path):
+    """Regression: external backends indexing .github/workflows/*.yaml or .md must not cause host plan drift."""
+    from cbe import host_run
+    from cbe.graph_backends.registry import GraphBackendRegistry
+    from cbe.graph_backends.schema import GraphSnapshot
+    from cbe.graph_backends.treesitter_fallback import TreeSitterFallbackBackend
+
+    repo = tmp_path / "repo"
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yaml").write_text("name: ci\n", encoding="utf-8")
+    (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+    (repo / "app.py").write_text("def greet(name):\n    return f'hi {name}'\n", encoding="utf-8")
+
+    class _ExtraFilesBackend(TreeSitterFallbackBackend):
+        name = "extra_stub"
+
+        def index_repo(self, repo_root, *, incremental=True, languages=None, timeout=300):
+            from cbe.graph_backends.schema import GraphNode, SourceSpan
+
+            snap = super().index_repo(repo_root, incremental=incremental, languages=languages, timeout=timeout)
+            files = dict(snap.files)
+            files[".github/workflows/ci.yaml"] = "a" * 64
+            files["README.md"] = "b" * 64
+            nodes = dict(snap.nodes)
+            extra_key = "README.md::module::README"
+            nodes[extra_key] = GraphNode(
+                canonical_key=extra_key,
+                rel_path="README.md",
+                norm_kind="module",
+                norm_qname="README",
+                name="README",
+                span=SourceSpan(rel_path="README.md", start_line=1, end_line=1),
+                language="unknown",
+            )
+            return GraphSnapshot(
+                backend_name=snap.backend_name,
+                backend_version=snap.backend_version,
+                repo_root=snap.repo_root,
+                nodes=nodes,
+                edges=snap.edges,
+                files=files,
+                unresolved_refs=snap.unresolved_refs,
+                diagnostics=snap.diagnostics,
+                overlay_sources=snap.overlay_sources,
+            )
+
+    reg = GraphBackendRegistry()
+    reg.register(_ExtraFilesBackend())
+    gpath = tmp_path / "graph.json"
+    built = graph.analyze_graph(repo, gpath, backend="extra_stub", registry=reg)
+    manifest_paths = {row["path"] for row in built["source_manifest"]}
+    assert manifest_paths == {"app.py"}
+    graph.validate_graph_provenance(repo, built)
+    plan_res = host_run.plan(repo, tmp_path / "run", graph_path=gpath, review="none")
+    assert Path(plan_res["run_dir"]).is_dir()
 
 
 def test_graph_without_an_audit_must_be_rebuilt(tmp_path, capsys):

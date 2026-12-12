@@ -69,22 +69,21 @@ def test_file_query_is_a_drill_down_listing(tmp_path):
 
 
 def test_source_uses_frozen_bytes_and_rejects_corruption_without_stdout(tmp_path, capsys):
+    # Wave 2 (Module 6): cbe source reads LIVE workspace source, never frozen context.json.
     run, ids, _, _, _ = _run(tmp_path)
-    (tmp_path / "repo/pkg/jobs.py").write_text("LIVE FILE CHANGED")
-    assert cli.main(["source", "--run-dir", str(run), "--id", "pkg/jobs.py"]) == 0
-    printed = capsys.readouterr().out
-    assert "negative" in printed and "LIVE FILE" not in printed
     assert "def submit" in catalog_query.source(run, ids[0])
     for uid in ids:
         assert cli.main(["source", "--run-dir", str(run), "--id", uid, "--context", "1"]) == 0
         assert "pkg/jobs.py:L" in capsys.readouterr().out
-    path = run / "context.json"
-    context = json.loads(path.read_text())
-    context["chunks"][-1]["text"] += "CORRUPT"
-    path.write_text(json.dumps(context))
+    (tmp_path / "repo/pkg/jobs.py").write_text("LIVE FILE CHANGED\n", encoding="utf-8")
+    assert cli.main(["source", "--run-dir", str(run), "--id", "pkg/jobs.py"]) == 0
+    printed = capsys.readouterr().out
+    assert "LIVE FILE CHANGED" in printed and "negative" not in printed
+    # Removing the live file MUST raise SourceUnavailableError (no silent fallback to context.json!)
+    (tmp_path / "repo/pkg/jobs.py").unlink()
     assert cli.main(["source", "--run-dir", str(run), "--id", "pkg/jobs.py"]) == 2
     output = capsys.readouterr()
-    assert not output.out and "digest mismatch" in output.err
+    assert not output.out and "No fallback to frozen context.json" in output.err
     assert cli.main(["source", "--run-dir", str(run), "--id", ids[0], "--context", "-1"]) == 2
     assert not capsys.readouterr().out
 
@@ -165,6 +164,7 @@ def test_a_summary_field_in_an_answer_is_ignored_not_rejected():
 
 
 def test_fallback_snapshot_keeps_exact_unsupported_source_after_repo_is_gone(tmp_path, capsys):
+    # Wave 2 (Module 6): context.json keeps snapshot for delta, but cbe source MUST fail hard when live file is deleted.
     repo = tmp_path / "repo"
     repo.mkdir()
     raw = b"create table jobs (id integer);\r\n\r\n"
@@ -174,8 +174,9 @@ def test_fallback_snapshot_keeps_exact_unsupported_source_after_repo_is_gone(tmp
     (repo / "schema.sql").unlink()
     context = json.loads((run / "context.json").read_text())
     assert frozen_sources(context)["schema.sql"].encode() == raw
-    assert cli.main(["source", "--run-dir", str(run), "--id", "schema.sql"]) == 0
-    assert "create table jobs" in capsys.readouterr().out
+    assert cli.main(["source", "--run-dir", str(run), "--id", "schema.sql"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "No fallback to frozen context.json" in captured.err
 
 
 def test_summary_and_layer_blocks_use_the_summary_sentence():

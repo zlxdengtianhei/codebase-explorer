@@ -290,11 +290,29 @@ def _plan_chunks(
         for index, (seg_start, seg_end) in enumerate(segments):
             add_plan(decl, seg_start, seg_end, index, count)
 
+    from cbe.graph_backends.canonical_key import compute_sig_fp
+
+    used_residual_ids: set[str] = set()
     for rng_start, rng_end in residual:
         segments, oversized = _split_byte_span(rng_start, rng_end, boundaries, statement_boundaries, max_bytes)
         record_oversized(oversized)
         count = len(segments)
-        residual_id = canonical_symbol_id(path, "module_residual", "", rng_start)
+        if len(residual) == 1:
+            residual_id = canonical_symbol_id(path, "module_residual", "residual")
+        else:
+            res_text = offsets.raw[rng_start:rng_end].decode("utf-8", errors="replace")
+            res_fp = compute_sig_fp(res_text, "", language)
+            residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
+            if residual_id in used_residual_ids:
+                ctx_before = offsets.raw[max(0, rng_start - 120):rng_start].decode("utf-8", errors="replace")
+                ctx_after = offsets.raw[rng_end:min(total_bytes, rng_end + 120)].decode("utf-8", errors="replace")
+                res_fp = compute_sig_fp(res_text, "", language, f"{ctx_before}\x1e{ctx_after}")
+                residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
+                while residual_id in used_residual_ids:
+                    import hashlib
+                    res_fp = hashlib.sha256(f"{res_fp}:{len(used_residual_ids)}".encode()).hexdigest()[:8]
+                    residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
+        used_residual_ids.add(residual_id)
         for index, (seg_start, seg_end) in enumerate(segments):
             plans.append(
                 _ChunkPlan(
@@ -463,7 +481,7 @@ def _checked_chunks(
         return []
     plan = _ChunkPlan(
         path=path, language=language, kind="module_residual", name=PurePosixPath(path).name,
-        qualified_name="", symbol_id=canonical_symbol_id(path, "module_residual", "", 0),
+        qualified_name="", symbol_id=canonical_symbol_id(path, "module_residual", "residual"),
         parent_id=None, signature="", ancestors=(), start_byte=0, end_byte=len(raw),
         full_start_byte=0, full_end_byte=len(raw), segment_index=0, segment_count=1,
     )

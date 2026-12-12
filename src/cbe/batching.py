@@ -244,10 +244,110 @@ def _directory_groups(files: list[SourceFile], *, strict_root: Path | None = Non
     return groups
 
 
-def plan(files: list[SourceFile], *, target_tokens: int = TARGET_TOKENS,
-         max_tokens: int = MAX_TOKENS) -> list[Module]:
+def _resolve_import_links(files: list[SourceFile]) -> dict[str, set[str]]:
+    """Resolve ``SourceFile.imports`` strings to repo-relative file paths."""
+    candidates: dict[str, set[str]] = {}
+    for item in files:
+        p = Path(item.path)
+        for name in {
+            item.path,
+            p.name,
+            p.stem,
+            ".".join(p.with_suffix("").parts),
+            ".".join(p.with_suffix("").parts[1:]) if len(p.parts) > 1 else p.stem,
+        }:
+            if name:
+                candidates.setdefault(name, set()).add(item.path)
+    links: dict[str, set[str]] = {}
+    for item in files:
+        targets: set[str] = set()
+        for ref in item.imports:
+            keys = {ref} | {ref[pos + 1:] for pos, ch in enumerate(ref) if ch == "." and ref[pos + 1:]}
+            for key in keys:
+                targets.update(candidates.get(key, ()))
+        targets.discard(item.path)
+        if targets:
+            links[item.path] = targets
+    return links
+
+
+def plan_with_graph(
+    files: list[SourceFile],
+    snapshot=None,
+    *,
+    target_tokens: int = TARGET_TOKENS,
+    max_tokens: int = MAX_TOKENS,
+    min_batch_tokens: int = 4_000,
+    fixed_prompt_tokens: int = 2_000,
+    balance_ratio_signal: float = 1.8,
+    separate_tests: bool = True,
+):
+    """Plan reading batches using Module 3 Leiden affinity clustering, floor merging,
+    and ``prompt_tokens`` layer balance.
+
+    Returns ``(modules, cluster_plan)``.
+    """
+    from cbe.cluster import plan_affinity_batches
+
     if target_tokens < 1 or max_tokens < target_tokens:
         raise BatchingError("batch limits require 0 < target_tokens <= max_tokens")
+
+    by_path = {item.path: item for item in files}
+    file_tokens = {item.path: item.tokens for item in files}
+    import_links = _resolve_import_links(files) if snapshot is None else None
+    cluster_plan = plan_affinity_batches(
+        file_tokens,
+        snapshot,
+        import_links=import_links,
+        target_tokens=target_tokens,
+        max_tokens=max_tokens,
+        min_batch_tokens=min_batch_tokens,
+        fixed_prompt_tokens=fixed_prompt_tokens,
+        balance_ratio_signal=balance_ratio_signal,
+        separate_tests=separate_tests,
+    )
+
+    production = [item for item in files if not item.is_test]
+    root_tokens: dict[str, int] = {}
+    for item in production:
+        root = Path(item.path).parts[0]
+        root_tokens[root] = root_tokens.get(root, 0) + item.tokens
+    primary_root = max(root_tokens, key=root_tokens.get) if root_tokens else ""
+    production_areas = {_subsystem(item, set(), [], primary_root) for item in production}
+
+    modules: list[Module] = []
+    for batch in cluster_plan.batches:
+        group_files = sorted((by_path[p] for p in batch.files if p in by_path), key=lambda f: f.path)
+        if not group_files:
+            continue
+        area_counts: dict[str, int] = {}
+        for item in group_files:
+            area = _subsystem(item, production_areas, production, primary_root)
+            area_counts[area] = area_counts.get(area, 0) + item.tokens + 1
+        bucket = max(area_counts, key=lambda a: (area_counts[a], a))
+        modules.append(Module(len(modules), group_files, bucket))
+    return modules, cluster_plan
+
+
+def plan(
+    files: list[SourceFile],
+    *,
+    target_tokens: int = TARGET_TOKENS,
+    max_tokens: int = MAX_TOKENS,
+    graph_snapshot=None,
+    min_batch_tokens: int | None = None,
+) -> list[Module]:
+    if target_tokens < 1 or max_tokens < target_tokens:
+        raise BatchingError("batch limits require 0 < target_tokens <= max_tokens")
+    if graph_snapshot is not None or min_batch_tokens is not None:
+        modules, _ = plan_with_graph(
+            files,
+            graph_snapshot,
+            target_tokens=target_tokens,
+            max_tokens=max_tokens,
+            min_batch_tokens=4_000 if min_batch_tokens is None else min_batch_tokens,
+        )
+        return modules
     production = [item for item in files if not item.is_test]
     root_tokens: dict[str, int] = {}
     for item in production:

@@ -259,11 +259,13 @@ def test_a_branch_other_languages_read_keeps_the_loose_cap_too() -> None:
 
 
 def test_cap_details_cuts_a_long_explanation_at_a_sentence_and_counts_it() -> None:
-    units = decode({"units": [{"h": [1], "explain": "Reserve a value. " * 40}]}).units
+    # Wave 2 (E4): cap_details emits length_signal and preserves full explanation without silent truncation.
+    full = "Reserve a value. " * 40
+    units = decode({"units": [{"h": [1], "explain": full}]}).units
     flags, cut = checks.cap_details(units, _sources(), TABLE)
-    assert cut == [units[0]["id"]] and flags and "sentence end" in flags[0]
-    assert not units[0]["explain"].endswith("…")
-    assert count_text_tokens(units[0]["explain"]) <= checks.DETAIL_PLAIN_MAX_TOKENS
+    assert cut == [] and units[0]["explain"] == full.strip()
+    assert units[0]["length_signal"]["exceeded"] is True and units[0]["length_signal"]["truncated"] is False
+    assert flags and any("length_signal:" in flag for flag in flags)
 
 
 def test_cut_at_sentence_never_leaves_an_ellipsis() -> None:
@@ -274,42 +276,6 @@ def test_cut_at_sentence_never_leaves_an_ellipsis() -> None:
     single = checks.cut_at_sentence("word " * 100, 20)
     assert single.endswith(".") and "…" not in single and count_text_tokens(single) <= 20
     assert checks.cut_at_sentence("Short one.", 60) == "Short one."
-
-
-def test_over_long_units_names_only_the_units_over_their_own_cap() -> None:
-    units = decode({"units": [{"h": [1], "explain": "Short."},
-                              {"h": [2, 3], "title": "pool",
-                               "explain": "Long explanation of a thing. " * 15}]}).units
-    over = checks.over_long_units(units, _sources())
-    assert [row["id"] for row in over] == [units[1]["id"]]
-    assert over[0]["cap"] == checks.DETAIL_PLAIN_MAX_TOKENS
-    # A branch in the source raises that unit's cap, and a short answer under it is not flagged.
-    assert checks.over_long_units(units, _sources(text="if x:\n    return 1\n")) == []
-
-
-def test_a_shorter_answer_lands_on_the_unit_it_was_asked_for() -> None:
-    units = decode({"units": [{"h": [1], "explain": "Long."},
-                              {"h": [2, 3], "title": "pool", "explain": "Also long."}]}).units
-    rewrite = decode({"units": [{"h": [2, 3], "title": "pool", "explain": "Keeps the pool."}]}).units
-    merged, flags = checks.apply_shortened(units, rewrite)
-    assert merged[1]["explain"] == "Keeps the pool." and merged[1]["id"] == units[1]["id"]
-    assert merged[0]["explain"] == "Long." and not flags
-
-
-def test_the_shorten_prompt_carries_only_those_units_and_their_limits() -> None:
-    from cbe import prompts
-    units = decode({"units": [{"h": [1], "explain": "Reserve a value, refusing negatives."}]}).units
-    rows = [row for row in TABLE if row["id"] in checks.covered_ids(units, TABLE) or row["id"] == units[0]["id"]]
-    chunks = [{"id": row["id"], "path": row["path"], "language": "python",
-               "text": "def reserve(value):\n    return value\n", "start_line": 1, "end_line": 2}
-              for row in rows]
-    text = prompts.shorten_prompt(rows, units, {units[0]["id"]: 60}, chunks=chunks)
-    assert "REWRITE THESE DETAILS SHORTER" in text
-    assert "at most 48 tokens (cap 60" in text
-    assert "earlier: Reserve a value, refusing negatives." in text
-    assert "==== pkg/jobs.py :: reserve ====" in text
-    assert "Pool" not in text.split("SOURCE OF THESE SYMBOLS")[1]
-    assert "Do NOT drop a condition to save tokens" in text
 
 
 def test_cap_details_flags_a_grouped_unit_that_does_not_name_a_member() -> None:
@@ -454,104 +420,33 @@ def test_an_answer_with_a_gap_is_marked_incomplete_in_calls_csv(tmp_path, monkey
     assert rows == [("module_1", "1", "incomplete"), ("module_1", "2", "ok")]
 
 
-# ------------------------------------------------- length: re-ask once, then cut
+# ------------------------------------------------- length: a signal, never a second round
 
 
-def test_a_too_long_explanation_is_asked_again_once_with_only_that_unit(tmp_path, monkeypatch) -> None:
-    long_tasks: set[str] = set()
-    shorten_prompts: list[str] = []
+def test_a_long_explanation_is_kept_and_counted_never_sent_back(tmp_path, monkeypatch) -> None:
+    # A host run on a real repository sent both reading batches back for three long details
+    # each: two more subagent cold starts, and the shorter rewrites dropped the conditions,
+    # steps and return values a reader asks about. Length is a recorded signal now.
+    calls: dict[str, int] = {}
+    long_text = "It does the job when the input is ready, and otherwise it returns early. " * 12
 
     def behave(task, attempt, prompt):
-        if "REWRITE THESE DETAILS SHORTER" in prompt:
-            shorten_prompts.append(prompt)
-            numbers = re.findall(r"h=(\d+)", prompt)
-            return {"units": [{"h": [int(number)], "explain": "Does the job."} for number in numbers]}
+        calls[task] = calls.get(task, 0) + 1
         value = _semantic_answer(prompt)
-        if task.startswith("module_") and task not in long_tasks:
-            long_tasks.add(task)
-            return {"units": [{"h": unit["h"], "explain": "It does the job. " * 40} for unit in value["units"]]}
+        if task.startswith("module_"):
+            return {"units": [{"h": unit["h"], "explain": long_text} for unit in value["units"]]}
         return value
 
     _model(monkeypatch, behave)
     result = generator.generate(_tiny_repo(tmp_path), tmp_path / "run", model="m", review="none", jobs=1)
     assert result["status"] == "complete"
-    assert result["explain_length"]["asked_again"] == len(long_tasks) == len(shorten_prompts)
-    assert result["explain_length"]["units_asked_again"] >= len(shorten_prompts)
+    assert all(count == 1 for task, count in calls.items() if task.startswith("module_"))
+    assert result["explain_length"]["over_signal"] > 0
     assert result["explain_length"]["truncated"] == 0
-    assert all("SYMBOLS (this batch" not in prompt for prompt in shorten_prompts)
-    assert all("Does the job" not in prompt for prompt in shorten_prompts)  # the earlier detail is shown
+    assert "asked_again" not in result["explain_length"]
+    catalog = json.loads((tmp_path / "run" / "catalog.json").read_text(encoding="utf-8"))
+    assert long_text.strip() in json.dumps(catalog, ensure_ascii=False)
     run_md = (tmp_path / "run" / "docs" / "RUN.md").read_text(encoding="utf-8")
-    assert "sent back once for a shorter one that keeps the conditions" in run_md
-    summary = json.loads((tmp_path / "run" / "summary.json").read_text(encoding="utf-8"))
-    assert summary["explain_length"]["asked_again"] == len(long_tasks)
+    assert "kept as written (never sent back, never cut)" in run_md
 
 
-def test_a_shorter_answer_that_still_does_not_fit_is_cut_and_not_asked_twice(tmp_path, monkeypatch) -> None:
-    asked: set[str] = set()
-
-    def behave(task, attempt, prompt):
-        if "REWRITE THESE DETAILS SHORTER" in prompt:
-            numbers = re.findall(r"h=(\d+)", prompt)
-            return {"units": [{"h": [int(number)], "explain": "Still far too long. " * 40}
-                              for number in numbers]}
-        value = _semantic_answer(prompt)
-        if task.startswith("module_") and task not in asked:
-            asked.add(task)
-            return {"units": [{"h": unit["h"], "explain": "It does the job. " * 40} for unit in value["units"]]}
-        return value
-
-    _model(monkeypatch, behave)
-    result = generator.generate(_tiny_repo(tmp_path), tmp_path / "run", model="m", review="none", jobs=1)
-    assert result["status"] == "complete"
-    assert result["explain_length"]["asked_again"] == len(asked)  # one re-ask per task, never two
-    assert result["explain_length"]["truncated"] >= 1
-    for page in (tmp_path / "run" / "docs" / "nodes").glob("*.md"):
-        assert "…" not in page.read_text(encoding="utf-8"), page.name
-
-
-def test_the_shorten_prompt_names_the_symbols_a_group_must_keep() -> None:
-    from cbe import prompts
-    units = decode({"units": [{"h": [2, 3], "title": "pool", "explain": "Also long."}]}).units
-    rows = [row for row in TABLE if row["id"] in units[0]["members"]]
-    chunks = [{"id": row["id"], "path": row["path"], "language": "python",
-               "text": "def submit(self):\n    return 1\n", "start_line": 1, "end_line": 2}
-              for row in rows]
-    text = prompts.shorten_prompt(rows, units, {units[0]["id"]: 100}, chunks=chunks)
-    assert "the rewrite must name each one: `Pool`, `Pool.submit`" in text
-
-
-def test_the_shorten_prompt_carries_every_chunk_of_a_multi_chunk_unit() -> None:
-    """A unit made of several frozen chunks (a module residual, a folded group) is shown whole.
-
-    The delivery check counts the tokens of every chunk the unit covers; a re-ask that
-    embedded only the first chunk was rejected as ``source_not_delivered`` on each attempt
-    and left the run partial (cJSON.h's residual has 21 chunks)."""
-    from pathlib import Path
-    from cbe import prompts
-    units = decode({"units": [{"h": [1], "explain": "Long."}]}).units
-    first = next(row for row in TABLE if row["id"] == units[0]["id"])
-    row = {**first, "ids": [first["id"], first["id"] + "::part2"]}
-    chunks = [{"id": first["id"], "path": first["path"], "language": "python",
-               "text": "FIRST_PART = 1\n", "start_line": 1, "end_line": 1},
-              {"id": first["id"] + "::part2", "path": first["path"], "language": "python",
-               "text": "SECOND_PART = 2\n", "start_line": 40, "end_line": 41}]
-    text = prompts.shorten_prompt([row], units, {units[0]["id"]: 60}, chunks=chunks)
-    source = text.split("SOURCE OF THESE SYMBOLS")[1]
-    assert "FIRST_PART = 1" in source and "SECOND_PART = 2" in source
-    spans = prompts.shorten_prompt([row], units, {units[0]["id"]: 60}, chunks=chunks,
-                                   source_root=Path("/repo"), embed=False)
-    assert "- /repo/pkg/jobs.py (L1-L1,L40-L41)" in spans
-
-
-def test_the_shorten_prompt_for_a_host_agent_lists_files_and_spans() -> None:
-    from pathlib import Path
-    from cbe import prompts
-    units = decode({"units": [{"h": [1], "explain": "Long."}]}).units
-    rows = [row for row in TABLE if row["id"] == units[0]["id"]]
-    chunks = [{"id": row["id"], "path": row["path"], "language": "python", "text": "x = 1\n",
-               "start_line": 3, "end_line": 9} for row in rows]
-    text = prompts.shorten_prompt(rows, units, {units[0]["id"]: 60}, chunks=chunks,
-                                 source_root=Path("/repo"), embed=False)
-    assert "SOURCE FILES AND LINES (read only these spans):" in text
-    assert "- /repo/pkg/jobs.py (L3-L9)" in text
-    assert "SOURCE OF THESE SYMBOLS" not in text

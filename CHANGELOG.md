@@ -1,5 +1,148 @@
 # Changelog
 
+## 4.0.0 (2026-12-12)
+
+4.0 replaces the code graph, reads source for lookups from the working tree, and updates a map
+after a commit instead of regenerating it. Measured against CodeWiki 2.0 with the same model
+(DeepSeek V4.1 Flash) on the same 12 repositories: about 1/12 of the generation cost
+(US$2.65 against US$31.00, both priced from one assumed price table, not invoices) and
+4 to 25 minutes per repository against 38 minutes to 4 hours 18 minutes. Readers' answer
+scores could not be told apart from CodeWiki 2.0's or from source alone, and on CodeWikiBench
+CBE scored 3.8 points lower (95% interval −6.65 to −1.37 on 0–100); see the README, "How well
+it works", for the conditions.
+
+Against 3.3.0 on the same four CodeWikiBench repositories (two judges, 0–100), 4.0 scored +2.23
+(95% interval −0.80 to +5.60): no measurable difference either way. 3.3.0 built its graph with
+Joern (marktext without a graph), and each side was generated once.
+
+### Breaking changes
+
+- **Joern, Grimp and dependency-cruiser are gone; the graph comes from codegraph,
+  codebase-memory-mcp or a built-in tree-sitter graph.** `cbe graph build --backend
+  auto|codegraph|cbm|ast` (default `auto`: codegraph, then codebase-memory-mcp, then `ast`).
+  codegraph is found through `--codegraph-bin`, `CBE_CODEGRAPH_BIN`, `PATH` or the CBE cache;
+  codebase-memory-mcp through `--cbm-bin`, `CBE_CBM_BIN`, `PATH` or the cache. Neither is
+  bundled or downloaded: install them yourself (README, "Code graph").
+  - Removed options: `cbe graph setup --force` and `--with-java`; `cbe graph build --joern-home`,
+    `--joern-heap`, `--depcruise-bin`, `--max-methods`, `--with-dataflow`,
+    `--max-reaching-defs`, `--max-paths-per-method` and `--dataflow-path-method`. Removed
+    environment variables: `CBE_JOERN_HOME`, `CBE_DEPCRUISE_BIN`. Removed extra: `graphs`
+    (Grimp); installing `codebase-explorer[graphs]` now only warns that the extra is unknown.
+  - `cbe graph setup` downloads nothing any more. It reports which backends are available and
+    their versions; `--check` exits 2 when neither codegraph nor codebase-memory-mcp is found.
+    New: `--codegraph-bin`, `--cbm-bin`; `cbe graph build --full` rebuilds the backend's index.
+  - New graphs have call, import, contains, references and extends (and `implements`) edges,
+    and no CFG or dataflow. Every stored edge is one the backend linked (`resolved`); a call it
+    could not link is left out rather than stored as `unresolved`. `cbe query --edges cfg,dataflow`
+    and `cbe host update-graph` still work on runs made with 3.x graphs.
+  - codegraph keeps its index in `.codegraph/` at the repository root (with its own
+    `.gitignore`); CBE runs it with telemetry off.
+- **Symbol IDs no longer end in a byte offset.** An ID is now the path, kind and qualified name
+  (`cJSON.c::function::cJSON_Parse`, was `cJSON.c::function::cJSON_Parse::33515`), so it does not
+  change when code above it moves; same-named declarations in one scope get a short hash suffix.
+  IDs saved from 3.x runs do not resolve in a 4.0 run of the same code. Existing runs keep their
+  own IDs.
+- **`cbe source` and `cbe query` read the working tree, not the frozen snapshot.** They parse
+  the file again with tree-sitter and find the symbol by name and scope, so the printed lines
+  follow code that moved. They no longer check the frozen SHA-256 and never fall back to
+  `context.json`: when the recorded repository (or `--repo PATH`) cannot be read they exit 2
+  with `SourceUnavailableError`. New: `--repo PATH` on both, `--docs-only` and `--context N` on
+  `query`. `query` prints a `live_source` slice and, in `--json`, `live_ranges` and a
+  `fact_check` of the values its explanation names. A published example prints source only
+  with `--repo` pointing at a checkout.
+- **Reading batches are planned differently.** Files are grouped into reading batches by Leiden
+  community detection on the graph's call, import and inheritance edges (on import lines and
+  directories without a graph), tiny batches are merged into their closest neighbor, and the
+  batches of one layer are balanced by prompt tokens. A new plan of the same repository gives
+  different batches and task counts than 3.3.0.
+- **Machine-readable output changed.**
+  - `cbe languages`: each language no longer has `joern_frontends`, and `call_graph` is
+    `{"status": "works", "backend": "codegraph"}` for every language (was a Joern-measured
+    status: `works`, `partial` for C#, `known_failure` for Kotlin, `needs_tool` for PHP and Rust,
+    `untested` otherwise, some with a `note`).
+  - `summary.json` and `state.json`: `explain_length` has `over_signal` and `truncated`;
+    `asked_again` and `units_asked_again` are gone, because a long explanation is no longer
+    asked again.
+  - `cbe graph setup`: the JSON has `default_backend`, `backends` (each with `available` and
+    `version`), `overlays` and `missing`, instead of `platform`, `joern`, `java`,
+    `java_rejected`, `missing`, `cache_dir` and the pinned versions. It exits 2 only with
+    `--check` when neither codegraph nor codebase-memory-mcp is found; it used to exit 2 whenever
+    Joern or Java was missing, and on a failed download.
+- **`cbe stale` judges per symbol, not per file.** It compares each symbol's signature, body
+  (comments and whitespace ignored) and outgoing calls, reports moved symbols as moved, and
+  its summary line now reads `judged per symbol via triple-hash delta`.
+
+### Added
+
+- **Build page reads what carries the build story when there is no README or `docs/`.**
+  `--build-page` now also reads sub-package manifests, .NET project files (`*.csproj`,
+  `*.sln`, `Directory.Build.props`), packaging and bundler configuration (`electron-builder.yml`,
+  `rollup.config.js`, `webpack*.config.js`, `Dockerfile`, `*.desktop`), CI and release
+  workflows, and change and migration notes (`CHANGELOG`, `breaking-changes`, `MAINTAINING`).
+  The page gains "Release and deploy" and "Configure" topics; the program also reads export
+  subpaths, `bin` commands, engines and MSBuild target frameworks, package ids and references.
+  The default budget is 48,000 tokens. `cbe generate REPO --run-dir RUN --resume --build-page
+  --model MODEL` (with the run's endpoint options) redoes only this
+  page on an existing run. On four benchmark repositories with README and `docs/` removed
+  (generation with DeepSeek V4.1 Flash), the old page read 0–5,748 of its 24,000 tokens (none on
+  the .NET repository). On CodeWikiBench there (0–100), adding the 4.0 page to the same run,
+  against the run without a build page, scored +2.85 [+0.46, +5.94] (GLM 5.3 Flash) and
+  +1.30 [−2.12, +4.75] (MiMo v2.6 Flash); the old page against no page had scored −0.13
+  [−1.28, +0.84] (GLM 5.3 Flash) and +2.44 [−1.02, +6.17] (Mistral Large 4). We set beforehand
+  that both lower bounds must be above 0, so we cannot tell the run with the page from the run
+  without it, and `--build-page` stays off by default. Of the 10
+  newly scored items checked against the source, 7 were right, 2 partly right and 1 wrong.
+  The rubric is written from each project's own documentation, so a higher score shows that
+  those topics are covered, not that the page is better written.
+- **Update a map after the code changed.** `cbe host plan . --update RUN` (and `cbe generate .
+  --update RUN`) plans a new run from an earlier one. A detail unit is kept when every id it
+  covers has the same source text; a reading batch whose units are all kept needs no subagent,
+  and a batch with some kept asks only for its changed and new symbols (and changed module code)
+  with only their source. The earlier grouping layers and overview are kept; once every detail
+  batch is back, only the layer-1 chunks whose units changed and the layers above them are asked
+  again. A run with nothing changed calls no model. Kept tasks carry no usage into the new run.
+  Measured on 8 repositories with their next 1 or 2 real upstream commits (DeepSeek V4.1 Flash,
+  one update and one full regeneration each): a median of 0.217 of the full run's tokens
+  (95% interval 0.115 to 0.335) and 0.486 of its wall clock (0.354 to 0.583); every updated run passed
+  `cbe host verify` and 96% to 99.9% of explanations were carried over.
+- **`--pages wide`** for `cbe host render`: pages cut by the same token budget with fewer
+  navigation levels. `default` and `group` pages are byte-for-byte unchanged (pinned by a test).
+- **Redirects for renamed pages.** When a re-render or an update renames or removes a page,
+  `docs/redirects.json` and a stub at the old path point to the new page. A re-render that changes no
+  redirect writes the same file.
+- **Fact check across languages.** Constants, class attributes, dictionary and object defaults
+  and parameter defaults are read from live source in Python, JavaScript, TypeScript, TSX, Go,
+  Java, C and C++ (was Python only) and compared with the values an explanation names.
+- **`cbe eval`**: `cbe eval contextbench` scores File, AST-block and line F1 against
+  ContextBench Verified with no judge model; `cbe eval l0` records tool calls, source-open rate
+  and hit rates for a fixed question set; `cbe eval list` lists the adapters.
+
+### Changed
+
+- **Detail length is a signal.** A long explanation is kept as written and counted
+  (`explain_length.over_signal`); it is never sent back for a shorter one and never cut.
+- **Group size, linked sets split across groups, and summary and title length are signals too.**
+  A layer answer is asked again only when it does not partition its members; the other shape
+  findings are recorded, not re-asked.
+- Prompts for each role (detail, layer, overview, query) come from one guidance table, so the
+  methods and judgment criteria they state no longer contradict each other.
+- Docs, the skill and the `cbe-writer` agent describe the soft signals the program applies
+  (group size, split linked sets, summary and detail length) instead of re-asks it no longer makes.
+
+### Fixed
+
+- **`--update` asks for the module code of a file the earlier run did not have.** Before, new
+  files' module-level code stayed unexplained after an update (6 module-level code units in new
+  files on walker and 30 on beszel in our measurement), while a full run explained them.
+- `--update` compares with the earlier layers only once every changed batch is back, and
+  compares every id a unit covers.
+- **Tree: a group of one beside other groups no longer crashes `submit`** (`internal error:
+  missing key <unit id>`); the promoted group keeps its units.
+- **Status: `submit` no longer reports `complete` while grouping layers or the overview are still
+  to come.**
+- `cbe stale` maps section-suffixed unit IDs (`::s0`, `::s1`) to their units; answer-time
+  grounding skips file names written in backticks.
+
 ## 3.3.0 (2026-11-28)
 
 - **Units: function-valued object properties, and the scope a name is declared in.**

@@ -72,7 +72,12 @@ def test_a_file_over_the_limit_is_read_in_parts_that_each_fit(tmp_path: Path) ->
     ids = [sid for row in cut for sid in row["part"]["ids"]]
     assert sorted(ids) == sorted(s["id"] for s in state["inventory"]["pkg/big.py"]["symbols"])
     for index in range(40):
-        owners = [row["number"] for row in cut for sid in row["part"]["ids"] if f"::handler_{index}::" in sid]
+        owners = [
+            row["number"]
+            for row in cut
+            for sid in row["part"]["ids"]
+            if sid.endswith(f"::handler_{index}") or f"::handler_{index}::" in sid
+        ]
         assert len(owners) == 1
     # The small file is its own batch without a part; the numbering is continuous.
     assert [row["number"] for row in state["modules"]] == list(range(len(state["modules"])))
@@ -234,10 +239,14 @@ def test_the_whole_of_a_cut_unit_is_asked_only_when_every_piece_is_explained() -
     assert parts.whole_tasks(units, inventory) == []
     with pytest.raises(ValueError, match="non-empty"):
         parts.check_whole({"explain": " "})
-    with pytest.raises(ValueError, match="over"):
-        parts.check_whole({"explain": "Word. " * 200})
-    answer = {"explain": "It does this. " * 60}
-    assert parts.normalize_whole(answer) and count_text_tokens(answer["explain"]) <= parts.WHOLE_CAP
+    # Wave 2 (E4): over-length whole explain emits soft length_signal without raising or silently truncating.
+    sig = parts.check_whole({"explain": "Word. " * 200})
+    assert sig and any("length_signal:" in s for s in sig)
+    full_whole = "It does this. " * 60
+    answer = {"explain": full_whole}
+    norm_flags = parts.normalize_whole(answer)
+    assert norm_flags and any("length_signal:" in s for s in norm_flags)
+    assert answer["explain"] == full_whole.strip()
 
 
 def test_the_note_of_a_part_is_fixed_text(tmp_path: Path) -> None:

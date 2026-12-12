@@ -312,6 +312,7 @@ class _DeclarationExtractor:
                         if decl.kind != "module_region" or not any(
                             other is not decl and decl.start_byte <= other.start_byte
                             and other.end_byte <= decl.end_byte for other in self.declarations)]
+        _disambiguate_declaration_ids(self.offsets, declarations, self.path, self.spec.name)
         self._anchor_scopes(declarations)
         return _coalesce_declarations(self.offsets, declarations)
 
@@ -496,8 +497,86 @@ class _DeclarationExtractor:
             self.visit(child, parent, scope, prefix)
 
 
+def _disambiguate_declaration_ids(
+    offsets: OffsetMap,
+    decls: list[_Declaration],
+    path: str,
+    language: str,
+) -> list[_Declaration]:
+    """Append content-based ``::{sig_fp}`` ONLY on intra-file symbol_id collisions.
+
+    Never uses byte offsets, line numbers, or sequential ``::#ord`` suffixes.
+    """
+    from collections import defaultdict
+    from cbe.graph_backends.canonical_key import compute_sig_fp
+
+    by_id: dict[str, list[_Declaration]] = defaultdict(list)
+    for decl in decls:
+        by_id[decl.symbol_id].append(decl)
+
+    remapped_obj: dict[int, str] = {}
+    for base_id, group in by_id.items():
+        if len(group) == 1:
+            continue
+        # Match canonical_key.assign_canonical_keys: preserve the clean unsuffixed
+        # base ID for the primary definition (final implementation in lexical order),
+        # and disambiguate only secondary overloads/siblings with ::{sig_fp}.
+        ordered = sorted(group, key=lambda d: (d.start_byte, d.end_byte))
+        secondary = ordered[:-1]
+        fp_groups: dict[str, list[_Declaration]] = defaultdict(list)
+        for decl in secondary:
+            src = _text(offsets, decl.start_byte, decl.end_byte)
+            fp = compute_sig_fp(src, decl.signature, language)
+            fp_groups[fp].append(decl)
+        used_ids: set[str] = {base_id}
+        for fp, sub in fp_groups.items():
+            if len(sub) == 1:
+                decl = sub[0]
+                new_id = canonical_symbol_id(path, decl.kind, decl.qualified_name or decl.name, fp)
+                remapped_obj[id(decl)] = new_id
+                used_ids.add(new_id)
+                continue
+            for decl in sub:
+                src = _text(offsets, decl.start_byte, decl.end_byte)
+                prefix_text = offsets.text[: offsets.char_of_byte(decl.start_byte)]
+                prev_lines = [ln.strip() for ln in prefix_text.splitlines() if ln.strip()]
+                new_id = ""
+                for win in (3, 10, 30, 80):
+                    ctx = "\n".join(prev_lines[-win:]) if prev_lines else ""
+                    cand_fp = compute_sig_fp(src, decl.signature, language, ctx)
+                    cand_id = canonical_symbol_id(path, decl.kind, decl.qualified_name or decl.name, cand_fp)
+                    if cand_id not in used_ids:
+                        new_id = cand_id
+                        break
+                if not new_id:
+                    after_text = offsets.text[offsets.char_of_byte(decl.end_byte):]
+                    after = "\n".join(ln.strip() for ln in after_text.splitlines()[:25] if ln.strip())
+                    ctx = "\n".join(prev_lines[-100:]) + "\x1e" + after
+                    cand_fp = compute_sig_fp(src, decl.signature, language, ctx)
+                    while canonical_symbol_id(path, decl.kind, decl.qualified_name or decl.name, cand_fp) in used_ids:
+                        import hashlib
+                        cand_fp = hashlib.sha256(f"{cand_fp}:{decl.signature}".encode()).hexdigest()[:8]
+                    new_id = canonical_symbol_id(path, decl.kind, decl.qualified_name or decl.name, cand_fp)
+                remapped_obj[id(decl)] = new_id
+                used_ids.add(new_id)
+
+    if remapped_obj:
+        for decl in decls:
+            new_self = remapped_obj.get(id(decl))
+            if new_self:
+                old_self = decl.symbol_id
+                decl.symbol_id = new_self
+                for child in decl.children:
+                    if child.parent_id == old_self:
+                        child.parent_id = new_self
+    return decls
+
+
 def _extract_declarations(spec: GrammarSpec, offsets: OffsetMap, root: Any, path: str) -> list[_Declaration]:
     return _DeclarationExtractor(spec, offsets, root, path).extract()
+
+
+extract_declarations = _extract_declarations
 
 
 def _coalesce_declarations(offsets: OffsetMap, declarations: list[_Declaration]) -> list[_Declaration]:
@@ -572,7 +651,7 @@ def _make_declaration(
     name = name if name is not None else _node_name(offsets, node)
     scope = ".".join(part for part in (parent.qualified_name if parent is not None else "", owner) if part)
     qualified = f"{scope}.{name}" if scope and name else (name or scope)
-    symbol_id = canonical_symbol_id(path, kind, qualified or name, start_byte)
+    symbol_id = canonical_symbol_id(path, kind, qualified or name)
     ancestors = (parent.ancestors + (parent.qualified_name,)) if parent is not None else ()
     body_start = _body_start(node)
     if body_start < 0:

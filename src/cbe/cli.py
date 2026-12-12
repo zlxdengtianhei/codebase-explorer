@@ -15,14 +15,15 @@ def _abs(value: str) -> Path:
     return path
 
 
-def _build_page_option(parser: argparse.ArgumentParser) -> None:
+def _build_page_option(parser: argparse.ArgumentParser, *, on_resume: bool = False) -> None:
     from cbe.build_page import DEFAULT_TOKENS
 
     parser.add_argument("--build-page", nargs="?", const=DEFAULT_TOKENS, type=int, default=None,
                         metavar="TOKENS",
-                        help="also write docs/BUILD.md, how to build and integrate, from the README, docs/ "
-                             f"and build manifests (not source), reading at most TOKENS (bare: {DEFAULT_TOKENS}); "
-                             "off unless given")
+                        help="also write docs/BUILD.md, how to build and integrate, from the README, docs/, "
+                             "build manifests, packaging and CI configuration and change notes (not source), "
+                             f"reading at most TOKENS (bare: {DEFAULT_TOKENS}); off unless given"
+                             + ("; with --resume, redo only that page on the existing run" if on_resume else ""))
 
 
 def _run_dir(value: str) -> Path:
@@ -60,11 +61,17 @@ def _lookup_parsers(sub) -> None:
     find_p.add_argument("--limit", type=int, default=25)
     find_p.add_argument("--json", action="store_true", help="machine-readable locator fields")
 
-    query_p = sub.add_parser("query", help="Return explanation and evidence by unit ID, symbol ID or file path")
+    query_p = sub.add_parser("query", help="Return explanation, live workspace source slice, fact check and 1-hop neighbors")
     query_p.set_defaults(usage_parser=query_p)
     query_p.add_argument("--run-dir", type=_run_dir, required=True)
     query_p.add_argument("id_pos", nargs="?", metavar="ID")
     query_p.add_argument("--id")
+    query_p.add_argument("--repo", type=lambda value: Path(value).expanduser(), default=None,
+                         help="live workspace repository path for AST source slicing (never falls back to frozen context.json)")
+    query_p.add_argument("--docs-only", action="store_true",
+                         help="explicitly return explanation/catalog only without reading live workspace source")
+    query_p.add_argument("--context", type=int, default=0, metavar="N",
+                         help="include N surrounding lines in the live source slice (default: 0)")
     query_p.add_argument("--json", action="store_true", help="machine-readable object (no duplicate detail)")
     query_p.add_argument("--edges", default=None, help="expand frozen raw edges: all or comma-separated kinds")
     query_p.add_argument("--units", action="store_true",
@@ -78,9 +85,11 @@ def _lookup_parsers(sub) -> None:
     stale_p.add_argument("--repo", type=_run_dir, default=None,
                          help="use this repository's latest run and compare against this checkout")
     stale_p.add_argument("--json", action="store_true", help="machine-readable report")
-    source_p = sub.add_parser("source", help="Print frozen source by unit ID, symbol ID or file path; verify SHA-256 first")
+    source_p = sub.add_parser("source", help="Print live workspace source slice by unit ID, symbol ID, class attribute, or file path")
     source_p.add_argument("--run-dir", type=_run_dir, required=True)
     source_p.add_argument("--id", required=True)
+    source_p.add_argument("--repo", type=lambda value: Path(value).expanduser(), default=None,
+                          help="live workspace repository path (never falls back to frozen context.json)")
     source_p.add_argument("--context", type=int, default=0, metavar="N",
                           help="include N surrounding lines (nonnegative; default: 0)")
 
@@ -88,6 +97,7 @@ def _lookup_parsers(sub) -> None:
 def build_parser() -> argparse.ArgumentParser:
     from cbe.host_run import DEFAULT_REVIEW, DETAIL_MAX_ATTEMPTS, MAX_ATTEMPTS, REVIEW_MODES
     from cbe.model_settings import MODEL_DEFAULTS
+    from cbe import page_budget
 
     parser = _UsageParser(
         prog="cbe",
@@ -118,9 +128,12 @@ def build_parser() -> argparse.ArgumentParser:
     generate_p.add_argument("--review", nargs="?", const="sample", choices=REVIEW_MODES,
                             default=DEFAULT_REVIEW,
                             help="separate reviewer and rewriter; off unless given (bare --review = sample)")
-    _build_page_option(generate_p)
+    _build_page_option(generate_p, on_resume=True)
     generate_p.add_argument("--resume", action="store_true",
                             help="continue the run in --run-dir (default: the repository's latest run)")
+    generate_p.add_argument("--update", type=_abs, default=None, metavar="RUN_DIR",
+                            help="an earlier run of this repository: keep the detail and grouping the code "
+                                 "change did not touch, and ask only for changed or new code")
     generate_p.add_argument("--timeout", type=int, default=None,
                             help="seconds per call; overrides API config/model default (otherwise 420). "
                                  "API model defaults: " + json.dumps(MODEL_DEFAULTS, sort_keys=True) +
@@ -139,6 +152,9 @@ def build_parser() -> argparse.ArgumentParser:
                            help="separate reviewer and rewriter; off unless given (bare --review = sample)")
     host_plan.add_argument("--jobs", type=int, default=4, help="maximum concurrently dispatched subagents")
     host_plan.add_argument("--host", default="other", help="label only, e.g. claude-code or codex")
+    host_plan.add_argument("--update", type=_abs, default=None, metavar="RUN_DIR",
+                           help="an earlier run of this repository: keep the detail and grouping the code "
+                                "change did not touch, and ask only for changed or new code")
     _build_page_option(host_plan)
     for name, text in (("next", "Lease ready tasks up to the concurrency limit and write their instruction files"),
                        ("submit", f"Check one subagent result: detail (module/repair) allows {DETAIL_MAX_ATTEMPTS} answers, "
@@ -159,9 +175,10 @@ def build_parser() -> argparse.ArgumentParser:
         part.add_argument("--run-dir", type=_abs, default=None)
         part.add_argument("--repo", type=_abs, default=None, help="use the latest run of this repository")
         if name == "render":
-            part.add_argument("--pages", choices=("budget", "group"), default=None,
+            part.add_argument("--pages", choices=page_budget.PAGE_MODES, default=None,
                               help="page boundary: `budget` (default) cuts pages from the frozen unit "
-                                   "explanations by --page-budget tokens; `group` is one page per tree node")
+                                   "explanations by --page-budget tokens; `group` is one page per tree node; "
+                                   "`wide` cuts by the budget with fewer navigation levels")
             part.add_argument("--page-budget", type=int, default=None, metavar="TOKENS",
                               help="tokens one page may use before it is split (default: 2500)")
         if name == "next":
@@ -204,37 +221,31 @@ def build_parser() -> argparse.ArgumentParser:
     graph_p = sub.add_parser("graph", help="Build and query source-linked code graphs")
     graph_sub = graph_p.add_subparsers(dest="graph_command", required=True)
     graph_setup = graph_sub.add_parser(
-        "setup", help="Download and unpack Joern and a Java runtime into the user cache directory")
+        "setup", help="Inspect available Code Graph backends (codegraph, cbm, ast) and overlays")
     graph_setup.add_argument("--check", action="store_true",
-                             help="download nothing; report the Joern and Java found and what is missing")
-    graph_setup.add_argument("--force", action="store_true", help="download and unpack again even if installed")
-    graph_setup.add_argument("--with-java", action="store_true",
-                             help="download a JRE even when Java 21+ is already available")
-    graph_build = graph_sub.add_parser("build", help="Run the configured open-source analyzers")
+                             help="report which backends are available and exit 2 if no external backend is found")
+    graph_setup.add_argument("--codegraph-bin", type=_abs, default=None,
+                             help="explicit path to the codegraph binary")
+    graph_setup.add_argument("--cbm-bin", type=_abs, default=None,
+                             help="explicit path to the codebase-memory-mcp binary")
+    graph_build = graph_sub.add_parser("build", help="Index the repository via the configured Code Graph backend")
     graph_build.add_argument("repo", type=lambda value: Path(value).expanduser().resolve())
     graph_build.add_argument("--output", type=_abs, required=True, help="graph JSON output path")
-    graph_build.add_argument("--backend", default="auto", help="analyzer selection; default: auto")
+    graph_build.add_argument("--backend", default="auto",
+                             help="backend selection: auto (default: codegraph -> cbm -> ast), codegraph, cbm, ast")
     graph_build.add_argument("--language", action="append", dest="languages", default=None)
-    graph_build.add_argument("--joern-home", type=_abs, default=None)
-    graph_build.add_argument("--joern-heap", default=None, metavar="SIZE",
-                             help="Joern JVM maximum heap via JAVA_TOOL_OPTIONS (for example 8g); default: inherit JVM settings")
-    graph_build.add_argument("--depcruise-bin", type=_abs, default=None)
+    graph_build.add_argument("--codegraph-bin", type=_abs, default=None,
+                             help="explicit path to the codegraph binary")
+    graph_build.add_argument("--cbm-bin", type=_abs, default=None,
+                             help="explicit path to the codebase-memory-mcp binary")
+    graph_build.add_argument("--full", action="store_true",
+                             help="force full re-index instead of incremental sync")
     graph_build.add_argument("--timeout", type=int, default=300)
-    graph_build.add_argument("--max-methods", type=int, default=None,
-                             help="maximum methods for CFG export per frontend; default: unlimited; omitted methods are reported")
-    graph_build.add_argument("--with-dataflow", action="store_true",
-                             help="also export dataflow (reaching definitions); off by default. "
-                                  "--max-reaching-defs and --dataflow-path-method imply it")
-    graph_build.add_argument("--max-reaching-defs", type=int, default=None,
-                             help="cap on reaching-definition edges (default 50000 when dataflow is exported)")
-    graph_build.add_argument("--dataflow-path-method", action="append", dest="dataflow_path_methods",
-                             help="opt in to sampled value-flow paths for a named method")
-    graph_build.add_argument("--max-paths-per-method", type=int, default=5)
     graph_query = graph_sub.add_parser("query", help="Select relations and their boundary nodes")
     graph_query.add_argument("--graph", type=_abs, required=True,
-                             help="cbe-graph/1 JSON or a frozen context.json containing a graph")
+                             help="cbe-graph/1 or cbe-graph/2 JSON or a frozen context.json containing a graph")
     graph_query.add_argument("--path", action="append", dest="paths", default=None)
-    graph_query.add_argument("--kind", choices=("import", "call", "cfg", "dataflow"), default=None)
+    graph_query.add_argument("--kind", default=None)
     graph_query.add_argument("--direction", choices=("both", "in", "out"), default="both")
     graph_query.add_argument("--node", dest="node_id", default=None)
     graph_caps = graph_sub.add_parser("capabilities", help="Read the analyzed language/type coverage")
@@ -253,6 +264,22 @@ def build_parser() -> argparse.ArgumentParser:
     context_query.add_argument("--path", action="append", dest="paths", required=True)
 
     _lookup_parsers(sub)
+
+    eval_p = sub.add_parser("eval", help="Run L0 / L3 ContextBench Verified evaluation adapters")
+    eval_sub = eval_p.add_subparsers(dest="eval_command", required=True)
+    eval_cb = eval_sub.add_parser("contextbench", help="Evaluate ContextBench Verified File/AST-Block/Line F1 (zero LLM judge)")
+    eval_cb.add_argument("--dataset", type=_run_dir, required=True, help="ContextBench JSON/JSONL dataset file")
+    eval_cb.add_argument("--predictions", type=_run_dir, default=None, help="predictions JSON mapping instance_id -> spans")
+    eval_cb.add_argument("--oracle-check", action="store_true", help="self-verify evaluator using gold_context as predictions")
+    eval_cb.add_argument("--arm", default="cbe-closed-loop", help="experimental arm label")
+    eval_cb.add_argument("--limit", type=int, default=None, help="evaluate at most N cases")
+    eval_cb.add_argument("--iou", type=float, default=0.5, help="AST-Block IoU threshold (default: 0.5)")
+    eval_l0 = eval_sub.add_parser("l0", help="Evaluate L0 structured regression metrics")
+    eval_l0.add_argument("--dataset", type=_run_dir, required=True)
+    eval_l0.add_argument("--predictions", type=_run_dir, required=True)
+    eval_l0.add_argument("--arm", default="cbe-closed-loop")
+    eval_l0.add_argument("--limit", type=int, default=None)
+    eval_sub.add_parser("list", help="List registered benchmark adapters")
     from cbe.video import DEFAULT_MODULES as VIDEO_MODULES, DEFAULT_SECONDS as VIDEO_SECONDS
 
     video_p = sub.add_parser("video", help="Make a narrated short film from a completed run's map: "
@@ -288,7 +315,7 @@ def _host(args: argparse.Namespace):
     command = args.host_command
     if command == "plan":
         return host_run.plan(args.repo, args.run_dir, review=args.review, jobs=args.jobs, host=args.host,
-                             graph_path=args.graph, build_tokens=args.build_page)
+                             graph_path=args.graph, build_tokens=args.build_page, update_from=args.update)
     if command == "update-graph":
         return host_run.update_graph(args.run_dir, args.graph)
     run_dir = args.run_dir or (host_run.latest_run(args.repo) if args.repo else None)
@@ -361,30 +388,40 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(available_languages(), ensure_ascii=False, indent=2))
             return 0
         if args.command == "graph":
-            from cbe.graph import analyze_graph, query_graph, read_graph_quality, GraphError, BACKEND_FAILURE_CODES
+            from cbe.graph import (
+                BACKEND_FAILURE_CODES,
+                CbmBackend,
+                CodeGraphBackend,
+                GraphBackendRegistry,
+                GraphError,
+                SUPPORTED_GRAPH_SCHEMAS,
+                TreeSitterFallbackBackend,
+                analyze_graph,
+                query_graph,
+                read_graph_quality,
+            )
 
             build_error = None
             if args.graph_command == "setup":
-                from cbe.graph_backends import toolchain
-
-                try:
-                    value = (toolchain.check() if args.check else
-                             toolchain.setup(force=args.force, with_java=args.with_java))
-                except toolchain.SetupError as exc:
-                    print(f"cbe graph setup: {exc}", file=sys.stderr)
-                    return 2
+                reg = GraphBackendRegistry()
+                reg.register(CodeGraphBackend(binary_path=args.codegraph_bin))
+                reg.register(CbmBackend(binary_path=args.cbm_bin))
+                reg.register(TreeSitterFallbackBackend())
+                value = reg.status_report()
                 print(json.dumps(value, ensure_ascii=False, indent=2))
-                return 2 if value["missing"] else 0
+                return 2 if (args.check and value["missing"]) else 0
             if args.graph_command == "build":
                 try:
-                    graph = analyze_graph(args.repo, args.output, backend=args.backend,
-                                          languages=args.languages, joern_home=args.joern_home,
-                                          joern_heap=args.joern_heap,
-                                          depcruise_bin=args.depcruise_bin, timeout=args.timeout,
-                                          max_methods=args.max_methods, max_reaching_defs=args.max_reaching_defs,
-                                          dataflow_path_methods=args.dataflow_path_methods,
-                                          max_paths_per_method=args.max_paths_per_method,
-                                          with_dataflow=args.with_dataflow)
+                    graph = analyze_graph(
+                        args.repo,
+                        args.output,
+                        backend=args.backend,
+                        languages=args.languages,
+                        incremental=not args.full,
+                        timeout=args.timeout,
+                        codegraph_bin=args.codegraph_bin,
+                        cbm_bin=args.cbm_bin,
+                    )
                 except GraphError as exc:
                     if exc.graph is None:
                         raise
@@ -413,8 +450,8 @@ def main(argv: list[str] | None = None) -> int:
                 if not isinstance(graph, dict):
                     raise ValueError("input contains no graph; this run may have been planned without one")
                 if args.graph_command == "capabilities":
-                    if graph.get("schema") != "cbe-graph/1":
-                        raise ValueError("expected a cbe-graph/1 file")
+                    if graph.get("schema") not in SUPPORTED_GRAPH_SCHEMAS:
+                        raise ValueError("expected a cbe-graph/1 or cbe-graph/2 file")
                     if args.repo is not None:
                         from cbe.graph_backends.identity import repository_files
                         quality = read_graph_quality(graph, existing_paths=repository_files(args.repo))
@@ -466,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
                              jobs=args.jobs, review=args.review, timeout=args.timeout, default_timeout=420,
                              effort=args.effort,
                              resume=args.resume, graph_path=args.graph, build_tokens=args.build_page,
-                             api_base_url=args.base_url, api_key_env=args.api_key_env)
+                             api_base_url=args.base_url, api_key_env=args.api_key_env, update_from=args.update)
             print(json.dumps(value, ensure_ascii=False, indent=2))
             # 3 means docs were rendered but some tasks are still pending.
             return 0 if value.get("status") == "complete" else 3
@@ -496,9 +533,32 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else stale_text(report), end="")
             return 0 if report["fresh"] else 3
 
+        if args.command == "eval":
+            from cbe.eval import (
+                DEFAULT_BENCHMARK_REGISTRY,
+                evaluate_contextbench_file,
+                evaluate_l0_file,
+            )
+
+            if args.eval_command == "list":
+                print(json.dumps({"adapters": DEFAULT_BENCHMARK_REGISTRY.list_adapters()}, ensure_ascii=False, indent=2))
+                return 0
+            if args.eval_command == "contextbench":
+                summary = evaluate_contextbench_file(
+                    args.dataset,
+                    args.predictions,
+                    oracle_self_check=args.oracle_check,
+                    limit=args.limit,
+                    arm=args.arm,
+                    block_iou_threshold=args.iou,
+                )
+                print(summary.to_json(), end="")
+                return 0
+            summary = evaluate_l0_file(args.dataset, args.predictions, limit=args.limit, arm=args.arm)
+            print(summary.to_json(), end="")
+            return 0
         if args.command == "source":
-            _require_frozen_context(args.run_dir, "source lines cannot be printed")
-            print(source(args.run_dir, args.id, context=args.context), end="")
+            print(source(args.run_dir, args.id, context=args.context, repo=args.repo), end="")
             return 0
 
         if args.command == "find":
@@ -515,7 +575,8 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("cbe query: --depth goes with --units")
         if args.edges:
             _require_frozen_context(args.run_dir, "raw edges cannot be expanded")
-        record = query(args.run_dir, args.id, edges=args.edges)
+        record = query(args.run_dir, args.id, edges=args.edges, repo=args.repo,
+                       docs_only=args.docs_only, context_lines=args.context)
         print(json.dumps(record, ensure_ascii=False, indent=2) if args.json else query_text(record),
               end="\n" if args.json else "")
         return 0

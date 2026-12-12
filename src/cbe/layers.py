@@ -24,8 +24,11 @@ overview (L0) is written from it.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from cbe import mustlink, skeleton, treename
 from cbe.records import summary_sentence
@@ -48,11 +51,190 @@ MEMBERS_PER_GROUP = 8
 
 
 class LayerError(ValueError):
-    """A layer answer cannot be used at all."""
+    """A layer answer breaks a structural invariant (cannot partition the members)."""
 
 
 class LayerShapeError(LayerError):
-    """A group is below two or above twelve members: the same author is asked to fix its shape."""
+    """Retained for structural invariant compatibility; soft group-size deviations emit LayerQualitySignal instead."""
+
+
+@dataclass(frozen=True)
+class LayerQualitySignal:
+    """Structured soft-signal diagnostic for layer shape or length (never throws or truncates)."""
+
+    code: str  # oversized_group | undersized_group | split_mustlink | summary_length_signal | capability_length_signal | title_length_signal
+    level: int
+    group_title: str
+    observed: int
+    signal_bound: int
+    message: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "level": self.level,
+            "group_title": self.group_title,
+            "observed": self.observed,
+            "signal_bound": self.signal_bound,
+            "message": self.message,
+        }
+
+
+@dataclass
+class EarlyStopStats:
+    """Two-level semantic early-stop telemetry for incremental layer updates."""
+
+    level1_stopped_units: list[str] = field(default_factory=list)
+    level2_stopped_nodes: list[str] = field(default_factory=list)
+    propagated_l1_tasks: list[str] = field(default_factory=list)
+    propagated_upper_layers: bool = False
+    skipped_upper_layers: bool = False
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "level1_stopped_units": list(self.level1_stopped_units),
+            "level2_stopped_nodes": list(self.level2_stopped_nodes),
+            "propagated_l1_tasks": list(self.propagated_l1_tasks),
+            "propagated_upper_layers": self.propagated_upper_layers,
+            "skipped_upper_layers": self.skipped_upper_layers,
+            "reason": self.reason,
+        }
+
+
+def unit_contract_fingerprint(record: dict[str, Any]) -> str:
+    """Normalized semantic contract digest of a unit (whitespace-insensitive)."""
+    payload = {
+        "explain": " ".join(str(record.get("explain") or "").split()),
+        "summary": " ".join(str(record.get("summary") or "").split()),
+        "signature": " ".join(str(record.get("signature") or "").split()),
+        "extras": [
+            {"topic": str(e.get("topic") or ""), "note": " ".join(str(e.get("note") or "").split())}
+            for e in (record.get("extras") or [])
+            if isinstance(e, dict)
+        ],
+        "uncertainties": [" ".join(str(u).split()) for u in (record.get("uncertainties") or [])],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def layer_semantic_fingerprint(groups: list[dict[str, Any]]) -> str:
+    """Normalized semantic fingerprint of one layer's groups for Level-2 early stop."""
+    canonical = sorted(
+        (
+            {
+                "title": normalize_title(str(g.get("title") or "")),
+                "capability": " ".join(str(g.get("capability") or "").split()).lower(),
+                "summary": " ".join(str(g.get("summary") or "").split()).lower(),
+                "subtree": sorted(str(u) for u in (g.get("subtree") or g.get("members") or [])),
+            }
+            for g in groups
+        ),
+        key=lambda row: (row["title"], tuple(row["subtree"])),
+    )
+    return hashlib.sha256(json.dumps(canonical, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def classify_level1_delta(
+    delta_report: Any,
+    *,
+    prev_unit_records: dict[str, dict[str, Any]] | None = None,
+    new_unit_records: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Single source of truth for Level-1 early-stop classification.
+
+    Returns ``(stopped_units, propagating_units)``:
+    - Any added or removed symbol propagates.
+    - Any modified symbol with a contract-changing reason (``signature`` or
+      ``out_calls``), or whose semantic contract fingerprint changed, propagates.
+    - Only body-only modified symbols whose contract fingerprint stayed
+      identical qualify as ``stopped_units``. Untouched ``unchanged`` symbols
+      never count as stopped edits and never suppress propagation of another
+      symbol's contract change.
+    """
+    if delta_report is None:
+        return [], []
+    from cbe.delta import CONTRACT_CHANGE_REASONS
+
+    stopped: set[str] = set()
+    propagating: set[str] = set()
+
+    for key in getattr(delta_report, "added", []) or []:
+        if key:
+            propagating.add(key)
+    for key in getattr(delta_report, "removed", []) or []:
+        if key:
+            propagating.add(key)
+
+    for item in getattr(delta_report, "modified", []) or []:
+        key = getattr(item, "canonical_key", "")
+        if not key:
+            continue
+        reasons = set(getattr(item, "reasons", ()) or ())
+        if reasons & CONTRACT_CHANGE_REASONS:
+            propagating.add(key)
+            continue
+        prev_rec = (prev_unit_records or {}).get(key)
+        new_rec = (new_unit_records or {}).get(key)
+        if prev_rec is not None and new_rec is not None and unit_contract_fingerprint(prev_rec) != unit_contract_fingerprint(new_rec):
+            propagating.add(key)
+        else:
+            stopped.add(key)
+
+    return sorted(stopped - propagating), sorted(propagating)
+
+
+def evaluate_early_stop(
+    prev_layer_groups: list[dict[str, Any]],
+    new_layer_groups: list[dict[str, Any]],
+    *,
+    delta_report: Any = None,
+    prev_unit_records: dict[str, dict[str, Any]] | None = None,
+    new_unit_records: dict[str, dict[str, Any]] | None = None,
+) -> EarlyStopStats:
+    """Evaluate two-level semantic early stop across code delta (L1) and layer recompute (L2).
+
+    - Level 1: only when ``delta_report`` has NO propagating changes (no added,
+      removed, signature, outgoing-call, or semantic-contract changes) and at
+      least one body-only modified unit was stopped, stop before upper aggregation.
+    - Level 2: after lower-layer groups recompute, if ``layer_semantic_fingerprint`` matches
+      the previous layer's semantic fingerprint, stop propagation to higher layers and overview.
+    """
+    level1_stopped, level1_propagating = classify_level1_delta(
+        delta_report,
+        prev_unit_records=prev_unit_records,
+        new_unit_records=new_unit_records,
+    )
+
+    prev_fp = layer_semantic_fingerprint(prev_layer_groups) if prev_layer_groups else ""
+    new_fp = layer_semantic_fingerprint(new_layer_groups) if new_layer_groups else ""
+
+    if prev_fp and new_fp and prev_fp == new_fp:
+        return EarlyStopStats(
+            level1_stopped_units=level1_stopped,
+            level2_stopped_nodes=[str(g.get("id") or g.get("title") or "") for g in new_layer_groups],
+            propagated_l1_tasks=[],
+            propagated_upper_layers=False,
+            skipped_upper_layers=True,
+            reason="level2_semantic_summary_unchanged",
+        )
+    if level1_stopped and not level1_propagating and not (prev_layer_groups or new_layer_groups):
+        return EarlyStopStats(
+            level1_stopped_units=level1_stopped,
+            level2_stopped_nodes=[],
+            propagated_l1_tasks=[],
+            propagated_upper_layers=False,
+            skipped_upper_layers=True,
+            reason="level1_contract_unchanged",
+        )
+    return EarlyStopStats(
+        level1_stopped_units=level1_stopped,
+        level2_stopped_nodes=[],
+        propagated_l1_tasks=[],
+        propagated_upper_layers=True,
+        skipped_upper_layers=False,
+        reason="semantic_summary_changed_propagate_upper",
+    )
 
 
 def summary_cap(level: int) -> int:
@@ -87,49 +269,83 @@ def _member_tokens(unit: dict) -> int:
     return count_text_tokens(summary_sentence(unit)) + 8
 
 
-def leaf_chunks(units: dict, candidates: list[list[str]],
-                linked: list[list[str]] | None = None) -> list[dict]:
-    """Cut the detail into chunks of about ``LAYER_BATCH_TOKENS`` and ``MAX_CHUNK_MEMBERS``,
-    keeping candidates whole (design 2.3: a chunk small enough for the model to group).
+def leaf_chunks(
+    units: dict,
+    candidates: list[list[str]],
+    linked: list[list[str]] | None = None,
+    *,
+    fixed_prompt_tokens: int | None = None,
+) -> list[dict]:
+    """Cut the detail into balanced chunks around ``LAYER_BATCH_TOKENS`` and ``MAX_CHUNK_MEMBERS``,
+    keeping candidates whole (design 2.3 + Module 3 ``prompt_tokens`` balance).
 
     A candidate is never split, so a ``mustlink`` set inside it is never split either.
     Each chunk carries the linked sets it holds (``linked``), for the answer check."""
-    chunks, current, used, members = [], [], 0, 0
-    for candidate in candidates:
+    from cbe.cluster import DEFAULT_FIXED_PROMPT_TOKENS, balance_layer_chunks
+
+    items = []
+    for idx, candidate in enumerate(candidates):
         inside = [uid for uid in candidate if uid in units]
         size = sum(_member_tokens(units[uid]) for uid in inside) + 60
-        too_big = current and (used + size > LAYER_BATCH_TOKENS
-                              or members + len(inside) > MAX_CHUNK_MEMBERS)
-        if too_big:
-            chunks.append({"members": [uid for group in current for uid in group],
-                           "candidates": list(current)})
-            current, used, members = [], 0, 0
-        current.append(list(candidate))
-        used += size
-        members += len(inside)
-    if current:
-        chunks.append({"members": [uid for group in current for uid in group],
-                       "candidates": list(current)})
-    for chunk in chunks:
-        members_here = set(chunk["members"])
-        chunk["linked"] = [list(group) for group in linked or [] if set(group) <= members_here]
+        items.append({
+            "id": f"c{idx}",
+            "tokens": size,
+            "member_count": len(inside),
+            "candidate": list(candidate),
+        })
+    grouped_items, _report = balance_layer_chunks(
+        items,
+        target_tokens=LAYER_BATCH_TOKENS,
+        max_tokens=LAYER_BATCH_TOKENS,
+        max_members=MAX_CHUNK_MEMBERS,
+        fixed_prompt_tokens=(
+            DEFAULT_FIXED_PROMPT_TOKENS if fixed_prompt_tokens is None else fixed_prompt_tokens
+        ),
+    )
+    chunks = []
+    for group_list in grouped_items:
+        cands = [it["candidate"] for it in group_list]
+        members = [uid for grp in cands for uid in grp]
+        members_here = set(members)
+        chunks.append({
+            "members": members,
+            "candidates": cands,
+            "linked": [list(grp) for grp in linked or [] if set(grp) <= members_here],
+        })
     return chunks
 
 
-def group_chunks(groups: list[dict]) -> list[dict]:
-    """Cut one layer's groups into chunks of about ``LAYER_BATCH_TOKENS`` of summaries."""
-    chunks, current, used = [], [], 0
+def group_chunks(
+    groups: list[dict],
+    *,
+    fixed_prompt_tokens: int | None = None,
+) -> list[dict]:
+    """Cut one layer's groups into balanced chunks around ``LAYER_BATCH_TOKENS`` of summaries."""
+    from cbe.cluster import DEFAULT_FIXED_PROMPT_TOKENS, balance_layer_chunks
+
+    items = []
     for group in groups:
-        size = count_text_tokens(group.get("title") or "") + count_text_tokens(group.get("capability") or "") \
-            + count_text_tokens(group.get("summary") or "") + 24
-        if current and used + size > LAYER_BATCH_TOKENS:
-            chunks.append({"members": [row["id"] for row in current]})
-            current, used = [], 0
-        current.append(group)
-        used += size
-    if current:
-        chunks.append({"members": [row["id"] for row in current]})
-    return chunks
+        size = (
+            count_text_tokens(group.get("title") or "")
+            + count_text_tokens(group.get("capability") or "")
+            + count_text_tokens(group.get("summary") or "")
+            + 24
+        )
+        items.append({
+            "id": group["id"],
+            "tokens": size,
+            "member_count": 1,
+            "group": group,
+        })
+    grouped_items, _report = balance_layer_chunks(
+        items,
+        target_tokens=LAYER_BATCH_TOKENS,
+        max_tokens=LAYER_BATCH_TOKENS,
+        fixed_prompt_tokens=(
+            DEFAULT_FIXED_PROMPT_TOKENS if fixed_prompt_tokens is None else fixed_prompt_tokens
+        ),
+    )
+    return [{"members": [it["id"] for it in grp]} for grp in grouped_items]
 
 
 def labels_for(members: list[str], *, unit_layer: bool) -> dict[str, str]:
@@ -222,39 +438,58 @@ def _gid(subtree: list[str]) -> str:
     return "g" + hashlib.sha1("\n".join(sorted(subtree)).encode()).hexdigest()[:10]
 
 
-def _record(row: dict, subtree: list[str], members: list[str], level: int) -> tuple[dict, list[str]]:
-    """A checked group record, plus what the program had to trim."""
-    flags = []
+def _record(
+    row: dict,
+    subtree: list[str],
+    members: list[str],
+    level: int,
+    *,
+    signals_out: list[LayerQualitySignal] | None = None,
+) -> tuple[dict, list[str]]:
+    """Build a checked group record without silently truncating prose (E4)."""
+    flags: list[str] = []
     title = " ".join(str(row.get("title") or "").split())
     capability = " ".join(str(row.get("capability") or "").split())
     summary = " ".join(str(row.get("summary") or "").split())
-    if len(title.split()) > TITLE_WORDS:
-        title = _trim_words(title, TITLE_WORDS)
-        flags.append(f"title trimmed to {TITLE_WORDS} words")
-    if len(capability.split()) > CAPABILITY_WORDS:
-        capability = _trim_words(capability, CAPABILITY_WORDS)
-        flags.append("capability trimmed to one sentence")
-    if count_text_tokens(summary) > summary_cap(level):
-        summary = _trim_tokens(summary, summary_cap(level))
-        flags.append(f"summary trimmed to {summary_cap(level)} tokens")
+    title_words = len(title.split())
+    if title_words > TITLE_WORDS:
+        msg = f"length_signal: title has {title_words} words (soft signal {TITLE_WORDS}); preserved without truncation"
+        flags.append(msg)
+        if signals_out is not None:
+            signals_out.append(LayerQualitySignal("title_length_signal", level, title, title_words, TITLE_WORDS, msg))
+    cap_words = len(capability.split())
+    if cap_words > CAPABILITY_WORDS:
+        msg = f"length_signal: capability has {cap_words} words (soft signal {CAPABILITY_WORDS}); preserved without truncation"
+        flags.append(msg)
+        if signals_out is not None:
+            signals_out.append(LayerQualitySignal("capability_length_signal", level, title, cap_words, CAPABILITY_WORDS, msg))
+    sum_tokens = count_text_tokens(summary)
+    cap_tokens = summary_cap(level)
+    if sum_tokens > cap_tokens:
+        msg = f"length_signal: summary has {sum_tokens} tokens (soft signal {cap_tokens}); preserved without truncation"
+        flags.append(msg)
+        if signals_out is not None:
+            signals_out.append(LayerQualitySignal("summary_length_signal", level, title, sum_tokens, cap_tokens, msg))
     group = {"id": _gid(subtree), "title": title, "capability": capability, "summary": summary,
              "members": members, "subtree": subtree}
     if isinstance(row.get("why"), str) and row["why"].strip():
-        group["why"] = " ".join(row["why"].split())[:240]
+        group["why"] = " ".join(row["why"].split())
     return group, flags
 
 
 def decode(answer: dict, chunk: dict, labels: dict[str, str], level: int,
            subtrees: dict[str, list[str]], *, allow_split: bool = False,
            names: dict[str, str] | None = None,
-           edges: list[dict] | None = None) -> tuple[list[dict], list[str]]:
-    """Decode one layer answer against its chunk (see design 2.3's program checks).
+           edges: list[dict] | None = None,
+           signals_out: list[LayerQualitySignal] | None = None,
+           force_shape: bool = False) -> tuple[list[dict], list[str]]:
+    """Decode one layer answer against its chunk.
 
-    ``subtrees`` maps a member id above the leaf layer to the units it covers.
-    A group above ``MAX_GROUP`` members, or one below two, is sent back once
-    (``LayerShapeError``) so the same author can divide or merge it; only when it comes
-    back wrong again (``allow_split``) does the program cut it, by the candidate grouping.
-    Raises ``LayerError`` when the answer does not partition the members."""
+    Structural invariants (missing/duplicate members, invalid payload, missing title/capability/summary)
+    raise ``LayerError``. Soft deviations (group size < 2 or > 12, split linked set, long summary)
+    emit ``LayerQualitySignal`` warnings and pass through without raising ``LayerShapeError`` or
+    silently chopping/truncating the author's grouping (E4).
+    """
     rows = answer.get("groups") if isinstance(answer, dict) else None
     if not isinstance(rows, list):
         raise LayerError('answer needs {"groups": [...]}')
@@ -264,6 +499,7 @@ def decode(answer: dict, chunk: dict, labels: dict[str, str], level: int,
     groups: list[dict] = []
     flags: list[str] = []
     problems: list[str] = []
+    collected_signals: list[LayerQualitySignal] = signals_out if signals_out is not None else []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             problems.append(f"group {index + 1} is not an object")
@@ -286,8 +522,8 @@ def decode(answer: dict, chunk: dict, labels: dict[str, str], level: int,
         for member in members:
             seen[member] += 1
         subtree = members if unit_layer else [u for member in members for u in subtrees.get(member, [])]
-        group, trimmed = _record(row, subtree, members, level)
-        flags += [f"group {index + 1}: {flag}" for flag in trimmed]
+        group, length_flags = _record(row, subtree, members, level, signals_out=collected_signals)
+        flags += [f"group {index + 1}: {flag}" for flag in length_flags]
         groups.append(group)
     missing = [label for member, label in labels.items() if member not in seen]
     repeated = [label for member, label in labels.items() if seen[member] > 1]
@@ -307,36 +543,78 @@ def decode(answer: dict, chunk: dict, labels: dict[str, str], level: int,
                              + ", ".join(labels[uid] for uid in still[:20]))
     minimum = MIN_GROUP if len(labels) >= MIN_GROUP else 1
     split = _split_links(groups, list(chunk.get("linked") or []))
-    if split and not allow_split:
-        listed = ", ".join(labels.get(uid, uid) for uid in split[0][:6])
-        more = f" ({len(split)} set(s) in all)" if len(split) > 1 else ""
-        raise LayerShapeError(
-            "the program linked these units in the source (a declaration and its implementation, "
-            "a test and what it tests, a header and its source) and they must stay in one group: "
-            f"{listed}{more}. Put each linked set in one group, keep every other group as it is, "
-            "and answer with the same JSON shape.")
     if split:
-        flags.append("the program linked " + ", ".join(
-            " ".join(labels.get(uid, uid) for uid in group[:4]) for group in split[:3])
-            + " but the answer put them in different groups; the answer was kept as it came back")
+        listed = ", ".join(
+            " ".join(labels.get(uid, uid) for uid in grp[:4]) for grp in split[:3]
+        )
+        msg = (
+            f"signal:split_mustlink: the program linked {listed} "
+            "but the answer put them in different groups; kept as signal without rejecting"
+        )
+        collected_signals.append(LayerQualitySignal(
+            code="split_mustlink",
+            level=level,
+            group_title=listed,
+            observed=len(split),
+            signal_bound=0,
+            message=msg,
+        ))
+        flags.append(msg)
     oversized = [group for group in groups if len(group["members"]) > MAX_GROUP]
     undersized = [group for group in groups if len(group["members"]) < minimum] if minimum > 1 else []
-    if oversized and not allow_split:
-        listed = "; ".join(f"{group['title']!r} has {len(group['members'])}" for group in oversized[:6])
-        more = f" and {len(oversized) - 6} more" if len(oversized) > 6 else ""
-        raise LayerShapeError(
-            f"the limit is {MAX_GROUP} members and these groups are larger: {listed}{more}. "
-            f"Divide each of them by function into groups of 4 to {MAX_GROUP} members, keep every other "
-            "group as it is, and answer with the same JSON shape.")
-    if undersized and not allow_split:
-        listed = ", ".join(repr(group["title"]) for group in undersized[:6])
-        raise LayerShapeError(
-            f"every group needs 2 to {MAX_GROUP} members and these have one: {listed}. "
-            "Merge each of them with its closest neighbour, keep every other group as it is, "
-            "and answer with the same JSON shape.")
-    groups, shaped = _shape_groups(groups, minimum, level, subtrees,
-                                   list(chunk.get("candidates") or []), names or {}, edges)
-    return groups, flags + shaped
+    for group in oversized:
+        msg = (
+            f"signal:oversized_group: {group['title']!r} has {len(group['members'])} members "
+            f"(soft signal <= {MAX_GROUP}); preserved without hard error"
+        )
+        collected_signals.append(LayerQualitySignal(
+            code="oversized_group",
+            level=level,
+            group_title=group["title"],
+            observed=len(group["members"]),
+            signal_bound=MAX_GROUP,
+            message=msg,
+        ))
+        flags.append(msg)
+    for group in undersized:
+        msg = (
+            f"signal:undersized_group: {group['title']!r} has {len(group['members'])} member(s) "
+            f"(soft signal >= {minimum}); preserved without hard error"
+        )
+        collected_signals.append(LayerQualitySignal(
+            code="undersized_group",
+            level=level,
+            group_title=group["title"],
+            observed=len(group["members"]),
+            signal_bound=minimum,
+            message=msg,
+        ))
+        flags.append(msg)
+    if force_shape:
+        groups, shaped = _shape_groups(groups, minimum, level, subtrees,
+                                       list(chunk.get("candidates") or []), names or {}, edges)
+        flags += shaped
+    return groups, flags
+
+
+def decode_with_signals(
+    answer: dict,
+    chunk: dict,
+    labels: dict[str, str],
+    level: int,
+    subtrees: dict[str, list[str]],
+    *,
+    allow_split: bool = False,
+    names: dict[str, str] | None = None,
+    edges: list[dict] | None = None,
+) -> tuple[list[dict], list[str], list[LayerQualitySignal]]:
+    """Decode a layer answer and return structured ``LayerQualitySignal`` records alongside flags."""
+    signals: list[LayerQualitySignal] = []
+    groups, flags = decode(
+        answer, chunk, labels, level, subtrees,
+        allow_split=allow_split, names=names, edges=edges, signals_out=signals,
+    )
+    return groups, flags, signals
 
 
 def _split_links(groups: list[dict], linked: list[list[str]]) -> list[list[str]]:
@@ -742,21 +1020,29 @@ def assemble(levels: list[list[dict]], overview: dict | None, repo: str, edges: 
     if not levels or not levels[0]:
         return treename.empty_tree()
     levels = [list(groups) for groups in levels]
+    # Leaf groups hold units, whatever layer a promotion below moves them to.
+    leaf_ids = {group["id"] for group in levels[0]}
     # Design 2.3: a layer whose group has only one child is skipped. Promote the child
-    # into the layer above instead of publishing a node with a single child.
+    # into the layer above instead of publishing a node with a single child; the layer
+    # above that then names the child where it named the skipped group.
     for index in range(1, len(levels)):
         lower = {group["id"]: group for group in levels[index - 1]}
         promoted: set[str] = set()
+        replaced: dict[str, str] = {}
         kept: list[dict] = []
         for group in levels[index]:
             child_id = group["members"][0] if len(group["members"]) == 1 else None
             if child_id in lower:
                 promoted.add(child_id)
+                replaced[group["id"]] = child_id
                 kept.append(lower[child_id])
             else:
                 kept.append(group)
         levels[index] = kept
         levels[index - 1] = [group for group in levels[index - 1] if group["id"] not in promoted]
+        if replaced and index + 1 < len(levels):
+            levels[index + 1] = [{**group, "members": [replaced.get(member, member) for member in group["members"]]}
+                                 for group in levels[index + 1]]
     levels = [groups for groups in levels if groups]
     top = levels[-1]
     records: dict[str, dict] = {}
@@ -768,6 +1054,8 @@ def assemble(levels: list[list[dict]], overview: dict | None, repo: str, edges: 
                 parent_of.setdefault(group["id"], None)
     for groups in levels[1:]:
         for group in groups:
+            if group["id"] in leaf_ids:
+                continue  # a promoted leaf group: its members are units, which are not tree nodes
             for child in group["members"]:
                 parent_of[child] = group["id"]
     if len(top) == 1:
@@ -821,7 +1109,6 @@ def assemble(levels: list[list[dict]], overview: dict | None, repo: str, edges: 
             record["title"] = f"{record['title']} ({hint})" if hint else f"{record['title']} (part)"
             record["note"] = "program-made title (the parent had the same title)"
     nodes = []
-    leaf_ids = {group["id"] for group in levels[0]}
     order = [group for groups in levels for group in groups] + ([records[root_id]]
                                                               if root_id == "root" else [])
     for group in order:

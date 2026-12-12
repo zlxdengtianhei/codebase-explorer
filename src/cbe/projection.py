@@ -16,7 +16,7 @@ from cbe.token_budget import count_text_tokens
 
 DEFAULT_GRAPH_MAX_TOKENS = 3000
 
-# Joern names observed in the O1c Flask and O1b cjson/polyglot graphs;
+# Static-analysis operator names observed in multi-language call graphs;
 # C3b's independent cfg_check.py also documents <clinit>. Match only known
 # terminal suffixes: <redefined>, <duplicate>, <const> and <init> are real
 # source methods, and a parent <lambda> must not hide a named inner function.

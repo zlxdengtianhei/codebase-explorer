@@ -7,12 +7,103 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
+from cbe import guidance, live_slice, verify_facts
+from cbe.live_slice import LiveSlice, SourceUnavailableError
 from cbe.symbols import SemanticError
 
 RUN_VERSION_ERROR = "this run directory was made by a different version of cbe; start a new plan"
+
+
+def snapshot_metadata(run_dir: Path, catalog: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read document snapshot commit, planned_at timestamp, and recorded repo path."""
+    snap: dict[str, Any] = {}
+    if isinstance(catalog, dict) and isinstance(catalog.get("snapshot"), dict):
+        snap.update(catalog["snapshot"])
+    state_path = run_dir / "host" / "state.json"
+    if state_path.is_file():
+        try:
+            st = json.loads(state_path.read_text(encoding="utf-8"))
+            snap.setdefault("repo", st.get("repo"))
+            snap.setdefault("planned_at", st.get("created_at"))
+            if not snap.get("snapshot_commit") and st.get("snapshot_commit"):
+                snap["snapshot_commit"] = st.get("snapshot_commit")
+        except (OSError, ValueError):
+            pass
+    snap.setdefault("repo", None)
+    snap.setdefault("planned_at", None)
+    snap.setdefault("snapshot_commit", None)
+    return snap
+
+
+def _resolve_live_repo(run_dir: Path, repo: Path | None, snap: dict[str, Any]) -> Path:
+    """Resolve and validate the live workspace repository path; never fall back to context.json."""
+    if repo is not None:
+        candidate = Path(repo).expanduser()
+        if not candidate.is_dir():
+            raise SourceUnavailableError(
+                f"live repository directory not found or inaccessible: {candidate}",
+                repo_root=str(candidate),
+                snapshot_commit=snap.get("snapshot_commit"),
+                planned_at=snap.get("planned_at"),
+                reason="repo_not_found",
+            )
+        return candidate.resolve()
+    recorded = snap.get("repo")
+    if not recorded:
+        raise SourceUnavailableError(
+            f"no live repository path configured for run {run_dir}",
+            repo_root=None,
+            snapshot_commit=snap.get("snapshot_commit"),
+            planned_at=snap.get("planned_at"),
+            reason="repo_not_configured",
+        )
+    candidate = Path(recorded).expanduser()
+    if not candidate.is_dir():
+        raise SourceUnavailableError(
+            f"recorded live repository directory not found or inaccessible: {candidate}",
+            repo_root=str(candidate),
+            snapshot_commit=snap.get("snapshot_commit"),
+            planned_at=snap.get("planned_at"),
+            reason="repo_not_found",
+        )
+    return candidate.resolve()
+
+
+def _resolve_member_target(catalog: dict[str, Any], raw_target: str) -> tuple[str, str] | None:
+    """Resolve ``Class.attr`` or ``path::variable::Class.attr`` to ``(owner_class_id, member_name)``.
+
+    Enables single-hop live AST slicing for class attributes (such as ``Flask.default_config``)
+    even when the underlying code graph only indexed the enclosing ``class Flask`` node.
+    """
+    term = raw_target.strip().strip("`").strip()
+    if not term:
+        return None
+    if "::" in term:
+        parts = term.split("::")
+        if len(parts) >= 3 and "." in parts[2]:
+            rel, _, scope = parts[0], parts[1], parts[2]
+            owner_cls, member = scope.rsplit(".", 1)
+            for candidate_kind in ("class", "interface", "type"):
+                owner_id = f"{rel}::{candidate_kind}::{owner_cls}"
+                if owner_id in catalog.get("symbols", {}):
+                    return owner_id, member
+            if rel in catalog.get("files", {}):
+                return rel, scope
+        return None
+    if "." in term:
+        owner_name, member = term.rsplit(".", 1)
+        if owner_name and member:
+            try:
+                owner_id = resolve_name(catalog, owner_name)
+            except SemanticError:
+                owner_id = None
+            if owner_id and owner_id in catalog.get("symbols", {}):
+                return owner_id, member
+    return None
 
 
 def catalog_symbols(catalog: dict) -> dict[str, dict]:
@@ -76,13 +167,17 @@ def query_catalog(run_dir: Path) -> dict[str, Any]:
 
 
 def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
-    """Which files, units and pages of a run no longer match the source; no model call.
+    """Which files, symbols, units and pages of a run no longer match the source; no model call.
 
-    Judged per file: a changed file marks every unit with a range in it, even a unit
-    whose own lines did not change.
+    Uses ``cbe.delta`` triple-hash comparison (``sig_hash``, ``norm_body_hash``,
+    ``out_calls_hash``) plus Git/content move reconciliation so modifying one
+    function marks ONLY that function stale rather than the whole file, and
+    file moves are reported as ``moved_symbols`` instead of destructive churn.
     """
     from cbe.batching import source_paths
+    from cbe.delta import compute_source_delta
     from cbe.host_run import HostRunError, _drift, state_dir
+    from cbe.records import frozen_sources
 
     state_path = state_dir(run_dir) / "state.json"
     if not state_path.is_file():
@@ -97,26 +192,105 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
     added = sorted(rel for rel in (path.relative_to(root).as_posix() for path in source_paths(root))
                    if rel not in planned)
     catalog = json.loads(read_catalog_text(run_dir))
-    affected = set(changed) | set(removed)
-    units = sorted(uid for uid, unit in (catalog.get("units") or {}).items()
-                   if any(row.get("path") in affected for row in unit.get("ranges") or []))
+
+    # Build symbol-level delta over changed/removed/added files
+    old_sources: dict[str, str] = {}
+    new_sources: dict[str, str] = {}
+    context_path = run_dir / "context.json"
+    if context_path.is_file() and (changed or removed or added):
+        try:
+            frozen = frozen_sources(json.loads(context_path.read_text(encoding="utf-8")))
+        except Exception:
+            frozen = {}
+        for rel in changed + removed:
+            if rel in frozen:
+                old_sources[rel] = frozen[rel]
+        for rel in changed + added:
+            full = root / rel
+            if full.is_file():
+                try:
+                    new_sources[rel] = full.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    pass
+
+    delta_report = compute_source_delta(old_sources, new_sources, repo_root=root) if (old_sources or new_sources) else None
+
+    if delta_report is not None:
+        dirty_set = set(delta_report.dirty_keys) | set(delta_report.removed)
+        moved_old_keys = {m.old_key for m in delta_report.moved}
+        # Only fall back to file-level matching for files with no parsed declarations
+        parsed_files = {
+            k.split("::", 1)[0]
+            for k in (set(delta_report.unchanged) | set(delta_report.dirty_keys) | set(delta_report.removed) | moved_old_keys)
+            if "::" in k
+        }
+        fallback_files = (set(changed) | set(removed)) - parsed_files
+
+        # Map symbol_index entries (e.g. merged overload IDs) back to their owning unit
+        unit_extra_keys: dict[str, set[str]] = {}
+        for sid, res in (catalog.get("symbol_index") or {}).items():
+            owner = res.get("unit") if isinstance(res, dict) else None
+            if owner:
+                unit_extra_keys.setdefault(str(owner), set()).add(str(sid))
+
+        units: list[str] = []
+        for uid, unit in (catalog.get("units") or {}).items():
+            raw_keys = {uid} | {str(m) for m in (unit.get("members") or [])} | unit_extra_keys.get(uid, set())
+            # Strip section split suffixes (e.g. `src/flask/app.py::class::Flask::s0` -> `src/flask/app.py::class::Flask`)
+            # so delta canonical keys map back to sliced multi-section units accurately.
+            unit_keys = set(raw_keys)
+            for k in raw_keys:
+                base_k = re.sub(r"::s\d+$", "", k)
+                if base_k != k:
+                    unit_keys.add(base_k)
+            unit_paths = {row.get("path") for row in (unit.get("ranges") or []) if row.get("path")}
+            if unit_keys & dirty_set:
+                units.append(uid)
+            elif unit_paths & fallback_files:
+                units.append(uid)
+        units.sort()
+        moved_payload = [m.to_dict() for m in delta_report.moved]
+        delta_payload = delta_report.to_dict()
+        # A file whose only edit was comments / blank lines / unrelated imports
+        # produces 0 dirty symbols; keep fresh=True if no dirty/added/removed symbols exist.
+        effective_changed = sorted((set(delta_report.dirty_files) & set(changed)) | (set(changed) - parsed_files))
+        is_fresh = not (units or removed or added or delta_report.dirty_keys or delta_report.removed)
+    else:
+        affected = set(changed) | set(removed)
+        units = sorted(uid for uid, unit in (catalog.get("units") or {}).items()
+                       if any(row.get("path") in affected for row in unit.get("ranges") or []))
+        moved_payload = []
+        delta_payload = None
+        effective_changed = changed
+        is_fresh = not (changed or removed or added)
+
     pages = sorted({catalog["units"][uid]["page"] for uid in units if catalog["units"][uid].get("page")})
-    return {"fresh": not (changed or removed or added), "repo": str(root),
-            "snapshot": {"planned_at": state.get("created_at"), "files": len(planned)},
-            "judged_by": "file digest (SHA-256); every unit in a changed file counts as stale",
-            "changed_files": changed, "removed_files": removed, "new_files": added,
-            "stale_units": units, "stale_pages": pages}
+    return {
+        "fresh": is_fresh,
+        "repo": str(root),
+        "snapshot": {"planned_at": state.get("created_at"), "files": len(planned)},
+        "judged_by": "symbol triple-hash delta (sig_hash, norm_body_hash, out_calls_hash) with Git move reconciliation",
+        "changed_files": effective_changed,
+        "removed_files": removed,
+        "new_files": added,
+        "stale_units": units,
+        "stale_pages": pages,
+        "moved_symbols": moved_payload,
+        **({"delta": delta_payload} if delta_payload is not None else {}),
+    }
 
 
 def stale_text(report: dict[str, Any]) -> str:
     snapshot = report["snapshot"]
     lines = [f"map: planned {snapshot['planned_at']} from {snapshot['files']} files of {report['repo']}"]
     if report["fresh"]:
-        return "\n".join(lines + ["fresh: every planned file matches its digest and no new source file appeared"]) + "\n"
+        return "\n".join(lines + ["fresh: every planned symbol matches its triple-hash fingerprint and no new source file appeared"]) + "\n"
     lines += [f"files: {len(report['changed_files'])} changed, {len(report['removed_files'])} removed, "
               f"{len(report['new_files'])} new",
-              f"units: {len(report['stale_units'])} stale (judged per file: a changed file marks all its units)",
+              f"units: {len(report['stale_units'])} stale (judged per symbol via triple-hash delta)",
               f"pages: {len(report['stale_pages'])} page(s) describe changed code; trust the source there"]
+    if report.get("moved_symbols"):
+        lines.append(f"moved: {len(report['moved_symbols'])} symbol(s) reconciled across move/rename")
     for label, key, prefix in (("changed", "changed_files", ""), ("removed", "removed_files", ""),
                                ("new", "new_files", ""), ("page", "stale_pages", "docs/"),
                                ("unit", "stale_units", "")):
@@ -184,15 +358,30 @@ def resolve_name(catalog: dict[str, Any], name: str) -> str | None:
         return None
     units, names = catalog.get("units", {}), catalog.get("short_names", {})
     anchor = term.lstrip("#")
+    raw_sym_matches = sorted(
+        sid for sid, record in catalog["symbols"].items()
+        if term in {record.get("name"), record.get("display_name"),
+                    sid.split("::")[2] if sid.count("::") >= 2 else None}
+    )
+    # Collapse chunk segments (``...::s0``, ``...::s1``) belonging to the same canonical symbol
+    # so a multi-segment class like ``Flask`` resolves unambiguously instead of colliding with itself.
+    if len(raw_sym_matches) > 1:
+        grouped_by_base: dict[str, list[str]] = {}
+        for sid in raw_sym_matches:
+            parts = sid.split("::")
+            base = "::".join(parts[:-1]) if (len(parts) >= 4 and parts[-1].startswith("s") and parts[-1][1:].isdigit()) else sid
+            grouped_by_base.setdefault(base, []).append(sid)
+        if len(grouped_by_base) == 1:
+            base_key, group_sids = next(iter(grouped_by_base.items()))
+            raw_sym_matches = [base_key] if base_key in group_sids else [group_sids[0]]
+
     steps = [
         [f"grp:{term}"] if f"grp:{term}" in catalog["symbols"] else [],
         sorted(uid for uid, unit in units.items()
                if names.get(uid) == term or (unit.get("anchor") or "").lstrip("#") == anchor),
         sorted(nid for nid, node in (catalog.get("nodes") or {}).items()
                if term in {nid, node.get("title")}),
-        sorted(sid for sid, record in catalog["symbols"].items()
-               if term in {record.get("name"), record.get("display_name"),
-                           sid.split("::")[2] if sid.count("::") >= 2 else None}),
+        raw_sym_matches,
     ]
     for ids in steps:
         if len(ids) == 1:
@@ -202,21 +391,141 @@ def resolve_name(catalog: dict[str, Any], name: str) -> str | None:
     return None
 
 
-def query(run_dir: Path, symbol_id: str, edges: str | None = None) -> dict[str, Any]:
-    """Compact object view; frozen graph is read only for explicit expansion."""
+def _slice_record_live(
+    live_repo: Path,
+    symbol_id: str,
+    record: dict[str, Any],
+    *,
+    member_name: str | None = None,
+    context_lines: int = 0,
+    snap: dict[str, Any] | None = None,
+) -> list[LiveSlice]:
+    """Slice live workspace source for ``record`` (supports class attributes, declarations, files)."""
+    snap = snap or {}
+    ranges = record.get("ranges") or []
+    slices: list[LiveSlice] = []
+    if not ranges:
+        if record.get("file"):
+            ranges = [{"path": record["file"], "lines": []}]
+        elif "::" in symbol_id:
+            ranges = [{"path": symbol_id.split("::", 1)[0], "lines": []}]
+        else:
+            return []
+
+    # When querying a specific class attribute (e.g. Flask.default_config), slice ONLY that member
+    if member_name:
+        first_path = ranges[0]["path"]
+        owner_sym = record.get("display_name") or record.get("name") or symbol_id
+        if "::" in str(owner_sym):
+            parts = str(owner_sym).split("::")
+            owner_sym = parts[2] if len(parts) >= 3 else owner_sym
+        target_member = member_name.rsplit(".", 1)[-1] if "." in member_name else member_name
+        target_owner = member_name.rsplit(".", 1)[0] if "." in member_name else str(owner_sym)
+        live = live_slice.slice_live_source(
+            live_repo,
+            first_path,
+            canonical_key=None,
+            symbol_name=f"{target_owner}.{target_member}" if target_owner else target_member,
+            member_name=target_member,
+            fallback_lines=None,
+            context_lines=context_lines,
+            snapshot_commit=snap.get("snapshot_commit"),
+            planned_at=snap.get("planned_at"),
+        )
+        return [live]
+
+    # Regular symbol, group unit, or file query
+    is_file_query = "::" not in symbol_id and not symbol_id.startswith("grp:") and "units" in record
+    for row in ranges:
+        rel_path = row["path"]
+        raw_lines = [(int(a), int(b)) for a, b in (row.get("lines") or [])]
+        if is_file_query:
+            live = live_slice.slice_live_source(
+                live_repo,
+                rel_path,
+                fallback_lines=raw_lines or None,
+                context_lines=context_lines,
+                snapshot_commit=snap.get("snapshot_commit"),
+                planned_at=snap.get("planned_at"),
+            )
+            slices.append(live)
+        elif symbol_id.startswith("grp:"):
+            # Group unit may cover multiple members or multiple line ranges
+            if raw_lines:
+                for start_line, end_line in raw_lines:
+                    slices.append(live_slice.slice_live_source(
+                        live_repo,
+                        rel_path,
+                        fallback_lines=[(start_line, end_line)],
+                        context_lines=context_lines,
+                        snapshot_commit=snap.get("snapshot_commit"),
+                        planned_at=snap.get("planned_at"),
+                    ))
+            else:
+                slices.append(live_slice.slice_live_source(
+                    live_repo,
+                    rel_path,
+                    context_lines=context_lines,
+                    snapshot_commit=snap.get("snapshot_commit"),
+                    planned_at=snap.get("planned_at"),
+                ))
+        else:
+            live = live_slice.slice_live_source(
+                live_repo,
+                rel_path,
+                canonical_key=symbol_id,
+                symbol_name=record.get("display_name") or record.get("name"),
+                fallback_lines=raw_lines or None,
+                context_lines=context_lines,
+                snapshot_commit=snap.get("snapshot_commit"),
+                planned_at=snap.get("planned_at"),
+            )
+            slices.append(live)
+    return slices
+
+
+def query(
+    run_dir: Path,
+    symbol_id: str,
+    edges: str | None = None,
+    *,
+    repo: Path | None = None,
+    docs_only: bool = False,
+    context_lines: int = 0,
+) -> dict[str, Any]:
+    """Single-hop closed-loop query: explanation + live workspace source slice + fact check + 1-hop neighbors.
+
+    Pass ``repo`` to slice live workspace source (or omit to use the run's recorded repo).
+    Pass ``docs_only=True`` to inspect explanations without touching the workspace.
+    NEVER silently falls back to frozen ``context.json`` source text: missing/inaccessible
+    repo or source files raise ``SourceUnavailableError``.
+    """
     if edges is not None and edges != "all" and (
             not edges or set(edges.split(",")) - {"import", "call", "cfg", "dataflow"}):
         raise SemanticError("--edges must be all or comma-separated import,call,cfg,dataflow")
     catalog = query_catalog(run_dir)
+    snap = snapshot_metadata(run_dir, catalog)
     asked = symbol_id
+    member_name: str | None = None
+
     if not any(symbol_id in catalog.get(table, {}) for table in ("nodes", "symbols", "files")):
-        symbol_id = resolve_name(catalog, symbol_id) or symbol_id
+        resolved = resolve_name(catalog, symbol_id)
+        if resolved is not None:
+            symbol_id = resolved
+        else:
+            member_hit = _resolve_member_target(catalog, symbol_id)
+            if member_hit is not None:
+                symbol_id, member_name = member_hit
+
     table = catalog.get("edges") or {}
     if symbol_id in catalog.get("nodes", {}):
+        if not docs_only and repo is not None:
+            _resolve_live_repo(run_dir, repo, snap)
         return {"id": symbol_id, "name": catalog["nodes"][symbol_id]["title"],
                 **catalog["nodes"][symbol_id],
                 "dependencies": [e for e in catalog.get("node_dependencies", []) if e["from"] == symbol_id],
-                "depended_on_by": [e for e in catalog.get("node_dependencies", []) if e["to"] == symbol_id]}
+                "depended_on_by": [e for e in catalog.get("node_dependencies", []) if e["to"] == symbol_id],
+                "snapshot_meta": {**snap, "mode": "docs_only" if docs_only else "node"}}
     if symbol_id in catalog["symbols"]:
         record = {"id": symbol_id, **catalog["symbols"][symbol_id]}
         for direction in ("outgoing", "incoming"):
@@ -241,8 +550,11 @@ def query(run_dir: Path, symbol_id: str, edges: str | None = None) -> dict[str, 
                             f"first use cbe find --run-dir {run_dir} --term {symbol_id}")
     record.setdefault("name", symbol_id)
     record["display_name"] = catalog.get("short_names", {}).get(symbol_id, record["name"])
-    if asked != symbol_id:
+    if asked != symbol_id or member_name:
         record["resolved_from"] = asked
+    if member_name:
+        record["member_target"] = asked
+
     if edges:
         from cbe.records import SourceOwnership, frozen_sources
 
@@ -267,6 +579,94 @@ def query(run_dir: Path, symbol_id: str, edges: str | None = None) -> dict[str, 
             record["notice"] = NO_DATAFLOW_MESSAGE
         record["raw_edges"] = [e for e in graph.get("edges") or []
                                if (edges == "all" or e.get("kind") in edges.split(",")) and matches(e)]
+
+    # Single-hop live workspace source slice + verify_facts + query_consumer guidance
+    has_source_target = bool(record.get("ranges") or record.get("file") or member_name)
+    is_published_catalog_only = (
+        repo is None
+        and not snap.get("repo")
+        and not (run_dir / "host" / "state.json").is_file()
+        and not (run_dir / "context.json").is_file()
+    )
+    if docs_only or is_published_catalog_only:
+        mode_label = "docs_only" if docs_only else "published_catalog_docs_only"
+        ctx = guidance.build_query_context(
+            record,
+            live_slices=[],
+            fact_check=None,
+            snapshot_meta={**snap, "mode": mode_label},
+        )
+        record["snapshot_meta"] = ctx["snapshot_meta"]
+        record["neighbors"] = ctx["neighbors"]
+        record["consumer_context"] = ctx
+        return record
+
+    if repo is not None or has_source_target:
+        live_repo = _resolve_live_repo(run_dir, repo, snap)
+        slices = _slice_record_live(
+            live_repo,
+            symbol_id,
+            record,
+            member_name=member_name,
+            context_lines=context_lines,
+            snap=snap,
+        )
+        slice_dicts = [s.to_dict() for s in slices]
+        fact_dict: dict[str, Any] | None = None
+        if slices:
+            combined_live = "\n\n".join(s.text for s in slices)
+            lang = slices[0].language
+            explain_text = str(record.get("explain") or record.get("summary") or "")
+            fact_check_source = "unit"
+            if not explain_text:
+                dotted_candidates = [
+                    member_name,
+                    symbol_id.split("::")[2] if symbol_id.count("::") >= 2 else None,
+                    str(record.get("display_name") or ""),
+                    asked,
+                ]
+                owner_cls = next(
+                    (c.rsplit(".", 1)[0] for c in dotted_candidates if isinstance(c, str) and "." in c),
+                    None,
+                )
+                if owner_cls:
+                    rel_p = slices[0].rel_path
+                    exact_cls = f"{rel_p}::class::{owner_cls}"
+                    prefix_cls = f"{exact_cls}::"
+                    for cand_sid, cand_rec in (catalog.get("symbols") or {}).items():
+                        if (
+                            (cand_sid == exact_cls or cand_sid.startswith(prefix_cls))
+                            and (cand_rec.get("explain") or cand_rec.get("summary"))
+                        ):
+                            explain_text = str(cand_rec.get("explain") or cand_rec.get("summary") or "")
+                            fact_check_source = f"enclosing_class:{cand_sid}"
+                            break
+            if explain_text and lang != "unknown":
+                from cbe import grounding as _grounding
+
+                rnames = _grounding.repo_names(
+                    row.get("name", "") for row in (catalog.get("symbols") or {}).values()
+                )
+                fact_res = verify_facts.verify_explanation_facts(
+                    explain_text, combined_live, lang, repo_names=rnames
+                )
+                fact_dict = fact_res.to_dict()
+                if fact_check_source != "unit":
+                    fact_dict["fact_check_source"] = fact_check_source
+        ctx = guidance.build_query_context(
+            record,
+            live_slices=slice_dicts,
+            fact_check=fact_dict,
+            snapshot_meta={**snap, "live_repo": str(live_repo), "mode": "live"},
+        )
+        record["live_source"] = slice_dicts
+        record["live_ranges"] = [
+            {"path": s.rel_path, "lines": [[s.start_line, s.end_line]]} for s in slices
+        ]
+        record["fact_check"] = fact_dict
+        record["neighbors"] = ctx["neighbors"]
+        record["snapshot_meta"] = ctx["snapshot_meta"]
+        record["consumer_context"] = ctx
     return record
 
 
@@ -317,45 +717,32 @@ def query_text(record: dict) -> str:
             lines.append(f"{direction}: {edge.get('kind')} {edge.get(endpoint + '_name', edge.get(endpoint))} "
                          f"{edge.get(endpoint + '_symbol') or edge.get(endpoint)} [{edge.get('status', 'structural')}] "
                          f"{edge.get('path', '')}:L{edge.get('line', '')} id={edge['id']}")
+    fact_check = record.get("fact_check")
+    if isinstance(fact_check, dict) and fact_check.get("drifted_facts"):
+        for drift in fact_check["drifted_facts"]:
+            lines.append(f"fact_drift: {drift.get('reason')}")
+    live_slices = record.get("live_source") or []
+    if live_slices:
+        lines.append("live_source:")
+        for item in live_slices:
+            lines.append(item.get("numbered_text") or "")
     return "\n".join(lines) + "\n"
 
 
-def source(run_dir: Path, object_id: str, context: int = 0) -> str:
-    """Return numbered frozen source, checking all selected files before output."""
-    from cbe.records import frozen_sources
-
+def source(run_dir: Path, object_id: str, context: int = 0, *, repo: Path | None = None) -> str:
+    """Return numbered live workspace source slices (NEVER falls back to frozen ``context.json``)."""
     if context < 0:
         raise SemanticError("--context must be nonnegative")
-    record = query(run_dir, object_id)
-    ranges = record.get("ranges") or []
-    if not ranges:
+    catalog = query_catalog(run_dir)
+    snap = snapshot_metadata(run_dir, catalog)
+    live_repo = _resolve_live_repo(run_dir, repo, snap)
+    record = query(run_dir, object_id, repo=live_repo, docs_only=False, context_lines=context)
+    live_slices = record.get("live_source") or []
+    if not live_slices:
         raise SemanticError(f"no source ranges for: {object_id}")
-    frozen = json.loads((run_dir / "context.json").read_text(encoding="utf-8"))
-    texts = frozen_sources(frozen, [row["path"] for row in ranges])
-    selected: dict[str, list[list[int]]] = {}
-    for row in ranges:
-        nlines = len(texts[row["path"]].splitlines())
-        for start, end in row["lines"]:
-            if nlines == 0:
-                selected.setdefault(row["path"], [])
-                continue
-            if not 1 <= start <= end <= nlines:
-                raise SemanticError(f"source range out of bounds: {row['path']}:{start}-{end}")
-            selected.setdefault(row["path"], []).append([max(1, start - context), min(nlines, end + context)])
     output = [f"# resolved: {record['resolved_from']} -> {record['id']}"] if record.get("resolved_from") else []
-    for path, spans in sorted(selected.items()):
-        merged: list[list[int]] = []
-        for start, end in sorted(spans):
-            if merged and start <= merged[-1][1] + 1:
-                merged[-1][1] = max(merged[-1][1], end)
-            else:
-                merged.append([start, end])
-        lines = texts[path].splitlines()
-        if not merged:
-            output.append(f"# {path}: empty file")
-        for start, end in merged:
-            output.append(f"# {path}:L{start}-L{end}")
-            output.extend(f"{number}: {lines[number - 1]}" for number in range(start, end + 1))
+    for item in live_slices:
+        output.append(item["numbered_text"])
     return "\n".join(output) + "\n"
 
 

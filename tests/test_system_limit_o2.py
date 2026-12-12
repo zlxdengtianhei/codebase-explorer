@@ -20,12 +20,12 @@ def test_overview_prompt_and_submit_share_the_token_limit(tmp_path):
     assert "key_flows" not in prompt and "dependency_descriptions" not in prompt
     limit = checks.overview_limit()
     long = {"overview": "word " * (limit + 100)}
-    assert not _answer_task(run, item, long)["accepted"]
-    item = host_run.next_tasks(run, limit=1)["tasks"][0]
+    # Wave 2 (E4): overview over soft limit is accepted with length_signal and preserved without truncation.
     result = _answer_task(run, item, long)
     assert result["accepted"] and result["normalized"]
+    assert any("length_signal:" in flag for flag in result["flags"])
     accepted = json.loads((run / "host" / "accepted" / "overview.json").read_text())
-    assert count(accepted["overview"]) <= limit
+    assert accepted["overview"] == long["overview"].strip()
 
 
 def count(text: str) -> int:

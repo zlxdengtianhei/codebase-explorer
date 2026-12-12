@@ -154,7 +154,7 @@ def test_go_grouped_sibling_types_and_values(tmp_path):
     named = {c['name']: c for c in rows if c['kind'] != 'module_residual'}
     assert {'A', 'B', 'C', 'x', 'ONE'} <= named.keys()
     assert all(c['parent_id'] is None for c in named.values())
-    assert named['A']['symbol_id'] == canonical_symbol_id('a.go', 'type', 'A', text.index('type'))
+    assert named['A']['symbol_id'] == canonical_symbol_id('a.go', 'type', 'A')
     assert named['A']['end_byte'] == text.index('A int') + len('A int')
     assert named['A']['full_end_byte'] == text.index(')') + 1
 
@@ -180,8 +180,8 @@ def test_crlf_unicode_and_separate_aliases(tmp_path):
 def test_go_aliases_keep_legacy_container_identity(tmp_path):
     text = 'package p\ntype Alias = int\ntype ( A = int; B string )\n'
     rows = chunks(tmp_path, 'a.go', text)
-    # Alias-only declarations previously had an unnamed type container.
-    legacy = canonical_symbol_id('a.go', 'type', '', text.index('type'))
+    # Alias-only declarations keep a position-independent unnamed type identity.
+    legacy = canonical_symbol_id('a.go', 'type', '')
     assert any(c['symbol_id'] == legacy and c['full_end_byte'] == text.index('\ntype (') for c in rows)
     assert {'Alias', 'A', 'B'} <= {c['name'] for c in rows}
     assert all(c['parent_id'] is None for c in rows)
@@ -191,7 +191,7 @@ def test_mixed_js_binding_keeps_function_identity_and_prefix(tmp_path):
     text = 'export const value=1, helper=()=>2;\n'
     rows = chunks(tmp_path, 'a.js', text)
     helper = next(c for c in rows if c['name'] == 'helper')
-    assert helper['symbol_id'] == canonical_symbol_id('a.js', 'function', 'helper', 0)
+    assert helper['symbol_id'] == canonical_symbol_id('a.js', 'function', 'helper')
     assert (helper['start_byte'], helper['end_byte']) == (0, text.index(';'))
     assert not [c for c in rows if c['kind'] == 'module_region']
     run = tmp_path / 'run'
@@ -210,7 +210,7 @@ def test_typedef_definition_reuses_type_identity(tmp_path, definition, kind, typ
     rows = chunks(tmp_path, 'a.c', text)
     declared = [c for c in rows if c['kind'] != 'module_residual']
     original = next(c for c in declared if c['kind'] == kind)
-    assert original['symbol_id'] == canonical_symbol_id('a.c', kind, type_name, len('typedef '))
+    assert original['symbol_id'] == canonical_symbol_id('a.c', kind, type_name)
     assert (original['full_start_byte'], original['full_end_byte']) == (len('typedef '), len('typedef ' + definition))
     assert [c['name'] for c in declared if c['kind'] == 'module_region'] == ['Size', 'Foo']
     assert sum('Point' in c['signature'] for c in declared) == 1
@@ -236,7 +236,7 @@ def test_long_value_run_keeps_first_id_and_every_name_searchable(tmp_path):
     assert len(regions) == 1
     first = regions[0]
     assert first['name'] == first['qualified_name'] == names[0]
-    assert first['id'] == canonical_symbol_id('a.c', 'module_region', names[0], 0)
+    assert first['id'] == canonical_symbol_id('a.c', 'module_region', names[0])
     assert ',' not in first['id']
     run = tmp_path / 'run'
     render(tmp_path, run)
@@ -292,7 +292,7 @@ def test_cpp_variable_declarators_keep_the_declared_name(tmp_path, source, name)
 def test_ordinary_region_never_encloses_existing_declaration(tmp_path, filename, source, kind, name, start, end):
     rows = chunks(tmp_path, filename, source)
     existing = next(c for c in rows if c['name'] == name and c['kind'] == kind)
-    assert existing['symbol_id'] == canonical_symbol_id(filename, kind, name if filename != 'A.java' else 'A.method', start)
+    assert existing['symbol_id'] == canonical_symbol_id(filename, kind, name if filename != 'A.java' else 'A.method')
     assert (existing['full_start_byte'], existing['full_end_byte']) == (start, end)
     assert not [c for c in rows if c['kind'] == 'module_region']
 
@@ -370,7 +370,7 @@ def test_macros_inside_functions_are_indexed_without_local_variables(tmp_path, f
     context = build_context(tmp_path, paths=[filename])
     assert [c['name'] for c in context['chunks'] if c['kind'] == 'module_region'] == ['LOCAL_MACRO']
     function = next(c for c in context['chunks'] if c['kind'] == 'function')
-    assert function['symbol_id'] == canonical_symbol_id(filename, 'function', 'f', 0)
+    assert function['symbol_id'] == canonical_symbol_id(filename, 'function', 'f')
     assert function['full_end_byte'] == len(source.rstrip())
     assert ''.join(c['text'] for c in context['chunks']) == source
 

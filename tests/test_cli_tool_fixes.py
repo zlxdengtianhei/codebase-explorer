@@ -77,7 +77,6 @@ def published_run(tmp_path):
 
 
 @pytest.mark.parametrize("arguments,action", [
-    (["source", "--id", "unit:1"], "source lines cannot be printed"),
     (["query", "--id", "unit:1", "--edges", "all"], "raw edges cannot be expanded"),
     (["host", "verify"], "host verification cannot run"),
     (["host", "render"], "host documents cannot be rendered"),
@@ -94,6 +93,14 @@ def test_published_example_missing_context_has_actionable_error(published_run, c
         "published examples ship only docs and the catalog — run cbe on a checkout to get a full run directory\n"
     )
     assert "Errno" not in captured.err and "Traceback" not in captured.err
+
+
+def test_published_example_source_requires_live_repo_no_frozen_fallback(published_run, capsys):
+    assert cli.main(["source", "--id", "unit:1", "--run-dir", str(published_run)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "No fallback to frozen context.json" in captured.err
+    assert "--repo" in captured.err
 
 
 def test_published_example_find_and_query_do_not_need_context(published_run, capsys):

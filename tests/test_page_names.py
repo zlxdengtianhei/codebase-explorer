@@ -83,13 +83,13 @@ def test_full_ids_are_unchanged(published, capsys):
     assert out.splitlines()[0] == f"App.run  {METHOD}"
 
 
-def test_source_takes_a_page_name(published, capsys):
-    import hashlib
+def test_source_takes_a_page_name(published, capsys, tmp_path):
+    # Wave 2 (Module 6): cbe source slices live workspace files via --repo (no frozen context.json fallback).
+    repo = tmp_path / "live_repo"
+    (repo / "src").mkdir(parents=True)
     text = "".join(f"line {n}\n" for n in range(1, 140))
-    (published / "context.json").write_text(json.dumps({"files": [
-        {"path": "src/app.py", "source": text, "sha256": hashlib.sha256(text.encode()).hexdigest()}]}),
-        encoding="utf-8")
-    code = cli.main(["source", "--run-dir", str(published), "--id", "App.run"])
+    (repo / "src" / "app.py").write_text(text, encoding="utf-8")
+    code = cli.main(["source", "--run-dir", str(published), "--repo", str(repo), "--id", "App.run"])
     out = capsys.readouterr().out
     assert code == 0
     lines = out.splitlines()

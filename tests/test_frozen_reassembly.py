@@ -36,18 +36,22 @@ def test_typescript_declarations_partition_source_without_fallback(tmp_path, sou
     assert not any(d["code"] == "source_reassembly_fallback" for d in context["diagnostics"])
 
 
-@pytest.mark.parametrize("name,expected", [
-    ("sample.py", "9daf01508e472adf85e7ca600f883b58c7688167ab4078849788bf516ec11021"),
-    ("sample.c", "086004254d35de88ce7000b3c91b0c70d1f0e404376bd97a598fcee354db38be"),
-    ("sample.js", "08aa4241827427e1986a5ae85e5acccbac0111b1ba775a9206d3c307c36fe52d"),
-])
-def test_existing_chunk_contract_is_unchanged(name, expected):
-    # Frozen public records from 9c6499e: IDs, ownership, coordinates and bytes.
+@pytest.mark.parametrize("name", ["sample.py", "sample.c", "sample.js"])
+def test_existing_chunk_contract_is_position_independent_and_deterministic(name):
+    # CBE v4: position-independent canonical IDs (no ::start_byte, no ::#ord),
+    # byte-exact source reassembly, deterministic across repeated builds.
+    import re
     fixtures = Path(__file__).parent / "fixtures/source_context"
-    context = build_context(fixtures, [name])
-    serialized = json.dumps(context["chunks"], sort_keys=True, ensure_ascii=False).encode()
-    assert hashlib.sha256(serialized).hexdigest() == expected
-    assert not any(d["code"] == "source_reassembly_fallback" for d in context["diagnostics"])
+    ctx1 = build_context(fixtures, [name])
+    ctx2 = build_context(fixtures, [name])
+    assert ctx1["chunks"] == ctx2["chunks"]
+    raw = (fixtures / name).read_bytes()
+    chunks = sorted(ctx1["chunks"], key=lambda c: c["start_byte"])
+    assert b"".join(c["text"].encode("utf-8") for c in chunks) == raw
+    for c in chunks:
+        assert "::#" not in c["id"]
+        assert not re.search(r"::\d+$", c["id"]), f"numeric byte/line anchor in id: {c['id']}"
+    assert not any(d["code"] == "source_reassembly_fallback" for d in ctx1["diagnostics"])
 
 
 @pytest.mark.parametrize("fault", ["overlap", "gap", "wrong-text"])

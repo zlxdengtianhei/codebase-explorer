@@ -27,9 +27,17 @@ def codey(tok):
     return "_" in tok.strip("_") or re.search(r"[a-z0-9][A-Z]", tok) is not None
 
 
+_FILENAME_SPAN = re.compile(
+    r"^[\w./-]+\.(?:py|pyi|ts|tsx|js|jsx|mjs|cjs|mts|cts|go|rs|java|kt|c|cc|cpp|cxx|h|hpp|cs|rb|php|swift|md|json|yaml|yml|toml|sql|sh)$",
+    re.IGNORECASE,
+)
+
+
 def mentions(explain, repo_names):
     ticks = set()
     for span in re.findall(r"`([^`]+)`", explain):
+        if _FILENAME_SPAN.fullmatch(span.strip()):
+            continue
         ticks |= idents(span)
     plain = re.sub(r"`[^`]+`", " ", explain)
     code = {t for t in idents(plain) if codey(t)}
@@ -55,3 +63,10 @@ def ungrounded(explain, source_text, repo_names) -> list[str]:
     mentioned = {t for t in ticks | code | names if t.lower() not in STOP}
     missing = sorted(t for t in mentioned if t.lower() not in ok)
     return missing if mentioned and len(missing) == len(mentioned) else []
+
+
+def verify_facts(explain: str, source_text: str, language: str, *, repo_names=frozenset()):
+    """Multi-language fact & constant-drift verification (delegates to ``cbe.verify_facts``)."""
+    from cbe.verify_facts import verify_explanation_facts
+
+    return verify_explanation_facts(explain, source_text, language, repo_names=frozenset(repo_names))

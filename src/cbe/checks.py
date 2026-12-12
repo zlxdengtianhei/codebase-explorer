@@ -42,15 +42,19 @@ def overview_limit() -> int:
     return 500
 
 
-def check_overview(value: dict[str, Any], limit: int = 500) -> None:
+def check_overview(value: dict[str, Any], limit: int = 500) -> list[str]:
+    """Check structural invariants of an overview answer; length over ``limit`` emits a soft signal."""
     text = value.get("overview")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("overview must be a nonempty string")
-    if count_text_tokens(text) > limit:
-        raise ValueError(f"overview must be at most {limit} tokens")
+    used = count_text_tokens(text)
+    if used > limit:
+        return [f"length_signal: overview has {used} tokens (soft signal {limit}); preserved without truncation"]
+    return []
 
 
 def normalize_overview(value: Any, limit: int = 500) -> list[str]:
+    """Normalize overview structure without silently truncating prose (E4)."""
     if not isinstance(value, dict):
         raise ValueError("overview result is not a JSON object")
     flags: list[str] = []
@@ -61,12 +65,9 @@ def normalize_overview(value: Any, limit: int = 500) -> list[str]:
     text = text.strip()
     if not text:
         raise ValueError("overview result has no overview")
-    if count_text_tokens(text) > limit:
-        words = text.split()
-        while words and count_text_tokens(" ".join(words) + "…") > limit:
-            words.pop()
-        flags.append(f"overview trimmed to {limit} tokens")
-        text = " ".join(words).rstrip(",;:") + "…"
+    used = count_text_tokens(text)
+    if used > limit:
+        flags.append(f"length_signal: overview has {used} tokens (soft signal {limit}); preserved without truncation")
     value["overview"] = text
     return flags
 
@@ -483,38 +484,6 @@ def unit_cap(unit: dict[str, Any], sources: dict[str, dict]) -> int:
     return detail_cap(text, language)
 
 
-def over_long_units(units: list[dict[str, Any]], sources: dict[str, dict]) -> list[dict[str, Any]]:
-    """Units whose explanation is above its own cap, longest overage first."""
-    over = []
-    for unit in units:
-        cap = unit_cap(unit, sources)
-        used = count_text_tokens(unit.get("explain") or "")
-        if used > cap:
-            over.append({"id": unit["id"], "cap": cap, "tokens": used})
-    return sorted(over, key=lambda row: row["tokens"] - row["cap"], reverse=True)
-
-
-def apply_shortened(units: list[dict[str, Any]], shortened: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Put a shortened answer in place of the units it rewrites.
-
-    Units are matched by the symbols they cover, not by id: a group's id is program-made
-    and the answer only carries symbol numbers. A rewrite for a unit that was not sent
-    back is ignored and flagged, so it cannot slip in a change to another unit."""
-    by_key = {frozenset(_covered_ids(unit)): unit for unit in units}
-    flags: list[str] = []
-    for new in shortened:
-        old = by_key.get(frozenset(_covered_ids(new)))
-        if old is None:
-            flags.append(f"shortened answer ignored: no unit covers {', '.join(_covered_ids(new))[:120]}")
-            continue
-        old["explain"] = new["explain"]
-        if new.get("extras"):
-            old["extras"] = new["extras"]
-        if new.get("uncertainties"):
-            old["uncertainties"] = new["uncertainties"]
-    return units, flags
-
-
 def _names_member(name: str, text: str) -> bool:
     """Does the sentence name this member? A method's short name counts too (``Pool.submit``)."""
     lowered = name.lower()
@@ -526,15 +495,14 @@ def _names_member(name: str, text: str) -> bool:
 
 def cap_details(units: list[dict[str, Any]], sources: dict[str, dict],
                 table: list[dict] | None = None) -> tuple[list[str], list[str]]:
-    """Last-resort program check on length and named members; it never sends the answer back.
+    """Diagnostic check on explanation length and named members — NEVER silently truncates (E4).
 
-    The cap comes from the source a unit covers (``detail_cap``: 60 tokens without a branch,
-    100 with one). A unit still longer than its cap -- the shorter re-ask did not fit it, or
-    there was no re-ask -- is cut at the last complete sentence that fits and flagged. A
-    grouped unit must name each member in its sentence (the user reads one sentence per
-    symbol); a member left unnamed is flagged for RUN.md.
+    Length bounds from ``detail_cap`` (60 tokens without a branch, 100 with one) are soft
+    diagnostic signals. An explanation above its signal bound is kept verbatim so branch
+    conditions are never dropped, and a structured ``length_signal`` record is attached to
+    the unit and reported in ``flags``.
 
-    Returns ``(flags, cut_ids)`` so the run can count how many explanations the program cut."""
+    Returns ``(flags, cut_ids)`` where ``cut_ids`` is always ``[]`` (0 silent truncations)."""
     flags: list[str] = []
     cut_ids: list[str] = []
     names = {row["id"]: row["name"] for row in table or []}
@@ -545,15 +513,18 @@ def cap_details(units: list[dict[str, Any]], sources: dict[str, dict],
         called = [names[sid] for sid in members if names.get(sid)]
         sentence = " ".join(text.split()).lower()
         missing = [name for name in called if not _names_member(name, sentence)]
-        if count_text_tokens(text) > cap:
-            unit["explain"] = cut_at_sentence(text, cap)
-            cut_ids.append(unit["id"])
-            note = f"{unit['id']}: explain cut at a sentence end to the {cap}-token length cap"
-            after = " ".join(unit["explain"].split()).lower()
-            dropped = [name for name in called if name not in missing and not _names_member(name, after)]
-            if dropped:
-                note += f"; the cut dropped the name(s) {', '.join(dropped[:6])}"
-            flags.append(note)
+        used = count_text_tokens(text)
+        if used > cap:
+            unit["length_signal"] = {
+                "tokens": used,
+                "signal_bound": cap,
+                "exceeded": True,
+                "truncated": False,
+            }
+            flags.append(
+                f"length_signal: {unit['id']} has {used} tokens (soft signal {cap}); "
+                "preserved full explanation without truncation"
+            )
         if missing:
             flags.append(f"{unit['id']}: grouped unit does not name {', '.join(missing[:6])}")
     return flags, cut_ids

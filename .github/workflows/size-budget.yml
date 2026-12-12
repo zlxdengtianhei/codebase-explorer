@@ -1,4 +1,6 @@
 name: Size budget
+# The v4 graph backends and update landed above the 3.3.0 budget; the limits pin 4.0.0 so code
+# does not grow further; bring them back down by splitting host_run.py.
 on: [push, pull_request]
 permissions:
   contents: read

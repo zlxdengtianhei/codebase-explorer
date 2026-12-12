@@ -674,9 +674,10 @@ def test_language_discovery_covers_priority_and_extra_languages():
     # grammar.  This distinguishes implemented / installed / verified.
     for name in ["ruby", "rust", "php", "c_sharp", "kotlin", "swift"]:
         assert name in languages, f"{name} spec is not registered"
-    assert languages["ruby"]["joern_frontends"] == ["rubysrc2cpg"]
+    assert "joern_frontends" not in languages["ruby"]
+    assert languages["ruby"]["call_graph"]["backend"] == "codegraph"
     assert languages["kotlin"]["provenance"] == "community"
-    assert languages["go"]["joern_frontends"] == ["gosrc2cpg"]
+    assert "joern_frontends" not in languages["go"]
 
 
 def _partition(context, path, repo):

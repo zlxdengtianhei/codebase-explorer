@@ -3,7 +3,7 @@
 This page holds the command-level detail that the [README](../README.md) leaves out. For running a generation, resuming it and reading the run directory, see [running.md](running.md). Sections:
 
 - [Install and inspect a repository](#install-and-inspect-a-repository)
-- [Optional graph analyzers](#optional-graph-analyzers)
+- [Code graph backends](#code-graph-backends)
 - [Generate and query code graphs](#generate-and-query-code-graphs)
 - [Find and query](#find-and-query)
 - [Command details](#command-details)
@@ -21,12 +21,12 @@ cbe --version
 cbe languages
 ```
 
-`cbe --version` prints `cbe 2.2.0`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
+`cbe --version` prints `cbe 4.0.0`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
 
 The standard installation includes Tree-sitter grammars for C, C++, Python, JavaScript, TypeScript/TSX, Java, and Go. The `languages` extra adds Ruby, Rust, PHP, and C#; `languages-community` adds the community grammars for Kotlin and Swift:
 
 ```sh
-uv tool install --python 3.13 '.[graphs,languages,languages-community]'
+uv tool install --python 3.13 '.[languages,languages-community]'
 cbe languages
 ```
 
@@ -41,117 +41,112 @@ cbe context query --context /absolute/path/to/context.json --path src/example.py
 
 Chunks have stable identifiers within a snapshot, original byte and line ranges, source text, hashes, and declaration context. Nested declarations do not duplicate their parent's source. Joining a file's chunks in byte order reconstructs that file. Large declarations are segmented at syntax boundaries; indivisible large tokens and unsupported inputs are reported explicitly.
 
-### Optional graph analyzers
+### Code graph backends
 
-Context building and generation work without any analyzer. A graph adds static import, call and control-flow evidence to the detail tasks and to the dependency view. Dataflow is exported only when you ask for it (`--with-dataflow`). Without a graph, the run records that no graph was supplied, and no dependency pair can be graph-confirmed.
+Context building and generation work without a graph. A graph adds static call, import, inheritance and reference evidence to the detail tasks and the dependency view, and it lets the reading batches follow calls and imports. Without a graph, the run records that no graph was supplied, and no dependency pair can be graph-confirmed.
 
-| Analyzer | What it adds | How to install | How CBE finds it |
+CBE does not analyze code itself beyond tree-sitter: `cbe graph build` runs one backend and translates its output into CBE's graph file. It picks the first available backend in this order, or the one `--backend` names:
+
+| Backend | What it is | How to install | How CBE finds it |
 |---|---|---|---|
-| Joern 4.0.654 and Java 21 or newer | Calls, CFG and, on request, dataflow; include and import declarations. The next section lists the languages and their conditions. | `cbe graph setup` downloads the pinned Joern release (about 1.9 GB in total with the Java runtime) and, when no Java 21+ is found, a Temurin 21 JRE into the user cache directory (`~/.cache/cbe/tools` on Linux, `~/Library/Caches/cbe/tools` on macOS), after checking SHA-256 values pinned in the code. Linux x86_64 and macOS (arm64, x86_64) are supported; on other platforms install by hand (below). `cbe graph setup --check` downloads nothing and reports what it finds; `--force` and `--with-java` are the other options. | Joern: `--joern-home DIR`, then `CBE_JOERN_HOME`, then the cache directory, then `joern-parse` on `PATH`. `DIR` is the directory that holds `joern` and `joern-parse`; CBE also looks in `DIR/joern-cli`. A `--joern-home` or `CBE_JOERN_HOME` that does not hold `joern-parse` is an error naming that path; CBE does not fall back to the next place. Java: `JAVA_HOME`, then `java` on `PATH`, then the cache directory. |
-| dependency-cruiser 16 and Node.js | JavaScript and TypeScript import graph | `npm install dependency-cruiser@16` in a tools directory. Tested with 16.10.4 on Node.js 22.20.0. | `--depcruise-bin PATH` (for example `.../node_modules/.bin/depcruise`), then `CBE_DEPCRUISE_BIN`, then `depcruise` on `PATH` |
-| Grimp 3.17 | Python import graph | `uv tool install --python 3.13 '.[graphs]'` | Imported from the CBE environment |
+| `codegraph` (default) | [colbymchenry/codegraph](https://github.com/colbymchenry/codegraph), MIT license; CBE is tested with 1.6.7. CBE runs `codegraph init <repo> -y --local-only` the first time and `codegraph sync <repo>` after that, then reads `.codegraph/codegraph.db` read-only. | `curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh \| sh` (macOS and Linux; the bundle carries its own Node.js runtime) or `npm i -g @colbymchenry/codegraph`. Release archives with `SHA256SUMS` are on its [releases page](https://github.com/colbymchenry/codegraph/releases). CBE needs only the CLI; `codegraph install`, which wires codegraph into coding agents, is not needed. | `--codegraph-bin PATH`, then `CBE_CODEGRAPH_BIN`, then `codegraph` on `PATH`, then `$XDG_CACHE_HOME/cbe/tools/codegraph/bin/codegraph` (default `~/.cache/...`) |
+| `cbm` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp), MIT license; CBE is tested with 0.12.1 (0.13.0 is the latest release at the time of writing, not tested). CBE runs `codebase-memory-mcp cli --quiet index_repository` with its index in `$XDG_CACHE_HOME/cbe/cbm-cache`. | `curl -fsSL https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/install.sh \| bash -s -- --skip-config` installs the binary into `~/.local/bin` (`--dir PATH` for another place); without `--skip-config` the installer also configures the coding agents it finds. Or download a release archive from its [releases page](https://github.com/DeusData/codebase-memory-mcp/releases). | `--cbm-bin PATH`, then `CBE_CBM_BIN`, then `codebase-memory-mcp` on `PATH`, then `$XDG_CACHE_HOME/cbe/tools/cbm/codebase-memory-mcp` |
+| `ast` | Built in. A small graph from the tree-sitter grammars CBE installs. | Nothing to install. | Always available |
 
-<details>
-<summary>Install Joern by hand</summary>
-
-`cbe graph setup` is the short way. To install yourself, download the `joern-cli-<os>-<arch>.zip` asset for your platform (for example `joern-cli-linux-x86_64.zip` or `joern-cli-macos-arm64.zip`) from the [Joern v4.0.654 release](https://github.com/joernio/joern/releases/tag/v4.0.654), unzip it, and pass the resulting `joern-cli` directory as `--joern-home DIR` or set `CBE_JOERN_HOME`. Each asset has a `.sha512` file next to it. Install Java 21 or newer yourself (Joern's [installation page](https://docs.joern.io/installation/) asks for JDK 19 and says newer JDKs might work; an earlier cJSON test graph was built on JDK 21.0.9) and keep it on `PATH` or in `JAVA_HOME`. The macOS assets are pinned from upstream metadata and have not been exercised by us yet. Do not use a Joern version other than 4.0.654: the graph classification is tested against its output.
-
-</details>
-
-Check what ran with `cbe graph capabilities --graph /absolute/path/to/graph.json`. The `backend.components` list names each analyzer and its version, and every `capabilities` row gives a language, a graph kind and a status, for example `resolved`, `partial`, `empty`, `failed` or `unavailable`. A graph built with Joern 4.0.654 reports:
+`cbe graph setup` downloads nothing. It prints the backends, whether each is available, and its version; `--check` makes it exit 2 when neither `codegraph` nor `cbm` is found. `--codegraph-bin` and `--cbm-bin` check a binary at another path:
 
 ```text
-"backend": {"name": "joern", "version": "4.0.654", "components": [{"name": "joern", "version": "4.0.654"}]}
+$ cbe graph setup --check
+{
+  "default_backend": "codegraph",
+  "backends": {
+    "codegraph": {"available": true, "version": "1.6.7"},
+    "cbm": {"available": true, "version": "codebase-memory-mcp 0.12.1"},
+    "ast": {"available": true, "version": "tree-sitter-fallback/1"}
+  },
+  "overlays": {},
+  "missing": []
+}
 ```
 
-What a missing analyzer costs:
+What a missing backend costs:
 
-- **No Joern:** no calls, CFG or dataflow for any language, and no Joern import declarations. `graph build` records `backend_unavailable` ("Joern CLI not found; call/cfg/dataflow/import graph skipped; run `cbe graph setup` (downloads about 1.9 GB)"). When no other analyzer covers the requested languages, as for a C-only input, `graph build` exits 2 with `no graph backend was available for the requested languages`.
-- **No dependency-cruiser:** the JavaScript and TypeScript import graph is skipped with `backend_unavailable`. If Joern ran, it still records import declarations, but these do not establish a resolved file dependency.
-- **No Grimp:** the Python import graph is skipped with `backend_unavailable` ("grimp is not installed; Python import graph skipped (install the 'graphs' extra)").
+- **No codegraph and no cbm:** `auto` uses `ast` and adds the diagnostic `fallback_backend_used` ("external codegraph/cbm binaries not found; used tree-sitter fallback backend"). The `ast` graph links a call to a declaration of the same name in the repository and an import by the module or path written in it (Python imports, JavaScript and TypeScript `from` and `require`, C and C++ `#include`). It has no `contains`, `references` or `extends` edges.
+- **A named backend that is missing:** `--backend codegraph` (or `cbm`) exits 2 with `requested graph backend 'codegraph' is not available in this environment`; it does not fall back.
+
+On one small Python repository (`responses`, 4 source files) the three backends gave, by edge kind: codegraph 531 calls, 11 imports, 329 contains, 52 references, 3 extends (1.3 s); codebase-memory-mcp 150 calls, 0 imports, 45 contains, 123 references, 7 extends (5.0 s); `ast` 221 calls, 1 import (0.5 s).
 
 ## Generate and query code graphs
 
-Tree-sitter provides syntax and code boundaries. Import resolution, calls, control flow, and data flow come from external analyzers. Each graph records the backend version, input hashes, capabilities, unresolved targets, and analysis conditions. A graph that does not match the current source is rejected when building a context.
+Tree-sitter provides syntax and code boundaries. Calls, imports, inheritance and references come from the graph backend. Each graph records the backend and its version, input hashes, capabilities and diagnostics. A graph that does not match the current source is rejected when building a context.
 
-The graph adapters use [Joern](https://joern.io/), [Grimp](https://grimp.readthedocs.io/), and [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) according to the language and graph type. The selected integration versions are Joern 4.0.654, Grimp 3.17, and dependency-cruiser 16. Install the `graphs` extra for Grimp (`uv tool install --python 3.13 '.[graphs]'`). Joern and dependency-cruiser are separate installations; `cbe graph setup` installs Joern and a JRE for you. The CBE package does not include Joern, Java, or Node dependencies.
-
-| Source language | Import backend | Call graph with Joern 4.0.654 (`cbe languages`: `call_graph`) | Relevant conditions |
-|---|---|---|---|
-| C / C++ | Joern include declarations | works | No preprocessor runs: a header with many macros is cut into coarse chunks, and a macro can be taken for a function name. Include paths and compilation settings affect results; virtual calls may bind to a static base target. Macro uses are not counted as calls. |
-| Python | Grimp, plus Joern declarations | works | Package layout affects imports; dynamic and external calls can remain unresolved. |
-| JavaScript / TypeScript | dependency-cruiser, plus Joern declarations | works | Dynamic imports, CommonJS and external targets may remain partial. |
-| TSX | dependency-cruiser, plus Joern declarations | untested | Uses the same Joern frontend as JavaScript and TypeScript. |
-| Java | Joern declarations | works | Project types and dependencies affect resolution. |
-| Go | Joern declarations | works | Cross-package calls may remain unresolved or external. |
-| Ruby | Joern declarations | works | CBE passes `--no-default-exclude`, so `test`, `tests` and `spec` paths are analyzed. Dynamic dispatch can bind a call to a method of the same name on another class; CBE marks such calls ambiguous, and some wrong bindings remain. |
-| Rust | Joern declarations | needs `cargo` | The frontend runs `cargo` (on `PATH`) and needs a Cargo project layout; a flat source directory can fail. |
-| PHP | Joern declarations | needs `php` | An external PHP runtime (7 or later) must be on `PATH`. The local trial without it reported a failed analysis. |
-| C# | Joern declarations | builds, calls partly resolved | On a real 55-file repository the build completes. Calls whose containing method Joern does not record (361 there, attribute operators) are left out and counted in the `calls_without_owner_omitted` diagnostic. Joern's C# frontend names repository types without their namespace in a call and with it in the method, so C# calls are also matched with namespaces removed inside the signature; an overloaded name gives an ambiguous edge to all its overloads, because the frontend's argument types are not reliable (it types `-1L` and `0.0` as `Int32`). Of the 2,322 exported calls, 689 resolve, 394 are ambiguous, 246 external and 993 unresolved. Joern numbers C# lines from 0; CBE adds 1. |
-| Kotlin | Joern declarations | known failure | Joern 4.0.654 failed on a real 146-file repository: `joern-parse` stopped with `key not found: MethodRef`, and the build recorded a failed capability. A two-file test fixture works, so small inputs may succeed. |
-| Swift | Joern declarations | untested | The frontend parses per file; the tested cross-file call remained external. |
-
-"works" means a real repository of that language produced a call graph with Joern 4.0.654; resolution quality still depends on the code. Source parsing and chunking support every language in the table whatever the call-graph column says.
-
-Joern import declarations do not establish a resolved file dependency. Capabilities describe the actual run, including frontend failures; a registered source language alone does not establish semantic graph coverage. `graph build` finds the Joern and Java that `cbe graph setup` installed. Pass `--joern-home` to use another Joern, and `--depcruise-bin` for a local dependency-cruiser executable:
+`cbe languages` reports `call_graph: {"status": "works", "backend": "codegraph"}` for every language CBE parses: that is codegraph's own language list, not a CBE measurement. We have built codegraph graphs with no diagnostics on real repositories in Python, JavaScript, TypeScript, Go, Rust and C# (13 repositories, 375 to 15,636 graph nodes), and on four C files of cJSON ([worked example](#worked-example-cjson-step-by-step)). We have not checked C++, Java, Ruby, PHP, Kotlin, Swift or TSX on a real repository with codegraph. Source parsing and chunking support every language in the table of [Install and inspect a repository](#install-and-inspect-a-repository) whatever the graph backend.
 
 ```sh
-cbe graph build /absolute/path/to/repo \
-  --output /absolute/path/to/graph.json \
-  --depcruise-bin /absolute/path/to/node_modules/.bin/depcruise
+cbe graph setup --check
+cbe graph build /absolute/path/to/repo --output /absolute/path/to/graph.json
+cbe graph build /absolute/path/to/repo --output /absolute/path/to/graph.json --backend ast
 cbe graph capabilities --graph /absolute/path/to/graph.json
 cbe graph query --graph /absolute/path/to/graph.json --path src/example.py --kind call
 cbe context build /absolute/path/to/repo \
   --graph /absolute/path/to/graph.json --output /absolute/path/to/context.json
 ```
 
-`--language` can limit analysis to a language. `--max-methods` limits only CFG export per frontend (default: unlimited); method identities and calls remain complete, diagnostics report the exact omitted method count, and CFG capability is `partial` when methods are omitted. Dataflow (reaching definitions) is not exported by default, because nothing in a generation run reads its content and it was over half of `graph.json` on flask (23 of 41 MB). `--with-dataflow` exports it; giving `--max-reaching-defs` (cap on reaching-definition edges, default 50,000) or `--dataflow-path-method` (sampled value-flow paths) also turns it on. Without it the dataflow capability is `not_requested`, and `cbe graph query --kind dataflow` and `cbe query --edges dataflow` answer "this graph was built without dataflow; rebuild with `cbe graph build --with-dataflow`". CFG is exported by default because its node labels feed the graph evidence in detail prompts. `--joern-heap 8g` sets the Joern JVM maximum heap through `JAVA_TOOL_OPTIONS`, preserving other JVM options; without it, JVM settings are inherited. Backend failures retain their cause in graph diagnostics and print a line to stderr. Partial builds succeed when another backend completes; if every backend fails, the command exits nonzero and retains a diagnostic graph when possible. Joern JSON is written compactly to a writer to avoid an extra whole-document string and byte array. `graph query` accepts `import`, `call`, `cfg`, or `dataflow`, a node ID, and an edge direction (`in`, `out`, or `both`). A local query retains boundary endpoints and identifies omitted scope. It can read the graph embedded in a generation run's frozen `context.json` for manual inspection of the evidence used at planning. Host detail tasks receive a bounded excerpt and a separate complete evidence file when the batch has graph nodes. The full graph stays in the output file; `graph build` prints a compact result and capability report.
+`graph build` options: `--backend auto|codegraph|cbm|ast` (default `auto`); `--codegraph-bin PATH` and `--cbm-bin PATH`; `--language NAME` (repeatable) to limit the languages; `--full` to rebuild the backend's index instead of syncing it (for codegraph it deletes `.codegraph/` first); `--timeout SECONDS` for the backend run (default 300); `--header-language c|cpp` for `.h` files. It prints a compact result (backend, file, node and edge counts, the `quality` audit, capabilities and diagnostics); the full graph is in the output file. A backend failure keeps its cause in the diagnostics, prints a line to stderr and exits 2.
+
+codegraph keeps its index in `.codegraph/` at the repository root; it writes its own `.gitignore` there, so `git status` stays clean. CBE runs both external backends with a reduced environment (`PATH`, `HOME`, locale and temporary-directory variables) and with codegraph's telemetry off (`CODEGRAPH_TELEMETRY=0`, `DO_NOT_TRACK=1`). Backend-native IDs are never stored: every node gets a CBE `canonical_key` from its path, kind and qualified name, so the same symbol has the same key whichever backend indexed it.
+
+Every edge in a graph is one the backend linked to a target in the repository, recorded with status `resolved`. A call the backend could not link is left out, not stored as `unresolved`, so a missing edge does not prove that there is no call. None of the three backends exports control flow (CFG) or data flow; the `cfg` and `dataflow` kinds of `graph query` and `cbe query --edges` find edges only in graphs and runs made by CBE 3.x.
 
 The graph's `quality` audit reports edge status counts, integrity issues, and incomplete capabilities; `cbe graph capabilities --graph /absolute/path/to/graph.json --repo /absolute/path/to/repo` refreshes the audit against current repository files. A graph without this audit is refused, whatever made it; build the graph with the current `cbe graph build`.
 
-Graphs produced by CBE record the registered source set and recognized repository configuration files. Context building and generation check their hashes and reject additions, removals, edits, or unstable builds. These checks run before and after analysis of the repository; they do not create an isolated filesystem snapshot. A `cbe-graph/1` file made by another tool is not a supported input: it is read only if it carries the same `quality` audit, and no command adds one. If it has the audit but no configuration provenance, its source manifest is still checked and its configuration identity is reported as unknown.
+Graphs produced by CBE record the registered source set and recognized repository configuration files. Context building and generation check their hashes and reject additions, removals, edits, or unstable builds. These checks run before and after analysis of the repository; they do not create an isolated filesystem snapshot. A `cbe-graph/1` file made by another tool is not a supported input: it is read only if it carries the same `quality` audit, and no command adds one.
 
 Graph kinds have different meanings:
 
-- **Import** edges identify static module, package, or include dependencies according to the selected resolver.
-- **Call** edges are static analysis results. Dynamic dispatch, reflection, unresolved imports, and external code can leave targets unknown or conditional.
-- **CFG** edges describe the analyzer's control-flow nodes. They are not a runtime execution trace.
-- **Dataflow** edges or paths describe the analyzer's definition/use or value-flow analysis, with its stated scope and library models. A local definition/use graph does not prove complete interprocedural data flow.
+- **Call** edges are static analysis results. Dynamic dispatch, reflection, callbacks and external code can leave a call without an edge.
+- **Import** edges identify module, package, or include dependencies that the backend resolved to a file in the repository.
+- **Contains**, **references** and **extends** (and, where the backend reports them, `implements`) describe declarations inside declarations, uses of a name, and inheritance.
 
 C/C++ include paths, macros, build configuration, and generated sources affect analysis. Dynamic languages also require explicit uncertainty. Consult the generated `capabilities` and `diagnostics` instead of treating a nonempty graph as complete coverage.
 
 ## Find and query
 
-`find` searches the catalogue and `query` returns one entry by exact ID. Both read only `catalog.json`, so they work on any rendered run, complete or partial, without a model call. Both need an absolute `--run-dir`.
+`find` searches the catalogue and `query` returns one entry by exact ID. `find` reads only `catalog.json`, so it works on any rendered run, complete or partial, and on a published example, without a model call. `query` reads the catalogue too and adds the live source slice described below. `--run-dir` may be relative.
 
-`cbe find --run-dir RUN --term TEXT [--limit N] [--json]` matches TEXT, ignoring case, against every catalogue field of each symbol: its ID, name, explanation, signatures, relations and graph edges. Exact name or ID matches come first; the other rows keep catalogue order. `--limit` defaults to 25. A search without a match prints nothing and exits 0. For Python files it also matches the concrete facts the program reads from the syntax tree (parameter defaults, named constants, option tables, format templates, literal raises); a hit there shows `match: facts`, and `cbe query` prints the facts of a symbol. Other languages have no facts table. On the evaluation's cJSON run:
+`cbe find --run-dir RUN --term TEXT [--limit N] [--json]` matches TEXT, ignoring case, against every catalogue field of each symbol: its ID, name, explanation, signatures, relations and graph edges. Exact name or ID matches come first; the other rows keep catalogue order. `--limit` defaults to 25. A search without a match prints nothing and exits 0. For Python files it also matches the concrete facts the program reads from the syntax tree (parameter defaults, named constants, option tables, format templates, literal raises); a hit there shows `match: facts`, and `cbe query` prints the facts of a symbol. Other languages have no facts table. On a 4.0 run of cJSON (the [worked example](#worked-example-cjson-step-by-step) below; DeepSeek V4.1 Flash, codegraph graph):
 
 ```text
 $ cbe find --run-dir /absolute/path/to/run --term cJSON_Parse --limit 3
-cJSON_Parse | cJSON.c::function::cJSON_Parse::33515 | function | cJSON.c:L1227-L1230 | Convenience wrappers: cJSON_Parse parses a NUL-terminated string with no return_parse_end and no null-termination requirement; cJSON_ParseWithLength parses exactly buffer_length bytes with the same defaults. | match: id,explain,members,summary,signatures,signature,folded_members,outgoing,name,reason,display_name
-cJSON_New_Item | cJSON.c::function::cJSON_New_Item::6059 | function | cJSON.c:L241-L250 | Allocates one cJSON node via the given hooks and memsets it to zero, so type is cJSON_Invalid and all pointers are NULL. | match: incoming
-cJSON_Delete | cJSON.c::function::cJSON_Delete::6306 | function | cJSON.c:L253-L276 | Frees an item and its entire ->next sibling chain. | match: incoming
+cJSON_Parse | cJSON.c::function::cJSON_Parse | function | cJSON.c:L1227-L1230 | `cJSON_Parse` parses a NUL-terminated string with default options. | match: id,explain,summary,signatures,signature,outgoing,incoming,name,unit,unit_id,display_name
+cJSON.c module code | cJSON.c::module_residual::residual::f7a000be | module_residual | cJSON.c:L1-L27 | `cJSON.c` is the implementation of a C JSON parser and printer: it defines the internal error state, allocation hooks, parse and print buffers, and the… | match: outgoing
+global_error | cJSON.c::module_region::global_error | module_region | cJSON.c:L92-L92 | `global_error` is the file-scope error record holding the last parse failure's input pointer and offset. | match: incoming
 ```
 
-Each line is `name | id | kind | location | summary | match: fields`. Only the first row is `cJSON_Parse` itself. `cJSON_New_Item` and `cJSON_Delete` match only in `incoming`: the parser calls them, so they are neighbors, not the symbol you searched for. `--json` prints the same rows as objects with `id`, `name`, `kind`, `location`, `summary` and `matched_fields`.
+Each line is `name | id | kind | location | summary | match: fields`. Only the first row is `cJSON_Parse` itself. The file's module code and `global_error` match only in `outgoing` and `incoming`: they are neighbors, not the symbol you searched for. Since 4.0 an ID is the path, the kind and the qualified name (`cJSON.c::function::cJSON_Parse`); it no longer ends in a byte offset, so it stays the same when code above the symbol moves. Two declarations with the same name in one scope get a short hash suffix. `--json` prints the same rows as objects with `id`, `name`, `kind`, `location`, `summary` and `matched_fields`.
 
-`cbe query --run-dir RUN --id ID [--json] [--edges all|import,call,cfg,dataflow] [--units [--depth N]]` takes an ID: an inventory symbol ID or unit ID from `find`, a `grp:` group ID, a file path, or a responsibility-node ID (a tree node's ID, for example `core-parsing`; a node that a page prints as a section has no page file of its own, so `catalog.json` `pages.root_of` names the page that prints it, where you find the node by its heading). It also takes the names a page shows, tried in this order: a group unit's heading without the `grp:` prefix; a unit heading or its anchor (`u-…`, with or without `#`); a symbol name. When one ID matches, the output starts with `resolved: NAME -> ID`; when several match, it lists them and exits 2 without choosing. `cbe source` resolves names the same way. The text view prints the explanation once, then one line per relation or edge:
+`cbe query --run-dir RUN --id ID [--json] [--repo PATH | --docs-only] [--context N] [--edges all|import,call,cfg,dataflow] [--units [--depth N]]` takes an ID: an inventory symbol ID or unit ID from `find`, a `grp:` group ID, a file path, or a responsibility-node ID (a tree node's ID, for example `core-parsing`; a node that a page prints as a section has no page file of its own, so `catalog.json` `pages.root_of` names the page that prints it, where you find the node by its heading). It also takes the names a page shows, tried in this order: a group unit's heading without the `grp:` prefix; a unit heading or its anchor (`u-…`, with or without `#`); a symbol name. When one ID matches, the output starts with `resolved: NAME -> ID`; when several match, it lists them and exits 2 without choosing. `cbe source` resolves names the same way. The text view prints the explanation once, then one line per relation or edge:
 
 ```text
-$ cbe query --run-dir /absolute/path/to/run --id 'cJSON.c::function::cJSON_Parse::33515'
-cJSON_Parse  cJSON.c::function::cJSON_Parse::33515
+$ cbe query --run-dir /absolute/path/to/run --id 'cJSON.c::function::cJSON_Parse'
+cJSON_Parse  cJSON.c::function::cJSON_Parse
 signature: CJSON_PUBLIC(cJSON *) cJSON_Parse(const char *value)
-signatures: {"id": "cJSON.c::function::cJSON_Parse::33515", "signature": "CJSON_PUBLIC(cJSON *) cJSON_Parse(const char *value)"}
-signatures: {"id": "cJSON.c::function::cJSON_ParseWithLength::33618", "signature": "CJSON_PUBLIC(cJSON *) cJSON_ParseWithLength(const char *value, size_t buffer_length)"}
 ranges: cJSON.c:L1227-L1230
-explain: Convenience wrappers: cJSON_Parse parses a NUL-terminated string with no return_parse_end and no null-termination requirement; cJSON_ParseWithLength parses exactly buffer_length bytes with the same defaults. Both forward to cJSON_ParseWithLengthOpts and inherit its failure semantics.
-folded_members: "cJSON.c::function::cJSON_Parse::33515"
-folded_members: "cJSON.c::function::cJSON_ParseWithLength::33618"
-internal_edge_counts: {'cfg': 4, 'dataflow': 10}
-outgoing: call cJSON_ParseWithOpts cJSON.c::function::cJSON_ParseWithOpts::31069 [resolved] cJSON.c:L1229 id=cpg:c/call/30064772040
+explain: `cJSON_Parse` parses a NUL-terminated string with default options.
+internal_edge_counts: {'cfg': 0, 'dataflow': 0}
+outgoing: call cJSON_ParseWithOpts cJSON.c::function::cJSON_ParseWithOpts [resolved] cJSON.c:L1229 id=cJSON.c::function::cJSON_Parse->calls->cJSON.c::function::cJSON_ParseWithOpts
+incoming: contains cJSON.c cJSON.c::module_residual::residual::f7a000be [resolved] cJSON.c:L id=cJSON.c::module::cJSON.c->contains->cJSON.c::function::cJSON_Parse
+live_source:
+# cJSON.c:L1227-L1230
+1227: CJSON_PUBLIC(cJSON *) cJSON_Parse(const char *value)
+1228: {
+1229:     return cJSON_ParseWithOpts(value, 0, 0);
+1230: }
 ```
 
-Calls and imports keep their analyzer status (`resolved`, `unresolved`, `external`, `ambiguous`). CFG and dataflow edges inside the unit are only counted in `internal_edge_counts` (a graph built without dataflow shows no `dataflow` entry rather than 0); `--edges cfg,dataflow` or `--edges all` lists them from the frozen graph in `context.json`. `--edges dataflow` on a graph built without dataflow says to rebuild with `cbe graph build --with-dataflow`.
+Each edge line gives its kind, the other end's name and ID, its status, and the line of the call. A 4.0 graph stores only edges the backend linked, so every status is `resolved`; maps made with 3.x keep their `unresolved`, `external` and `ambiguous` edges. CFG and dataflow edges inside the unit are only counted in `internal_edge_counts`; the 4.0 backends export none, so the counts are 0. `--edges all` (or a list such as `--edges call,import`) lists the unit's raw outgoing edges from the frozen graph in `context.json`.
+
+**Live source and fact check.** `live_source` is the unit's code as the working tree has it now, not the frozen copy: `query` reads the repository recorded in the run (or `--repo PATH`), parses the file again with tree-sitter and finds the symbol by its name and scope, so lines inserted above it do not shift the slice. A class attribute or a top-level constant (for example `Flask.default_config`) prints as its own assignment lines. `--context N` adds N lines on each side. `--json` adds `live_ranges`, and a `fact_check` that compares the constants, defaults and literal values the explanation names with the same live source (Python, JavaScript, TypeScript, TSX, Go, Java, C and C++), so a drifted value shows up. If the repository or the file cannot be read, `query` stops with `SourceUnavailableError` and never falls back to the frozen copy; `--docs-only` returns the explanation and catalogue fields without reading the working tree. A published example has no reachable repository: use `--docs-only`, or `--repo` with a checkout of that repository.
 
 **A whole node.** `cbe query --run-dir RUN --id NODE --units [--depth N]` prints the unit explanations of a tree node and of the nodes below it, in the pages' format: a heading per node, the files its units live in, its summary, then one block per unit. It reads `catalog.json` and calls no model. `--depth 0` prints the node alone, `--depth 1` adds its children, and with no `--depth` the whole subtree is printed; children the depth cuts off are listed under **Children.** NODE is a tree node's ID (a page's Children list gives it as the link name, and `catalog.json` lists it under `nodes`); it works for a node that a page prints as a section too. `--units` prints text only, so `--json` and `--edges` are refused. This is the way to take one group out of a large page without opening the page (this node has 12 units; the first is shown, from a Flask run):
 
@@ -170,21 +165,21 @@ This group covers when request hooks run and how early returns, errors, and tear
 `test_before_after_request_order` registers `before1`, `before2`, `after1`, `after2`, `finish1`, and `finish2` and asserts the call order.
 ```
 
-**Grouped symbols.** The text view does not print a symbol's disposition, owning unit or page. Here `cJSON_Parse` has no unit of its own: the model folded it with `cJSON_ParseWithLength` into a group. `--json` shows this (excerpt):
+**Grouped symbols.** The text view does not print a symbol's disposition, owning unit or page. In the run above, `internal_free` has no unit of its own: the model folded it with the two `CJSON_CDECL` wrappers into a group. `--json` shows this (excerpt):
 
 ```text
-"node": "core-parsing",
-"page": "nodes/core-parsing.md",
-"anchor": "#u-0d57b2c47d88",
+"node": "header-guards-and-fallbacks",
+"page": "nodes/cjson.md",
+"anchor": "#u-842a88aba527",
 "how": "grouped",
-"unit": "grp:cJSON.c-parse-entrypoints",
-"reason": "One-line wrapper folded with cJSON_ParseWithLength.",
-"unit_id": "grp:cJSON.c-parse-entrypoints",
+"unit": "grp:cjson-cdecl-and-internal-free",
+"reason": null,
+"unit_id": "grp:cjson-cdecl-and-internal-free",
 ```
 
-Query the `unit_id` to get the whole group, with both members' ranges (`cJSON.c:L1227-L1230, cJSON.c:L1232-L1235`) and both outgoing calls. `grp:` IDs also appear in `find` results.
+Query the `unit_id` to get the whole group, with all three members' ranges (`cJSON.c:L165-L168, cJSON.c:L169-L172, cJSON.c:L173-L176`). `grp:` IDs also appear in `find` results.
 
-**Index-only symbols.** A symbol with `"how": "index_only"` has no explanation page: no unit lists it, so CBE indexes it without prose and records a `reason` (for example `not explained; indexed without prose`). The text view prints that reason as `explain:`, and the JSON view has `"page": null` and the same `reason`. The example below is from an earlier run, where the model gave its own reason; the output shape is the same:
+**Index-only symbols.** A symbol with `"how": "index_only"` has no explanation page: no unit lists it, so CBE indexes it without prose and records a `reason` (for example `not explained; indexed without prose`). The text view prints that reason as `explain:`, and the JSON view has `"page": null` and the same `reason`. The example below is from an earlier run, where the model gave its own reason; the output shape is the same: The 4.0 cJSON run above has no index-only symbol; this example is from a 3.x run of the same files, when IDs still ended in a byte offset:
 
 ```text
 $ cbe query --run-dir /absolute/path/to/run --id 'cJSON.c::function::cast_away_const::54779'
@@ -193,7 +188,6 @@ signature: static void* cast_away_const(const void* string)
 ranges: cJSON.c:L2073-L2076
 explain: One-expression const cast helper, no behavior worth prose.
 internal_edge_counts: {'cfg': 3, 'dataflow': 9}
-incoming: call add_item_to_object cJSON.c::function::add_item_to_object::55010 [resolved] cJSON.c:L2094 id=cpg:c/call/30064773003
 ...
 ```
 
@@ -215,10 +209,10 @@ What it catches and what it does not, from a replay on the seven example runs (n
 
 In the curl evaluation, at an earlier version that required the flag forms, all 5 failed `find`/`query` commands of the answering agent returned 2: 4 passed the search term or unit ID as a positional argument, and 1 named an unknown unit ([Q-A: curl](../evaluation/README.md#q-a-curl-e5)).
 
-`cbe source --run-dir RUN --id ID [--context N]` prints the frozen source behind an ID. It checks each file's SHA-256 against the snapshot before it prints any line:
+`cbe source --run-dir RUN --id ID [--repo PATH] [--context N]` prints the source behind an ID as the working tree has it now. Like `query`, it reads the repository recorded in the run (or `--repo PATH`), parses the file again and finds the symbol by name and scope, so the printed lines follow the code when lines above it moved. It never falls back to the frozen copy in `context.json`: when the repository or the file cannot be read it prints the reason and exits 2. On the cJSON run above:
 
 ```text
-$ cbe source --run-dir /absolute/path/to/run --id 'cJSON.c::function::cJSON_Parse::33515'
+$ cbe source --run-dir /absolute/path/to/run --id 'cJSON.c::function::cJSON_Parse'
 # cJSON.c:L1227-L1230
 1227: CJSON_PUBLIC(cJSON *) cJSON_Parse(const char *value)
 1228: {
@@ -226,63 +220,78 @@ $ cbe source --run-dir /absolute/path/to/run --id 'cJSON.c::function::cJSON_Pars
 1230: }
 ```
 
-`cbe stale --run-dir RUN [--repo REPO] [--json]` (or `cbe stale --repo REPO` for the repository's latest run) says which parts of a generated map no longer match the source. It calls no model. It compares each planned file's SHA-256 with the checkout, lists source files added since the plan (by the same rules `plan` uses), and maps changed or removed files to the units with a range in them and to those units' pages. It judges per file: a change anywhere in a file marks every unit of that file. It exits 0 when the map is fresh and 3 when something is stale; published examples carry no run state, so it cannot run on them.
+After the code changed, `source` prints the new lines while the explanation still describes the old ones; `cbe stale` lists where that happened. With a wrong `--repo`:
 
 ```text
-$ cbe stale --repo /absolute/path/to/repo
-map: planned 2026-11-13T03:09:06Z from 3 files of /absolute/path/to/repo
-files: 1 changed, 0 removed, 1 new
-units: 3 stale (judged per file: a changed file marks all its units)
-pages: 1 page(s) describe changed code; trust the source there
-changed: src/pkg/jobs.py
-new: src/pkg/extra.py
-page: docs/nodes/module-m1-83acda.md
-unit: src/pkg/jobs.py::function::reserve_run::15
-…
+$ cbe source --run-dir /absolute/path/to/run --repo /absolute/path/to/missing --id 'cJSON.c::function::cJSON_Parse'
+live repository directory not found or inaccessible: /absolute/path/to/missing [snapshot_commit=…, planned_at=…]. No fallback to frozen context.json was performed; pass a valid --repo path or use --docs-only.
 ```
 
-There is no incremental update yet: to refresh the stale pages, generate again.
+`cbe stale --run-dir RUN [--repo REPO] [--json]` (or `cbe stale --repo REPO` for the repository's latest run) says which parts of a generated map no longer match the source. It calls no model. It compares each planned file's SHA-256 with the checkout and lists source files added since the plan (by the same rules `plan` uses). Inside a changed file it compares every symbol by three hashes: its signature, its body with comments and whitespace removed (the bodies of nested declarations excluded), and its outgoing calls. Only the symbols whose hashes changed are stale, with the units that hold them and those units' pages; a comment or blank line added at the top of a file marks nothing, and a moved or renamed symbol is reported as moved (`moved_symbols` in `--json`), not as removed and added. It exits 0 when the map is fresh and 3 when something is stale; published examples carry no run state, so it cannot run on them.
+
+After one function body in a 4-file Python repository changed and a comment line was added at the top of its file:
+
+```text
+$ cbe stale --run-dir /absolute/path/to/run --repo /absolute/path/to/repo
+map: planned 2026-12-12T08:10:44Z from 4 files of /absolute/path/to/repo
+files: 1 changed, 0 removed, 0 new
+units: 1 stale (judged per symbol via triple-hash delta)
+pages: 1 page(s) describe changed code; trust the source there
+changed: responses/__init__.py
+page: docs/nodes/responses.md
+unit: grp:requestsmock-and-delete-and-init
+```
+
+To refresh the stale parts, plan with `--update RUN` ([running.md](running.md#update-a-map-after-the-code-changed)): it asks again only for the changed and new code and the groups above it.
 
 ## Command details
 
 | Host command | Purpose |
 |---|---|
-| `cbe host update-graph --run-dir RUN --graph GRAPH` | Replace the frozen graph of a completed run without rerunning model tasks. |
+| `cbe host update-graph --run-dir RUN --graph GRAPH` | Replace the dataflow layer of a completed run's frozen graph without rerunning model tasks. Kept for runs made with 3.x graphs; the 4.0 backends export no dataflow. |
 
 `cbe video --run-dir RUN --out DIR` makes a narrated film from a finished run's map: no model call, the script assembled from the map's own text. Options and outputs are in [videos.md](videos.md).
 
-Use `update-graph` to add or remove dataflow after a run: build the graph again with `cbe graph build --with-dataflow` (the whole build took 93 and 103 seconds on two of the example repositories, against 86 and 52 without dataflow), then run it. The explanations are not written again, and they do not need to be: the prompts never used dataflow. The run must be complete, must have been
-planned with a graph, and must have an intact frozen context. The new graph must pass the usual
-source and quality checks. Its `source_manifest` must match. After removing dataflow nodes and
-edges, both graphs must have exactly the same nodes and edges in the same order. Otherwise the
-command exits 2 without changing the run; start a new plan for that graph. An identical graph
-prints `nothing to update`. A successful update refreshes the context fingerprints and renders
-the documents again.
+`update-graph` swaps only the dataflow layer of a run made with a 3.x Joern graph. The run must be complete, planned with a graph, with an intact frozen context; the new graph must pass the source and quality checks, have the same `source_manifest`, and, after its dataflow nodes and edges are removed, have exactly the same nodes and edges as the old one. Otherwise the command exits 2 without changing the run. An identical graph prints `nothing to update`. Since 4.0 no backend exports dataflow, so for a new run there is nothing to swap; build a new graph and plan again (or plan with `--update RUN`).
 
 `--build-page [TOKENS]` on `cbe generate` and `cbe host plan` (or `"build_page": true` or a token
 count in the API config file) adds `docs/BUILD.md`, how to install, build, test, package,
-integrate and migrate. It is off by default, and a run without it is unchanged. The plan reads,
-never from source: the root README (up to half of TOKENS), the build manifests at the root
-(`package.json`, `pyproject.toml`, `setup.cfg`, `setup.py`, `Cargo.toml`, `go.mod`,
-`CMakeLists.txt`, `Makefile`, `meson.build`, `pom.xml`, `build.gradle(.kts)`, `composer.json`,
-`Gemfile`; each up to 4,000 tokens), root documents whose names name such a topic, and Markdown,
-reStructuredText, AsciiDoc and text files under `docs/` or `doc/`, taken in turn by topic
-(install, build, package, integrate, migrate; each up to a quarter of TOKENS, cut after a whole
-line). TOKENS defaults to 24,000 and counts the numbered lines the task sees. The text is frozen
-in `host/build_inputs.json`. One `build` task, queued first and run beside the detail, writes
+release, integrate, configure and migrate. It is off by default, and a run without it is
+unchanged. The plan reads, never from source, files up to three directories below the root
+(`docs/` to any depth), skipping dependency, cache, build-output, test, fixture and example
+directories and lock files, in this order and with this most per file: the root README (half of
+TOKENS); build manifests at the root (`package.json`, `pyproject.toml`, `setup.cfg`, `setup.py`,
+`Cargo.toml`, `go.mod`, `CMakeLists.txt`, `Makefile`, `meson.build`, `pom.xml`,
+`build.gradle(.kts)`, `composer.json`, `Gemfile`, `Directory.Build.props`, `global.json`,
+`nuget.config`, workspace files, `*.csproj`, `*.sln`, `*.nuspec` and similar; 4,000 tokens);
+packaging, bundler and container files (`electron-builder.*`, `rollup.config.*`,
+`webpack*.config.*`, `vite.config.*`, `Dockerfile*`, `docker-compose*`, `*.desktop`,
+`*.appdata.xml`, Flatpak, Snap and installer scripts, `build.sh`, `build.ps1`, `publish.*`,
+`release.*`; 3,000); CI and release workflows (`.github/workflows/*.yml` with release, publish
+and deploy first, `.gitlab-ci.yml`, `azure-pipelines.yml` and similar; 2,500); change and
+contributor notes at the root or in `.github/` (`CHANGELOG*`, `breaking-changes*`, `MIGRATING*`,
+`CONTRIBUTING*`, `DEVELOPING*`, `MAINTAINING*` and similar; 6,000); manifests of sub-packages
+(2,500); then Markdown, reStructuredText, AsciiDoc and text files under `docs/` or `doc/`, taken
+in turn by topic (a quarter of TOKENS). A file over its share is cut after a whole line. TOKENS
+defaults to 48,000 and counts the numbered lines the task sees. The text is frozen in
+`host/build_inputs.json`. One `build` task, queued first and run beside the detail, writes
 points under fixed topics; each point cites `PATH:START-END` line ranges of the files it was
 shown, and the program refuses a citation that names another file or a line outside the shown
 range (re-asked once, then the point is dropped and flagged). The facts at the top of the page
-(name, version, scripts, peer dependencies and requirements, console scripts, extras, CMake and
-Make targets) are read by the program from the manifests it parses (`package.json`,
-`composer.json`, `pyproject.toml`, `Cargo.toml`, `setup.cfg`, `go.mod`, `CMakeLists.txt`,
-`Makefile`); a manifest it does not parse (`pom.xml`, `build.gradle(.kts)`, `Gemfile`,
-`setup.py`, `meson.build`) is read into the task's input only, and the page then says which
-manifests it read the facts from, or that it has none. Each bullet names the line of the key it
-came from, and only a key of the same table or object as the value: the `types` inside
-`exports` in `package.json` never stands for the top-level `types`. The page ends with the files
-read and those it skipped, and says so when the budget left room for none. `INDEX.md` links to it,
-`summary.json` has a `build_page` entry, and the read budget counts the task under `build`.
+(name, version, entry points, export subpaths, `bin` commands, engines, scripts, peer
+dependencies and requirements, console scripts, extras, CMake and Make targets, MSBuild target
+frameworks, package ids and package or project references) are read by the program from the
+manifests it parses (`package.json`, `composer.json`, `pyproject.toml`, `Cargo.toml`,
+`setup.cfg`, `go.mod`, `CMakeLists.txt`, `Makefile`, `*.csproj`, `*.fsproj`, `*.vbproj`,
+`*.props`, `*.nuspec`, at the root and in sub-packages); a manifest it does not parse is read
+into the task's input only, and the page then says which manifests it read the facts from, or
+that it has none. Each bullet names the line of the key it came from, and only a key of the same
+table or object as the value: the `types` inside `exports` in `package.json` never stands for
+the top-level `types`. The page ends with the files read and those it skipped, and says so when
+the budget left room for none. `INDEX.md` links to it, `summary.json` has a `build_page` entry,
+and the read budget counts the task under `build`. `cbe generate RUN_REPO --run-dir RUN --resume
+--build-page --model MODEL` (with the run's `--base-url` and `--api-key-env`) on an existing run re-reads these files and reruns only the `build` task; every
+other page renders as before.
 
 `cbe find --run-dir "$RUN" LIMIT` accepts the same search term as `--term LIMIT`.
 `cbe query --run-dir "$RUN" "$ID"` accepts the same ID as `--id "$ID"`.
@@ -312,14 +321,10 @@ Until a new system answer is accepted, rendering keeps the last accepted overvie
 dependency descriptions and key flows. RUN.md notes that this overview predates
 some completed modules and will update when the resumed system task completes.
 Without an accepted system answer, rendering uses a mechanical overview.
-Joern nodes with filenames outside the source manifest retain their identity
-and relations but have an unknown location, with `unknown_node_location`
-diagnostics. A graph whose capabilities all failed is reported as failed unless
-a component explicitly records successful completion.
 
 ## Named declaration coverage
 
-Newly built source contexts index these declarations as `module_region` candidates, so `cbe find` can locate their names, `cbe query` can inspect their ids and ranges, and `cbe source` can read their frozen source:
+Newly built source contexts index these declarations as `module_region` candidates, so `cbe find` can locate their names, `cbe query` can inspect their ids and ranges, and `cbe source` can print their source:
 
 | Language | Additional named declarations |
 |---|---|
@@ -354,13 +359,13 @@ In JavaScript, TypeScript and TSX an object-literal property whose value is a fu
 
 ## Worked example: cJSON, step by step
 
-This is the step-by-step run that the README's earlier Quickstart documented. It was written and run at an earlier version of CBE (before the program-built module tree), on four files of [cJSON](https://github.com/DaveGamble/cJSON) at commit `6d9f244`. Steps 1–3 run locally and make no model call. Step 5 needs a model. The outputs shown are from that earlier run; the graph counts and the generation figures in particular differ at the current version (see the README, "How well does it work").
+Four files of [cJSON](https://github.com/DaveGamble/cJSON) at commit `6d9f244`, run with CBE 4.0 on Linux x86_64. Steps 1–4 run locally and make no model call. Step 5 needs a model. The outputs shown are from that run; summaries, explanations and `grp:` group IDs come from the model, so yours will differ.
 
 1. Install CBE and check the grammars:
 
    ```sh
-   uv tool install --python 3.13 /path/to/codebase-explorer   # a checkout; or `uv tool install codebase-explorer` from PyPI
-   cbe --version    # prints: cbe 2.2.0
+   uv tool install codebase-explorer      # or: pipx install codebase-explorer; from a checkout: uv tool install --python 3.13 .
+   cbe --version    # prints: cbe 4.0.0
    cbe languages    # c, cpp, python, javascript, typescript, tsx, java and go show "available": true
    ```
 
@@ -379,59 +384,38 @@ This is the step-by-step run that the README's earlier Quickstart documented. It
    cbe context build "$HOME/cbe-demo/cjson" --output "$HOME/cbe-demo/context.json"
    ```
 
-   ```text
-   {
-     "output": "<HOME>/cbe-demo/context.json",
-     "schema": "cbe-context/1",
-     "files": 4,
-     "chunks": 326,
-     "diagnostics": [
-       {
-         "path": "cJSON.c",
-         "code": "syntax_error",
-         "message": "tree contains an ERROR node near line 1; chunk coverage is preserved"
-       },
-       {
-         "path": "cJSON.h",
-         "code": "ambiguous_language",
-         "message": "'.h' is valid in c, cpp; parsed with c. Register a mapping or use a unique extension to remove the ambiguity."
-       },
-       ...
-     ]
-   }
-   ```
+   The result reports 4 files and 396 chunks, and five diagnostics: `syntax_error` for `cJSON.c`, `cJSON.h` and `cJSON_Utils.h`, and `ambiguous_language` for both headers (`'.h' is valid in c, cpp; parsed with c`). The `syntax_error` entries come from cJSON's macros; see [Known limitations](../README.md#known-limitations). Generation does not need this file, because `generate` and `host plan` freeze their own copy. Use it to see the file list, chunk count and diagnostics before you spend model calls.
 
-   The full output lists five diagnostics: `syntax_error` for `cJSON.c`, `cJSON.h` and `cJSON_Utils.h`, and `ambiguous_language` for both headers. The `syntax_error` entries come from cJSON's macros; see [Known limitations](../README.md#known-limitations). Generation does not need this file, because `generate` and `host plan` freeze their own copy. Use it to see the file list, chunk count and diagnostics before you spend model calls.
-
-4. Optional: build a code graph with Joern ([Optional graph analyzers](#optional-graph-analyzers) says how to install it; `cbe graph setup` downloads Joern and a Java runtime once, about 1.9 GB). The graph in this run was built with dataflow, hence `--with-dataflow`. The build took 28 seconds here and makes no model call:
+4. Optional: build a code graph. With codegraph installed ([Code graph backends](#code-graph-backends)):
 
    ```sh
-   cbe graph setup
-   cbe graph build "$HOME/cbe-demo/cjson" --output "$HOME/cbe-demo/graph.json" --with-dataflow
+   cbe graph setup --check     # "default_backend": "codegraph"
+   cbe graph build "$HOME/cbe-demo/cjson" --output "$HOME/cbe-demo/graph.json"
    cbe graph capabilities --graph "$HOME/cbe-demo/graph.json"
    ```
 
-   The earlier run's graph had 21,106 nodes and 33,164 edges. Its `capabilities` reported C imports `resolved`, calls `partial`, and CFG and dataflow `resolved`. The per-status call counts of that run (350 resolved, 307 unresolved, 84 external) are no longer valid: the 307 "unresolved" were macros, which are no longer counted as calls.
+   The build took 3.3 seconds here and makes no model call. The graph has 192 nodes and 595 edges, its capabilities report C calls and imports `resolved`, and its diagnostics are empty. codegraph left its index in `$HOME/cbe-demo/cjson/.codegraph/`. Without codegraph or codebase-memory-mcp, the same command builds the smaller built-in `ast` graph and says so in the diagnostics (`fallback_backend_used`).
 
 5. Generate the documents. This needs one of the following:
 
-   - **A host agent with subagents (Claude Code or Codex).** The subagents run on your own subscription. Run `cbe-install install --host claude-code` (or `--host codex`) in `$HOME/cbe-demo/cjson`, start the agent there, and ask: "Use the codebase-explorer skill to generate documentation for this repository." The agent plans the run first; for these four files `cbe host plan` prints `"modules": 4` and `"tasks": 8`, and each review finding adds one repair task later. See [Generate through a host agent](running.md#generate-through-a-host-agent).
+   - **A host agent with subagents (Claude Code or Codex).** The subagents run on your own subscription. Run `cbe-install install --host claude-code` (or `--host codex`) in `$HOME/cbe-demo/cjson`, start the agent there, and ask: "Use the codebase-explorer skill to generate documentation for this repository." The agent plans the run first and prints the file, token, module and task counts; each review finding adds one repair task later. See [Generate through a host agent](running.md#generate-through-a-host-agent).
    - **An OpenAI-compatible endpoint, an API key and a model ID.** `cbe generate` talks only to such an endpoint.
 
      ```sh
      cbe generate "$HOME/cbe-demo/cjson" \
        --base-url https://your-endpoint.example/v1 --api-key-env CBE_API_KEY \
        --model your-model-id --graph "$HOME/cbe-demo/graph.json" \
-       --run-dir "$HOME/cbe-demo/run" --review sample
+       --run-dir "$HOME/cbe-demo/run"
      ```
 
-     In the evaluation, at the earlier version, this input with `zai/glm-5.3-flash` took 13 gateway requests and 0.084977 USD by the gateway's own price table, and the first pass completed. [What a run costs](running.md#what-a-run-costs-the-earlier-table) lists larger repositories.
+     With DeepSeek V4.1 Flash, two runs each made 6 model calls (2 reading batches, 3 grouping tasks, 1 overview) in 150 and 162 seconds and finished `complete` with `verify ok`: 199 and 175 units (the model decides which symbols to fold into one unit), 35 and 32 pages, read ratio 1.5 (the model read 1.5 times the source's tokens, the source itself once). [What a run costs](running.md#what-a-run-costs-the-earlier-table) lists larger repositories.
 
 6. Read the result. Open `$HOME/cbe-demo/run/docs/INDEX.md`, then look up a symbol:
 
    ```sh
    cbe find --run-dir "$HOME/cbe-demo/run" --term cJSON_Parse --limit 3
-   cbe query --run-dir "$HOME/cbe-demo/run" --id 'cJSON.c::function::cJSON_Parse::33515'
+   cbe query --run-dir "$HOME/cbe-demo/run" --id 'cJSON.c::function::cJSON_Parse'
+   cbe source --run-dir "$HOME/cbe-demo/run" --id 'cJSON.c::function::cJSON_Parse'
    ```
 
-   [Find and query](#find-and-query) shows the output from the evaluation's cJSON run. Inventory IDs such as `cJSON.c::function::cJSON_Parse::33515` come from the source, so the same four files give the same IDs. Summaries, explanations and `grp:` group IDs come from the model, so yours will differ.
+   [Find and query](#find-and-query) shows the output of this run. Inventory IDs such as `cJSON.c::function::cJSON_Parse` come from the source, so the same four files give the same IDs.

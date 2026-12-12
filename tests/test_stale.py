@@ -45,8 +45,9 @@ def test_changed_function_body_marks_exactly_that_file_its_units_and_pages(tmp_p
     assert report["removed_files"] == [] and report["new_files"] == []
 
     units = _catalog(run_dir)["units"]
-    expected = {uid for uid, unit in units.items()
-                if any(row["path"] == "src/pkg/jobs.py" for row in unit["ranges"])}
+    # Symbol-level triple-hash delta marks ONLY the modified function (reserve_run),
+    # not unrelated module_residual chunks in the same file.
+    expected = {uid for uid in units if uid.startswith("src/pkg/jobs.py::function::reserve_run")}
     assert expected and set(report["stale_units"]) == expected
     # Counterexample guard: no listed page may lack a unit of the changed file.
     for page in report["stale_pages"]:
@@ -104,8 +105,11 @@ def test_one_changed_file_marks_only_its_pages_in_a_multi_page_map(tmp_path: Pat
     path.write_text(path.read_text().replace("return x + 1", "return x + 2"), encoding="utf-8")
     code, report = _report(capsys, "--run-dir", str(run_dir))
     assert code == 3 and report["changed_files"] == [target]
-    expected_units = {uid for uid, unit in units.items() if any(row["path"] == target for row in unit["ranges"])}
+    # Symbol-level triple-hash delta marks ONLY token_open stale (0 dirty on token_close & TokenStore)
+    expected_units = {"src/auth/token.py::function::token_open"}
     expected_pages = {units[uid]["page"] for uid in expected_units}
     assert set(report["stale_units"]) == expected_units
+    assert "src/auth/token.py::function::token_close" not in report["stale_units"]
+    assert "src/auth/token.py::method::TokenStore.put" not in report["stale_units"]
     assert set(report["stale_pages"]) == expected_pages
     assert expected_pages < all_pages

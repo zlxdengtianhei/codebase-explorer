@@ -1,43 +1,74 @@
-"""Backend registry for the public ``cbe-graph/1`` graph analyzer.
+"""Thin anti-corruption layer for pluggable Code Graph backends (CBE v4).
 
-Each backend wraps one upstream open-source analyzer and returns a fragment in
-the standard node/edge shape.  ``cbe.graph`` merges fragments, owns the schema
-and never re-implements language analysis.
+Provides a clean, pluggable ``GraphBackend`` anti-corruption layer:
+protocol-driven registry backed by ``colbymchenry/codegraph`` (default primary),
+``codebase-memory-mcp`` (hot-standby), and ``TreeSitterFallbackBackend`` (offline
+fallback), plus an overlay seam for future Tier-2 sources such as SCIP.
 """
 
 from __future__ import annotations
 
 from ._paths import canonical_repo_path
-from .imports import (
-    DEPCRUISE_LANGUAGES,
-    build_with_depcruise,
-    build_with_grimp,
-    find_depcruise,
+from .canonical_key import (
+    RawSymbol,
+    assign_canonical_keys,
+    build_canonical_key,
+    compute_sig_fp,
+    normalize_edge_kind,
+    normalize_kind,
+    normalize_rel_path,
+    strip_comments_and_whitespace,
+    validate_canonical_key,
 )
-from .joern import (
-    FRONTEND_NAME,
-    JOERN_BYTECODE_FRONTENDS,
-    JOERN_LANGUAGE_FLAGS,
-    JoernError,
-    build_with_joern,
-    joern_version,
+from .cbm import CbmBackend, find_cbm_bin
+from .codegraph import CodeGraphBackend, find_codegraph_bin
+from .identity import repository_files, validate_identities
+from .registry import DEFAULT_REGISTRY, GraphBackendRegistry, default_registry
+from .schema import (
+    EDGE_KINDS,
+    NORM_KINDS,
+    SCHEMA_GRAPH_V1,
+    SCHEMA_GRAPH_V2,
+    GraphBackend,
+    GraphBackendError,
+    GraphEdge,
+    GraphNode,
+    GraphOverlayBackend,
+    GraphSnapshot,
+    SourceSpan,
 )
-from .toolchain import ToolchainError, find_java, find_joern, setup_hint
+from .treesitter_fallback import TreeSitterFallbackBackend
 
 __all__ = [
-    "DEPCRUISE_LANGUAGES",
-    "FRONTEND_NAME",
-    "JOERN_BYTECODE_FRONTENDS",
-    "JOERN_LANGUAGE_FLAGS",
-    "JoernError",
-    "ToolchainError",
-    "build_with_depcruise",
-    "build_with_grimp",
-    "build_with_joern",
+    "DEFAULT_REGISTRY",
+    "EDGE_KINDS",
+    "NORM_KINDS",
+    "SCHEMA_GRAPH_V1",
+    "SCHEMA_GRAPH_V2",
+    "CbmBackend",
+    "CodeGraphBackend",
+    "GraphBackend",
+    "GraphBackendError",
+    "GraphBackendRegistry",
+    "GraphEdge",
+    "GraphNode",
+    "GraphOverlayBackend",
+    "GraphSnapshot",
+    "RawSymbol",
+    "SourceSpan",
+    "TreeSitterFallbackBackend",
+    "assign_canonical_keys",
+    "build_canonical_key",
     "canonical_repo_path",
-    "find_depcruise",
-    "find_java",
-    "find_joern",
-    "joern_version",
-    "setup_hint",
+    "compute_sig_fp",
+    "default_registry",
+    "find_cbm_bin",
+    "find_codegraph_bin",
+    "normalize_edge_kind",
+    "normalize_kind",
+    "normalize_rel_path",
+    "repository_files",
+    "strip_comments_and_whitespace",
+    "validate_canonical_key",
+    "validate_identities",
 ]

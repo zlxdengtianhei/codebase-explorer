@@ -88,10 +88,17 @@ def line_starts(text: str) -> tuple[int, ...]:
     return tuple(starts)
 
 
-def canonical_symbol_id(path: str, kind: str, scope: str, anchor: int) -> str:
-    """Stable id: path + kind + lexical scope + declaration byte anchor (lines are not identities)."""
+def canonical_symbol_id(path: str, kind: str, scope: str, sig_fp: str = "") -> str:
+    """Position-independent canonical logical ID: ``{path}::{kind}::{scope}[::{sig_fp}]``.
 
-    return f"{path}::{kind}::{scope}::{anchor}"
+    Byte offsets and line numbers are strictly forbidden in symbol identities.
+    """
+    clean_path = path.replace("\\", "/").strip()
+    while clean_path.startswith("./"):
+        clean_path = clean_path[2:]
+    clean_scope = scope.replace("::", ".").strip(".")
+    base = f"{clean_path}::{kind}::{clean_scope}"
+    return f"{base}::{sig_fp}" if sig_fp else base
 
 
 
@@ -115,9 +122,6 @@ class GrammarSpec:
     binding_kinds: frozenset[str] = frozenset()
     #: grammar provenance: ``official`` (tree-sitter org) or ``community``
     provenance: str = "official"
-    #: Joern native frontends that already provide this language in the graph
-    #: backend, so the source interface covers the same set without a plugin.
-    joern_frontends: tuple[str, ...] = ()
     #: node types published as ordinary module-region declarations
     ordinary_declaration_kinds: frozenset[str] = frozenset()
     #: name extraction strategy for ordinary declarations
@@ -146,31 +150,15 @@ class GrammarSpec:
     scoped_name_kinds: frozenset[str] = frozenset()
 
 
-#: Frontend coverage for the languages already registered above.
-_JOERN_FRONTENDS: dict[str, tuple[str, ...]] = {
-    "c": ("c2cpg",),
-    "cpp": ("c2cpg",),
-    "python": ("pysrc2cpg",),
-    "javascript": ("jssrc2cpg",),
-    "typescript": ("jssrc2cpg",),
-    "tsx": ("jssrc2cpg",),
-    "java": ("javasrc2cpg",),
-    "go": ("gosrc2cpg",),
-}
-
-#: What running Joern 4.0.654 on a real small repository of each language gave.
-#: A language that is not listed has not been tried.
-_JOERN_TESTED = "Joern 4.0.654"
+#: Default call-graph coverage via ``codegraph`` / ``cbm`` backends.
 _CALL_GRAPH: dict[str, dict[str, str]] = {
-    **{name: {"status": "works"} for name in ("c", "cpp", "python", "javascript", "typescript", "java", "go", "ruby")},
-    "c_sharp": {"status": "partial",
-                "note": f"{_JOERN_TESTED}: builds on a real 55-file repository; a call to an overloaded "
-                        "method resolves only to the set of overloads"},
-    "kotlin": {"status": "known_failure",
-               "note": f"{_JOERN_TESTED}: failed on a real 146-file repository (joern-parse: key not found: "
-                       "MethodRef); a two-file test fixture works"},
-    "php": {"status": "needs_tool", "note": "needs `php` on PATH"},
-    "rust": {"status": "needs_tool", "note": "needs `cargo` on PATH and a Cargo project layout"},
+    **{
+        name: {"status": "works", "backend": "codegraph"}
+        for name in (
+            "c", "cpp", "python", "javascript", "typescript", "tsx",
+            "java", "go", "ruby", "rust", "php", "c_sharp", "kotlin", "swift",
+        )
+    },
 }
 
 
@@ -330,7 +318,7 @@ GRAMMARS: tuple[GrammarSpec, ...] = (
         preserve_type_scope=True,
         receiver_field="receiver",
     ),
-    # --- Joern extra native frontends, wired with mature tree-sitter grammars ---
+    # --- Additional languages wired with mature tree-sitter grammars ---
     GrammarSpec(
         name="ruby",
         suffixes=(".rb", ".rake", ".gemspec", ".ru"),
@@ -340,7 +328,6 @@ GRAMMARS: tuple[GrammarSpec, ...] = (
         class_kinds={"class": "class", "module": "module", "singleton_class": "class"},
         wrappers=frozenset(),
         value_function_kinds=frozenset(),
-        joern_frontends=("rubysrc2cpg",),
         ordinary_declaration_kinds=frozenset({"assignment"}),
         ordinary_name_style="constants",
         ordinary_in_class_scope=True,
@@ -362,7 +349,6 @@ GRAMMARS: tuple[GrammarSpec, ...] = (
         },
         wrappers=frozenset(),
         value_function_kinds=frozenset(),
-        joern_frontends=("rust2cpg",),
         name_fields={"impl_item": ("trait", "type")},
     ),
     GrammarSpec(
@@ -380,7 +366,6 @@ GRAMMARS: tuple[GrammarSpec, ...] = (
         },
         wrappers=frozenset(),
         value_function_kinds=frozenset(),
-        joern_frontends=("php2cpg",),
         bodied_kinds=frozenset({"namespace_definition"}),
         object_kinds=frozenset({"anonymous_class"}),
     ),
@@ -406,7 +391,6 @@ GRAMMARS: tuple[GrammarSpec, ...] = (
         },
         wrappers=frozenset(),
         value_function_kinds=frozenset(),
-        joern_frontends=("csharpsrc2cpg",),
     ),
     GrammarSpec(
         name="kotlin",
@@ -418,7 +402,6 @@ GRAMMARS: tuple[GrammarSpec, ...] = (
         wrappers=frozenset(),
         value_function_kinds=frozenset(),
         provenance="community",
-        joern_frontends=("kotlin2cpg",),
         object_kinds=frozenset({"object_literal", "enum_entry"}),
     ),
     GrammarSpec(
@@ -441,7 +424,6 @@ GRAMMARS: tuple[GrammarSpec, ...] = (
         wrappers=frozenset(),
         value_function_kinds=frozenset(),
         provenance="community",
-        joern_frontends=("swiftsrc2cpg",),
     ),
 )
 
@@ -530,6 +512,11 @@ def _grammar_for_suffix(suffix: str) -> GrammarSpec | None:
     return None
 
 
+def grammar_for_path(path: str) -> GrammarSpec | None:
+    """Return the registered ``GrammarSpec`` matching ``path``'s suffix, or None."""
+    return _grammar_for_suffix(PurePosixPath(path).suffix)
+
+
 def language_name(path: str) -> str:
     """The language CBE records for a path: the grammar's name, else the bare suffix."""
 
@@ -567,6 +554,9 @@ def _make_parser(spec: GrammarSpec) -> Any:
     return Parser(_load_language(spec))
 
 
+load_parser = _make_parser
+
+
 def _grammar_version(spec: GrammarSpec) -> str:
     try:
         import importlib
@@ -599,7 +589,6 @@ def available_languages() -> dict[str, Any]:
             "grammar_module": spec.module,
             "grammar_version": _grammar_version(spec),
             "provenance": spec.provenance,
-            "joern_frontends": list(spec.joern_frontends or _JOERN_FRONTENDS.get(spec.name, ())),
             "call_graph": dict(_CALL_GRAPH.get(spec.name, {"status": "untested"})),
             "available": False,
             "error": None,

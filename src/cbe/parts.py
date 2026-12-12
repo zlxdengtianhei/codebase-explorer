@@ -262,9 +262,9 @@ def whole_prompt(task: dict, units: dict, inventory: dict) -> str:
              f"at once, so it was read and explained in {len(task['members'])} pieces. Use ONLY the piece "
              "explanations below; never invent behavior.", "",
              'OUTPUT: exactly one JSON object, no Markdown fences: {"explain":"..."}',
-             "Length: 1 to 3 sentences, about 25 to 60 tokens, hard ceiling 100. Start with the subject; say what "
+             "Soft signal: 1 to 3 sentences, about 25 to 60 tokens (around 100 when branching). Start with the subject; say what "
              "the whole does and what it returns or changes, then the one or two conditions that matter most. "
-             "Do not list the pieces or retell them.", "", "PIECES (in file order):"]
+             "Never drop a condition to fit a length number. Do not list the pieces or retell them.", "", "PIECES (in file order):"]
     for number, uid in enumerate(task["members"], 1):
         symbol = symbol_of[uid]
         lines.append(f"{number}. {symbol['name']} L{symbol['lines'][0][0]}-{symbol['lines'][0][1]}: "
@@ -272,21 +272,33 @@ def whole_prompt(task: dict, units: dict, inventory: dict) -> str:
     return "\n".join(lines)
 
 
-def check_whole(value: dict) -> None:
+def check_whole(value: dict) -> list[str]:
+    """Check structural invariants of a whole-unit explanation; length over ``WHOLE_CAP`` emits a soft signal."""
     if not isinstance(value.get("explain"), str) or not value["explain"].strip():
         raise ValueError("answer needs a non-empty explain")
-    if count_text_tokens(value["explain"]) > WHOLE_CAP:
-        raise ValueError(f"explain is over {WHOLE_CAP} tokens; write it shorter")
+    used = count_text_tokens(value["explain"])
+    if used > WHOLE_CAP:
+        return [f"length_signal: whole explain has {used} tokens (soft signal {WHOLE_CAP}); preserved without truncation"]
+    return []
 
 
 def normalize_whole(value: dict) -> list[str]:
-    """The last attempt's answer, cut at a sentence end when still over the cap."""
+    """Preserve complete whole-unit explanation without silent truncation; emit length_signal if over soft bound."""
     text = value.get("explain")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("answer needs a non-empty explain")
-    cut = checks.cut_at_sentence(text, WHOLE_CAP)
-    value["explain"] = cut
-    return ["explain cut to the length cap"] if cut != text.strip() else []
+    cleaned = text.strip()
+    value["explain"] = cleaned
+    used = count_text_tokens(cleaned)
+    if used > WHOLE_CAP:
+        value["length_signal"] = {
+            "tokens": used,
+            "signal_bound": WHOLE_CAP,
+            "exceeded": True,
+            "truncated": False,
+        }
+        return [f"length_signal: whole explain has {used} tokens (soft signal {WHOLE_CAP}); preserved without truncation"]
+    return []
 
 
 def whole_unit(task: dict, explain: str) -> dict:

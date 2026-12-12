@@ -18,9 +18,12 @@ def test_one_detail_for_every_function_method_and_class(model_instructions):
 
 def test_length_is_bounded_and_follows_the_source(model_instructions):
     assert "1 to 3 sentences, about 25 to 60 tokens" in model_instructions
-    assert "Hard ceiling: 100 tokens" in model_instructions
-    assert "a unit whose source has no branch stays within 60" in model_instructions
+    assert "Soft signals" in model_instructions
+    assert "Hard ceiling" not in model_instructions
+    assert "never silently truncated" in model_instructions
     assert "Do not drop a condition to fit the length" in model_instructions
+    # Methods and judgment criteria MUST appear before numeric soft signals (R-21)
+    assert model_instructions.index("Methods and judgment criteria:") < model_instructions.index("Soft signals")
 
 
 def test_the_branch_rule_is_stated_before_the_length_limit(model_instructions):
@@ -57,7 +60,7 @@ def test_both_drivers_get_the_same_contract(embed):
     text = detail_prompt(["example.py"], {"example.py": {"symbols": []}}, embed=embed,
                          chunks=[{"id": "example.py::<file>", "path": "example.py",
                                   "text": "answer = 42\n", "start_line": 1, "end_line": 1}])
-    assert "DETAIL STYLE:" in text and "Hard ceiling: 100 tokens" in text
+    assert "DETAIL STYLE:" in text and "Soft signals" in text and "Hard ceiling" not in text
     assert ("answer = 42" in text) is embed
     if not embed:
         assert "SOURCE FILES (read each listed file completely" in text

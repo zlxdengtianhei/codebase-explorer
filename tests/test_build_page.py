@@ -229,3 +229,100 @@ def test_a_budget_too_small_for_any_file_says_the_files_were_found(tmp_path, mon
     assert "Found 1 README, documentation or build-manifest file(s)" in page
     assert "no model was asked" in page and "Skipped (1)" in page
     assert "No README, documentation or build manifest was found" not in page
+
+
+def _shipped_repo(tmp_path):
+    """A repository whose README and docs/ are gone; the build story lives in configs and notes."""
+    repo = tmp_path / "shipped"
+    for folder in ("src/core", "auto", ".github/workflows", "resources/linux", "node_modules/dep",
+                   "tests/project", "src/Widget"):
+        (repo / folder).mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "core" / "app.js").write_text("export function start() { return 1 }\n", encoding="utf-8")
+    (repo / "package.json").write_text(json.dumps({"name": "widget", "version": "3.0.0"}, indent=2) + "\n",
+                                       encoding="utf-8")
+    (repo / "auto" / "package.json").write_text(
+        '{\n  "name": "widget-auto",\n  "bin": {\n    "widget": "./cli.js"\n  },\n  "exports": {\n'
+        '    ".": "./auto.js",\n    "./helpers": "./helpers.js"\n  },\n  "engines": {\n    "node": ">=18"\n  }\n}\n',
+        encoding="utf-8")
+    (repo / "electron-builder.yml").write_text("appId: widget\nlinux:\n  target:\n    - AppImage\n    - deb\n"
+                                               "fileAssociations:\n  - ext: md\n", encoding="utf-8")
+    (repo / "webpack.main.config.js").write_text("module.exports = { target: 'electron-main' }\n", encoding="utf-8")
+    (repo / "resources" / "linux" / "widget.desktop").write_text("[Desktop Entry]\nMimeType=text/markdown;\n",
+                                                                 encoding="utf-8")
+    (repo / ".github" / "workflows" / "lint.yml").write_text("name: lint\n", encoding="utf-8")
+    (repo / ".github" / "workflows" / "release.yml").write_text("name: release\non: push\n", encoding="utf-8")
+    (repo / "CHANGELOG.md").write_text("## 3.0.0\n\n- Removed `Transform`; use `Map`.\n", encoding="utf-8")
+    (repo / "SECURITY.md").write_text("# Security\n\nMail us.\n", encoding="utf-8")
+    (repo / "yarn.lock").write_text("dep@1:\n  version 1\n", encoding="utf-8")
+    (repo / "node_modules" / "dep" / "package.json").write_text('{"name": "dep"}\n', encoding="utf-8")
+    (repo / "tests" / "project" / "package.json").write_text('{"name": "fixture"}\n', encoding="utf-8")
+    (repo / "src" / "Widget" / "Widget.csproj").write_text(
+        '<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <TargetFrameworks>net8.0;netstandard2.0'
+        '</TargetFrameworks>\n    <PackageId>Widget</PackageId>\n  </PropertyGroup>\n  <ItemGroup>\n'
+        '    <PackageReference Include="System.Memory" Version="4.5.5" />\n  </ItemGroup>\n</Project>\n',
+        encoding="utf-8")
+    return repo
+
+
+def test_collect_reads_configs_workflows_notes_and_sub_packages_but_not_locks_or_tests(tmp_path) -> None:
+    inputs = build_page.collect(_shipped_repo(tmp_path), 8000)
+    kinds = {row["path"]: row["kind"] for row in inputs["files"]}
+    assert kinds == {"package.json": "manifest", "electron-builder.yml": "packaging",
+                     "webpack.main.config.js": "packaging", "resources/linux/widget.desktop": "packaging",
+                     ".github/workflows/release.yml": "ci", ".github/workflows/lint.yml": "ci",
+                     "CHANGELOG.md": "notes", "auto/package.json": "submanifest",
+                     "src/Widget/Widget.csproj": "submanifest"}
+    order = [row["path"] for row in inputs["files"]]
+    assert order.index(".github/workflows/release.yml") < order.index(".github/workflows/lint.yml")
+    assert order.index("package.json") < order.index("electron-builder.yml") < order.index("CHANGELOG.md")
+    assert "app.js" not in build_page.prompt("shipped", inputs)       # never source
+
+
+def test_facts_read_sub_package_entry_points_and_msbuild_properties(tmp_path) -> None:
+    found, read = build_page.facts(build_page.collect(_shipped_repo(tmp_path), 8000))
+    assert read == {"package.json", "auto/package.json", "src/Widget/Widget.csproj"}
+    assert "- command (`bin`) `widget` — `auto/package.json:L4`" in found
+    assert "- export subpath `./helpers` — `auto/package.json:L8`" in found
+    assert "- engine `node` `>=18` — `auto/package.json:L11`" in found
+    assert "- MSBuild `TargetFrameworks` `net8.0;netstandard2.0` — `src/Widget/Widget.csproj:L3`" in found
+    assert "- MSBuild `PackageId` `Widget` — `src/Widget/Widget.csproj:L4`" in found
+    assert "- package reference `System.Memory` — `src/Widget/Widget.csproj:L7`" in found
+
+
+def test_release_and_configure_are_topics_and_render_in_order(tmp_path) -> None:
+    inputs = build_page.collect(_shipped_repo(tmp_path), 8000)
+    text = build_page.prompt("shipped", inputs)
+    assert "- release: Release and deploy" in text and "- configure: Configure" in text
+    value = {"sections": [
+        {"topic": "migrate", "points": [{"text": "3.0.0 removed `Transform`.", "cite": ["CHANGELOG.md:3"]}]},
+        {"topic": "release", "points": [{"text": "`release.yml` runs on push.",
+                                         "cite": [".github/workflows/release.yml:1-2"]}]},
+        {"topic": "package", "points": [{"text": "Linux targets `AppImage` and `deb`.",
+                                         "cite": ["electron-builder.yml:3-5"]}]}]}
+    build_page.check(value, inputs)
+    page = build_page.render("shipped", inputs, value, None)
+    assert (page.index("## Package and distribute") < page.index("## Release and deploy")
+            < page.index("## Migrate between versions"))
+    assert "(`electron-builder.yml:L3-L5`)" in page
+
+
+def test_resume_with_build_page_redoes_only_that_page(tmp_path, monkeypatch) -> None:
+    repo, run_dir, result, prompts = _run(tmp_path, monkeypatch, build_tokens=400)
+    assert result["status"] == "complete"
+    first = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))["tasks"]["build"]["attempts"]
+    before = {path.relative_to(run_dir / "docs").as_posix(): path.read_bytes()
+              for path in (run_dir / "docs").rglob("*") if path.is_file()}
+    (repo / "CHANGELOG.md").write_text("## 2.0.0\n\n- Renamed `run` to `start`.\n", encoding="utf-8")
+    prompts.clear()
+    again = generator.generate(repo, run_dir, model="example/model", jobs=1, resume=True, build_tokens=4000)
+    assert again["status"] == "complete" and {task for task, _ in prompts} == {"build"}
+    assert "=== CHANGELOG.md" in prompts[0][1]
+    after = {path.relative_to(run_dir / "docs").as_posix(): path.read_bytes()
+             for path in (run_dir / "docs").rglob("*") if path.is_file()}
+    changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+    assert "BUILD.md" in changed and changed <= {"BUILD.md", "RUN.md"}
+    assert "`CHANGELOG.md`" in after["BUILD.md"].decode("utf-8")
+    state = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))
+    assert state["tasks"]["build"]["attempts"] == first + len(prompts) and state["build_page"]["budget"] == 4000
+    for attempt in range(1, first + len(prompts) + 1):          # earlier answers stay archived
+        assert (run_dir / "host" / "raw" / f"build.attempt-{attempt}.txt").is_file()

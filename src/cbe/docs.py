@@ -10,11 +10,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from cbe import concrete_facts, page_budget
+from cbe import concrete_facts, page_budget, treename
 from cbe.catalog_query import query_catalog
 from cbe.symbols import SemanticError, inventory_ids
 from cbe.token_budget import count_text_tokens
@@ -284,24 +285,45 @@ def _entry_page(*, repo: str, nodes: dict, children: dict, roots: list[str],
     from cbe.token_budget import count_text_tokens
 
     top = [kid for root in roots for kid in (children.get(root) or [])] or roots
+    # Elastic 2-level expansion: when a single top-level domain wraps multiple sub-domains
+    # that themselves have children, promote one level so the entry page saves a hop.
+    if len(top) == 1 and children.get(top[0]):
+        single_kids = children.get(top[0]) or []
+        if any(children.get(k) for k in single_kids):
+            top = single_kids
 
     def depth(nid: str) -> int:
         return 1 + max((depth(kid) for kid in children.get(nid) or []), default=0)
 
     levels = max((depth(nid) for nid in top), default=1)
 
-    def module_lines(nid: str, level: int, shown: int) -> list[str]:
+    def _href_for(nid: str) -> str:
+        page_root = pages.page_of(nid) if pages else nid
+        if pages and page_root != nid:
+            sec_anchor = treename._heading_anchor(str(nodes[nid].get("title") or nid))
+            return f"nodes/{page_root}.md#{sec_anchor}" if sec_anchor else f"nodes/{page_root}.md"
+        return f"nodes/{page_root}.md"
+
+    def module_lines(nid: str, level: int, shown: int, *, compact_children: bool = False) -> list[str]:
         node = nodes[nid]
         capability = literal_links((node.get("capability") or "").strip())
-        href = f"nodes/{pages.page_of(nid) if pages else nid}.md"
+        href = _href_for(nid)
         rows = ["  " * level + f"- [**{link_text(node.get('title') or nid)}**]({href})"
                 + (f" — {capability}" if capability else "")]
-        if level + 1 < shown:
-            for kid in children.get(nid) or []:
-                rows += module_lines(kid, level + 1, shown)
+        kids = children.get(nid) or []
+        if level + 1 < shown and kids:
+            if compact_children and level == 0:
+                links = " · ".join(
+                    f"[{link_text(nodes[kid].get('title') or kid)}]({_href_for(kid)})"
+                    for kid in kids
+                )
+                rows.append(f"  - Sub-features: {links}")
+            else:
+                for kid in kids:
+                    rows += module_lines(kid, level + 1, shown, compact_children=False)
         return rows
 
-    def page(shown: int, two_level_tokens: int | None = None) -> str:
+    def page(shown: int, two_level_tokens: int | None = None, *, compact_children: bool = False) -> str:
         lines = [f"# {repo}: code map", ""]
         if (overview or "").strip():
             lines += [literal_links(overview.strip()), ""]
@@ -310,31 +332,41 @@ def _entry_page(*, repo: str, nodes: dict, children: dict, roots: list[str],
             lines += [f"Pages are cut by a {pages.budget:,}-token budget: one page may carry several "
                       "groups, printed on it as sections.", ""]
         for nid in top:
-            lines += module_lines(nid, 0, shown)
+            lines += module_lines(nid, 0, shown, compact_children=compact_children)
         if two_level_tokens is not None:
             lines += ["", f"Two levels would take about {two_level_tokens:,} tokens, over this page's "
                       f"{budget:,}-token budget, so only the top level is listed here. "
                       "Each page lists the children it does not print."]
         lines += ["", "## Read further", "",
-                  "`RUN` is this run directory. Signatures, call edges and source are looked up here, "
-                  "not printed on the pages:", "",
+                  "`RUN` is this run directory; `REPO` is the live workspace checkout. "
+                  "Live source slices and call edges are queried on demand:", "",
                   '- `cbe find --run-dir "$RUN" --term "NAME"` — locate a unit, symbol or file by name',
-                  '- `cbe query --run-dir "$RUN" --id "ID"` — the explanation, relations and evidence of one unit',
-                  '- `cbe source --run-dir "$RUN" --id "ID" --context 2` — the frozen source, digest checked',
+                  '- `cbe query --run-dir "$RUN" --repo "$REPO" --id "ID"` — explanation, live workspace source slice, fact check and 1-hop neighbors',
+                  '- `cbe source --run-dir "$RUN" --repo "$REPO" --id "ID" --context 2` — live workspace source slice',
                   *(["", "How to install, build, package, integrate and migrate, from the README, docs and "
                      "build manifests: [BUILD.md](BUILD.md)"] if build else []),
                   "", "More: [DEPENDENCIES.md](DEPENDENCIES.md) · [RUN.md](RUN.md)"]
         return "\n".join(lines) + "\n"
 
     shown = min(INDEX_SHOWN_LEVELS, levels)
+    elastic_mode = "full_2_level" if shown >= 2 else "single_level"
     text = page(shown)
     tokens = count_text_tokens(text)
     if tokens > budget and shown > 1:
-        shown = 1
-        text = page(1, two_level_tokens=tokens)
-        tokens = count_text_tokens(text)
+        compact_text = page(2, compact_children=True)
+        compact_tokens = count_text_tokens(compact_text)
+        if compact_tokens <= budget:
+            shown = 2
+            text = compact_text
+            tokens = compact_tokens
+            elastic_mode = "compact_2_level"
+        else:
+            shown = 1
+            text = page(1, two_level_tokens=tokens)
+            tokens = count_text_tokens(text)
+            elastic_mode = "collapsed_1_level"
     return text, {"budget": budget, "tokens": tokens, "over_budget": tokens > budget, "levels": levels,
-                  "levels_shown": shown}
+                  "levels_shown": shown, "elastic_mode": elastic_mode}
 
 
 @dataclass
@@ -373,7 +405,13 @@ class _RenderPrep:
     labels: dict[str, str]
     edges_by_from: dict[str, list[dict]]
     edges_by_to: dict[str, list[dict]]
+    prev_slug_map: dict[str, Any] | None = None
+    prev_redirects: dict[str, Any] | None = None
+    existing_node_files: set[str] = field(default_factory=set)
+    slug_map: dict[str, Any] = field(default_factory=dict)
+    redirects_doc: dict[str, Any] = field(default_factory=dict)
     pages: page_budget.PagePlan = None  # type: ignore[assignment]  # set by attach_pages
+    layout: Any = None  # ``wide_pages.Layout`` when the page mode is ``wide``; set by attach_pages
 
     def name_of(self, uid: str) -> str:
         return self.names.get(uid, short_name(uid))
@@ -403,8 +441,24 @@ def _prepare_render(*, run_dir: Path, source_root: Path, inventory: dict, units:
     docs_dir = run_dir / "docs"
     nodes_dir = docs_dir / "nodes"
     nodes_dir.mkdir(parents=True, exist_ok=True)
-    for stale in docs_dir.glob("nodes/*.md"):
-        stale.unlink()
+    # Snapshot previous public URLs, slug map, and redirects instead of unlinking blindly (E6).
+    prev_slug_map = None
+    slug_map_path = docs_dir / "slug_map.json"
+    if slug_map_path.is_file():
+        try:
+            prev_slug_map = json.loads(slug_map_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev_slug_map = None
+    prev_redirects = None
+    redirects_path = docs_dir / "redirects.json"
+    if redirects_path.is_file():
+        try:
+            prev_redirects = json.loads(redirects_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev_redirects = None
+    existing_node_files: set[str] = set()
+    for md_file in nodes_dir.glob("*.md"):
+        existing_node_files.add(md_file.stem)
 
     nodes = {node["id"]: dict(node) for node in tree.get("nodes") or []}
     children: dict[str, list[str]] = {nid: [] for nid in nodes}
@@ -482,7 +536,9 @@ def _prepare_render(*, run_dir: Path, source_root: Path, inventory: dict, units:
                        nodes=nodes, children=children, owner=owner, units=units,
                        symbol_records=symbol_records, sources=sources, ranges_map=ranges_map,
                        edge_table=edge_table, names=names, relationships=relationships,
-                       labels=labels, edges_by_from=edges_by_from, edges_by_to=edges_by_to)
+                       labels=labels, edges_by_from=edges_by_from, edges_by_to=edges_by_to,
+                       prev_slug_map=prev_slug_map, prev_redirects=prev_redirects,
+                       existing_node_files=existing_node_files)
 
 
 def attach_pages(prep: _RenderPrep, *, mode: str, budget: int) -> page_budget.PagePlan:
@@ -491,6 +547,16 @@ def attach_pages(prep: _RenderPrep, *, mode: str, budget: int) -> page_budget.Pa
     ``cost`` measures the page text this renderer would write, so a page's token
     count in the plan is the count of the bytes that land on disk."""
     roots = [nid for nid, node in prep.nodes.items() if not node.get("parent")]
+    if mode == "wide":
+        from cbe import wide_pages
+        prep.layout = wide_pages.Layout(prep)
+        plan = page_budget.plan_pages(
+            nodes=prep.nodes, children=prep.children, roots=roots, budget=budget, mode=mode,
+            cost=prep.layout.cost)
+        plan = plan.remeasured(lambda root, members: count_text_tokens(
+            prep.layout.page_text(root, members, plan.page_of)))
+        prep.pages = plan
+        return plan
     plan = page_budget.plan_pages(
         nodes=prep.nodes, children=prep.children, roots=roots, budget=budget, mode=mode,
         cost=lambda root, members: count_text_tokens(page_text(prep, root, members)))
@@ -499,19 +565,53 @@ def attach_pages(prep: _RenderPrep, *, mode: str, budget: int) -> page_budget.Pa
 
 
 def _write_node_pages(prep: _RenderPrep) -> None:
-    """One Markdown page per entry in the page plan under ``docs/nodes``.
+    """Write active node pages, persistent ``slug_map.json``, ``redirects.json`` and redirect stubs.
 
-    A page carries the title, the files all its members live in, the prose of the
-    node it is rooted at, and a section per covered subtree (see ``page_text``).
-    Signatures, line links and repeated commands stay off the pages (design 2.4);
-    the commands are written once in INDEX.md."""
+    Every previously published slug that is no longer an active main page (because of a
+    budget change, reclustering, or rename) gets a flattened 1-hop entry in ``docs/redirects.json``
+    and a lightweight Markdown redirect stub at ``docs/nodes/<old_slug>.md`` (0 dead links).
+    """
+    active_pages = {page.root for page in prep.pages.pages}
     for page in prep.pages.pages:
-        text = page_text(prep, page.root, page.members)
+        text = (prep.layout.page_text(page.root, page.members, prep.pages.page_of) if prep.layout
+                else page_text(prep, page.root, page.members))
         (prep.nodes_dir / f"{page.root}.md").write_text(text, encoding="utf-8")
+
+    updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    prep.slug_map = treename.build_slug_map(
+        prep.nodes, prep.children, prep.pages, previous_slug_map=prep.prev_slug_map
+    )
+    prep.redirects_doc = treename.build_redirects(
+        previous_slug_map=prep.prev_slug_map,
+        previous_redirects=prep.prev_redirects,
+        existing_node_files=prep.existing_node_files,
+        active_pages=active_pages,
+        nodes=prep.nodes,
+        children=prep.children,
+        page_plan=prep.pages,
+        owner=prep.owner,
+        updated_at=updated_at,
+    )
+    for old_slug, entry in sorted((prep.redirects_doc.get("redirects") or {}).items()):
+        stub = treename.render_redirect_stub(old_slug, entry)
+        (prep.nodes_dir / f"{old_slug}.md").write_text(stub, encoding="utf-8")
+
+    (prep.docs_dir / "slug_map.json").write_text(
+        json.dumps(prep.slug_map, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    (prep.docs_dir / "redirects.json").write_text(
+        json.dumps(prep.redirects_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def _write_index(prep: _RenderPrep, build: bool = False) -> dict:
     """INDEX.md, the module tree entry page (see ``_entry_page``)."""
+    if prep.layout:
+        index_text, index_meta = prep.layout.entry_page(
+            repo=prep.source_root.name, overview=(prep.overview or {}).get("overview"),
+            plan=prep.pages, budget=prep.pages.budget, build=build)
+        (prep.docs_dir / "INDEX.md").write_text(index_text, encoding="utf-8")
+        return index_meta
     roots = [nid for nid, node in prep.nodes.items() if not node.get("parent")]
     index_text, index_meta = _entry_page(
         repo=prep.source_root.name, nodes=prep.nodes, children=prep.children, roots=roots,
@@ -627,14 +727,15 @@ def _write_run(prep: _RenderPrep) -> None:
                       f"- Basis: {budget['basis']}"]
         length = budget.get("explain_length") or {}
         if length:
-            run_lines += [f"- Detail length: {length.get('units_asked_again', 0)} explanation(s) over their cap "
-                          f"were sent back once for a shorter one that keeps the conditions "
-                          f"({length.get('asked_again', 0)} ask(s)); the program cut "
-                          f"{length.get('truncated', 0)} at a sentence end"]
+            run_lines += [f"- Detail length: {length.get('over_signal', 0)} explanation(s) longer than the "
+                          "length signal, kept as written (never sent back, never cut)"]
         if budget.get("gate_hit"):
             run_lines += ["- The 1.5x source hard gate was reached; the unexplained list below is the rest."]
-    docs_tokens = sum(count_text_tokens(path.read_text(encoding="utf-8"))
-                      for path in sorted(prep.docs_dir.rglob("*.md")))
+    docs_tokens = sum(
+        count_text_tokens(text)
+        for path in sorted(prep.docs_dir.rglob("*.md"))
+        if not treename.is_redirect_stub(text := path.read_text(encoding="utf-8"))
+    )
     ratio = docs_tokens / prep.source_tokens if prep.source_tokens else None
     run_lines += ["", "## Pages", "",
                   f"- Published Markdown: {docs_tokens} tokens"
@@ -643,8 +744,12 @@ def _write_run(prep: _RenderPrep) -> None:
     run_lines += [f"- Page boundary: " + (
         f"cut at render time by a {plan.budget:,}-token budget, not written by the model: "
         f"{len(plan.pages)} page(s) for {len(prep.nodes)} tree node(s)" if plan.mode == "budget"
+        else f"wide and shallow, cut at render time by a {plan.budget:,}-token budget, not written "
+             f"by the model: {len(plan.pages)} page(s) for {len(prep.nodes)} tree node(s); "
+             f"{len(prep.nodes) - len(plan.printed)} group(s) without units of their own are not "
+             "pages and are named in the Where line of the pages below them" if plan.mode == "wide"
         else f"one page per tree node ({len(plan.pages)} page(s))")]
-    if plan.mode == "budget":
+    if plan.mode in ("budget", "wide"):
         over = plan.over_budget
         run_lines += [f"- Pages over the budget: {len(over)}" + "".join(
             f"; `{page.root}` {page.tokens:,} tokens ({page.over_budget})" for page in over[:8])]
@@ -719,12 +824,13 @@ def _write_catalog(prep: _RenderPrep) -> dict:
     catalog_symbol_rows: dict[str, dict] = {}
     catalog_file_rows: dict[str, dict] = {}
     for path, entry in prep.inventory.items():
-        facts = concrete_facts.file_facts(path, prep.sources.get(path, "")) \
-            if path.endswith(".py") else None
+        lang = prep.languages.get(path, "unknown")
+        src_text = prep.sources.get(path, "")
+        facts = concrete_facts.file_facts(path, src_text) if path.endswith(".py") else None
         catalog_file_rows[path] = {"tokens": entry.get("tokens", 0),
-                                   "language": prep.languages.get(path, "unknown"),
+                                   "language": lang,
                                    "known_empty": bool(entry.get("known_empty")),
-                                   "ranges": [{"path": path, "lines": [[1, max(1, len(prep.sources.get(path, '').splitlines()))]]}],
+                                   "ranges": [{"path": path, "lines": [[1, max(1, len(src_text.splitlines()))]]}],
                                    "signatures": [{"id": sid, "signature": row["signature"]}
                                                   for sid, row in prep.symbol_records.items() if row["file"] == path]}
         if facts and facts.get("file"):
@@ -734,13 +840,32 @@ def _write_catalog(prep: _RenderPrep) -> dict:
                                       **symbol_index.get(symbol["id"], {"node": None, "page": None})}
             parts = symbol["id"].split("::")
             fact_name = parts[2] if symbol.get("kind") == "method" and len(parts) > 2 else symbol["name"]
-            if facts and facts["symbols"].get(fact_name):
+            if facts and (facts.get("symbols") or {}).get(fact_name):
                 record["facts"] = facts["symbols"][fact_name]
             catalog_symbol_rows[symbol["id"]] = record
+
+    # Snapshot metadata for Module 6 live-source freshness & SourceUnavailableError diagnostics
+    snapshot_meta: dict[str, Any] = {
+        "repo": str(prep.source_root),
+        "planned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "snapshot_commit": None,
+    }
+    state_json = prep.run_dir / "host" / "state.json"
+    if state_json.is_file():
+        try:
+            st = json.loads(state_json.read_text(encoding="utf-8"))
+            snapshot_meta["repo"] = st.get("repo") or snapshot_meta["repo"]
+            snapshot_meta["planned_at"] = st.get("created_at") or snapshot_meta["planned_at"]
+            snapshot_meta["snapshot_commit"] = st.get("snapshot_commit")
+        except (OSError, ValueError):
+            pass
 
     relationships = prep.relationships
     catalog = {
         "schema": SCHEMA, "project": "Codebase Explorer", "version": "",
+        "snapshot": snapshot_meta,
+        "slug_registry": prep.slug_map,
+        "redirects": (prep.redirects_doc or {}).get("redirects") or {},
         "units": {uid: {**units[uid], "node": owner.get(uid),
                         "page": page_of(owner.get(uid)),
                         "anchor": f"#{anchor(uid)}"} for uid in sorted(units)},
@@ -783,7 +908,8 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
 
     ``pages`` chooses the page boundary: ``budget`` (default) cuts pages by
     ``page_budget_tokens`` from the frozen unit explanations, ``group`` keeps one
-    page per tree node. Neither mode calls a model.
+    page per tree node, ``wide`` cuts by the budget with fewer navigation levels
+    (``cbe.wide_pages``). No mode calls a model.
 
     Returns metadata the caller stores in run state for verification."""
     prep = _prepare_render(run_dir=run_dir, source_root=source_root, inventory=inventory,
@@ -799,8 +925,11 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
     _write_dependencies(prep)
     _write_run(prep)
     symbol_index = _write_catalog(prep)
-    page_tokens = sum(count_text_tokens(path.read_text(encoding="utf-8"))
-                      for path in sorted(prep.docs_dir.rglob("*.md")))
+    page_tokens = sum(
+        count_text_tokens(text)
+        for path in sorted(prep.docs_dir.rglob("*.md"))
+        if not treename.is_redirect_stub(text := path.read_text(encoding="utf-8"))
+    )
     return {"units_rendered": len(prep.units), "nodes": len(prep.nodes), "owner": prep.owner,
             "pages": plan.report(), "page_count": len(plan.pages),
             "relationship_counts": prep.relationships["counts"],
@@ -868,6 +997,18 @@ def _add_check(checks: list[dict], name: str, ok: bool, detail: Any = None) -> N
                    **({"detail": detail} if detail is not None else {})})
 
 
+def _markdown_has_anchor(md_text: str, fragment: str) -> bool:
+    """True if ``md_text`` contains either an HTML id or a Markdown heading matching ``fragment``."""
+    if f'id="{fragment}"' in md_text:
+        return True
+    for line in md_text.splitlines():
+        if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+            if treename._heading_anchor(heading) == fragment:
+                return True
+    return False
+
+
 def _verify_catalog(checks: list[dict], run_dir: Path, inventory: dict, units: dict,
                     dispositions: dict, owner: dict, nodes: dict, inv_ids: set,
                     page_texts: dict) -> None:
@@ -888,11 +1029,42 @@ def _verify_catalog(checks: list[dict], run_dir: Path, inventory: dict, units: d
         root_of = {nid: str(catalog.get("pages", {}).get("root_of", {}).get(nid, nid))
                    for nid in nodes}
         page_files = {f"nodes/{root}.md" for root in set(root_of.values())}
-        rendered_pages = {name for name in page_texts if name.startswith("nodes/")}
+        rendered_pages = {
+            name for name, text in page_texts.items()
+            if name.startswith("nodes/") and not treename.is_redirect_stub(text)
+        }
         _add_check(checks, "catalog_pages_match_plan",
                    page_files == rendered_pages,
                    {"pages": len(page_files), "missing": sorted(page_files - rendered_pages)[:12],
                     "unplanned": sorted(rendered_pages - page_files)[:12]})
+        # Verify redirects.json has 0 dead links and every obsolete slug stub resolves in 1 hop
+        redirects_path = run_dir / "docs" / "redirects.json"
+        broken_redirects: list[str] = []
+        redirect_count = 0
+        if redirects_path.is_file():
+            try:
+                redir_payload = json.loads(redirects_path.read_text(encoding="utf-8"))
+                redir_map = redir_payload.get("redirects") or {}
+            except (OSError, ValueError):
+                redir_map = {}
+                broken_redirects.append("redirects.json unreadable")
+            redirect_count = len(redir_map)
+            for old_slug, entry in sorted(redir_map.items()):
+                stub_rel = f"nodes/{old_slug}.md"
+                target_page = str(entry.get("target_page") or "")
+                anchor_id = str(entry.get("anchor") or "")
+                if stub_rel not in page_texts:
+                    broken_redirects.append(f"{old_slug}: missing redirect stub {stub_rel}")
+                    continue
+                if target_page not in page_texts:
+                    broken_redirects.append(f"{old_slug}: target page {target_page} missing")
+                    continue
+                if treename.is_redirect_stub(page_texts[target_page]):
+                    broken_redirects.append(f"{old_slug}: multi-hop redirect to {target_page}")
+                if anchor_id and not _markdown_has_anchor(page_texts[target_page], anchor_id):
+                    broken_redirects.append(f"{old_slug}: target anchor #{anchor_id} missing in {target_page}")
+        _add_check(checks, "redirects_resolve_zero_dead_links", not broken_redirects,
+                   {"redirects": redirect_count, "broken": broken_redirects[:12]})
         plan_pages = (catalog.get("pages") or {}).get("pages") or []
         budget = (catalog.get("pages") or {}).get("budget") or 0
         over = [f"{row['root']}: {row['tokens']} tokens" for row in plan_pages
@@ -1031,26 +1203,31 @@ def verify(run_dir: Path, inventory: dict, units: dict, dispositions: dict,
             if not resolved.exists():
                 broken_links.append(f"{md.relative_to(docs)} -> {target}")
             elif fragment and resolved.suffix == ".md" \
-                    and f'id="{fragment}"' not in resolved.read_text(encoding="utf-8"):
+                    and not _markdown_has_anchor(resolved.read_text(encoding="utf-8"), fragment):
                 broken_links.append(f"{md.relative_to(docs)} -> {target} (anchor missing)")
     _add_check(checks, "relative_links_resolve", not broken_links,
                {"checked": len(links), "broken": broken_links[:12]})
     _verify_catalog(checks, run_dir, inventory, units, dispositions, owner, nodes,
                     inv_ids, page_texts)
-    shape_problems = []
+    empty_leaves = []
+    signal_nodes = []
     for nid, node in nodes.items():
         kids = children[nid]
-        if kids and not 2 <= len(kids) <= 12:
-            shape_problems.append(f"{nid}: {len(kids)} children")
         if not kids and not node.get("unit_ids"):
-            shape_problems.append(f"{nid}: empty leaf")
-        # Design 2.3: a group holds 2 to 12 members, the leaf layer's units included.
+            empty_leaves.append(f"{nid}: empty leaf")
+        if kids and not 2 <= len(kids) <= 12:
+            signal_nodes.append(f"{nid}: {len(kids)} children")
         if not kids and len(node.get("unit_ids") or []) > 12:
-            shape_problems.append(f"{nid}: {len(node['unit_ids'])} units")
-    _add_check(checks, "group_sizes_within_bounds", not shape_problems or not units,
-               {"problem_nodes": shape_problems[:12]})
+            signal_nodes.append(f"{nid}: {len(node['unit_ids'])} units")
+    # Structural invariant: no empty leaves. Group/child counts outside 2..12 are
+    # diagnostic soft signals (E4 / R-21) and never fail the run.
+    _add_check(checks, "group_sizes_within_bounds", not empty_leaves or not units,
+               {"problem_nodes": empty_leaves[:12], "signal_nodes": signal_nodes[:12]})
     source_tokens = sum(entry.get("tokens", 0) for entry in inventory.values())
-    pages_tokens = sum(count_text_tokens(text) for text in page_texts.values())
+    pages_tokens = sum(
+        count_text_tokens(text) for text in page_texts.values()
+        if not treename.is_redirect_stub(text)
+    )
     page_ratio = pages_tokens / source_tokens if source_tokens else None
     _add_check(checks, "pages_within_budget",
                not source_tokens or source_tokens < 20_000 or page_ratio <= 0.7,

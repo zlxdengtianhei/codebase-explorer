@@ -416,13 +416,13 @@ def test_gaps_are_re_asked_alone_and_the_last_answer_indexes_what_stays_unexplai
     _answer_task(run_dir, tree_item, _good(tree_item, run_dir))
     system = host_run.next_tasks(run_dir)["tasks"][0]
     assert system["kind"] == "overview"
-    overview = "A tiny package that reserves job runs. " * 80  # far above the cap
-    _answer_task(run_dir, system, {"overview": overview})
-    _answer_task(run_dir, host_run.next_tasks(run_dir)["tasks"][0], {"overview": overview})
+    overview = "A tiny package that reserves job runs. " * 80  # above soft signal; preserved without truncation
+    ov_res = _answer_task(run_dir, system, {"overview": overview})
+    assert ov_res["accepted"] and any("length_signal:" in f for f in ov_res["flags"])
     state = json.loads((run_dir / "host" / "state.json").read_text())
     assert state["status"] == "complete" and state["verify"]["ok"]
     notes = (run_dir / "docs" / "RUN.md").read_text()
-    assert "## Generation notes" in notes and "overview trimmed" in notes
+    assert "## Generation notes" in notes and "length_signal" in notes
     assert "Accepted with repairs or gaps" in notes and "left without prose" in notes
     summary = json.loads((run_dir / "summary.json").read_text())
     assert summary["unexplained"] == [{"task": target["task"], "symbol": gap_row["id"]}]
@@ -1123,3 +1123,24 @@ def test_rendering_a_complete_run_again_keeps_its_wall_time(tmp_path: Path, monk
     host_run.render(run_dir)
     again = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
     assert again["wall_seconds"] == first["wall_seconds"]
+
+
+def test_submit_never_reports_complete_while_grouping_or_the_overview_is_still_to_come(tmp_path: Path) -> None:
+    # A host run reported "status: complete" twice (and "partial" with verify failures once)
+    # while layer and overview tasks were still to come: the next layer was only queued by the
+    # following `next`. The skill tells the host to stop at complete, so a host that trusted it
+    # would have handed over an unfinished map.
+    run_dir = Path(host_run.plan(_repo(tmp_path), review="none", jobs=2, host="test")["run_dir"])
+    seen: list[tuple[str, str]] = []
+    for _ in range(50):
+        batch = host_run.next_tasks(run_dir)
+        if not batch["tasks"]:
+            break
+        for item in batch["tasks"]:
+            prompt = Path(item["prompt_file"]).read_text(encoding="utf-8")
+            Path(item["output_file"]).write_text(json.dumps(_answer({"kind": item["kind"]}, prompt)),
+                                                 encoding="utf-8")
+            result = host_run.submit(run_dir, item["task"])
+            seen.append((item["task"], result["status"]))
+    assert seen[-1] == ("overview", "complete")
+    assert all(status == "running" for task, status in seen[:-1]), seen

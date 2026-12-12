@@ -104,8 +104,8 @@ def _verify_embedded_source(run_dir: Path, task_id: str, prompt: str,
     paths = _embedded_paths(state, task_id)
     if not paths:
         return
-    if "SYMBOLS STILL WITHOUT A DETAIL" in prompt or "REWRITE THESE DETAILS SHORTER" in prompt:
-        # A gap-fill or too-long re-ask carries only the affected symbols' source blocks by design.
+    if "SYMBOLS STILL WITHOUT A DETAIL" in prompt:
+        # A gap-fill re-ask carries only the affected symbols' source blocks by design.
         if not source_tokens:
             raise SourceNotEmbedded("the gap-fill prompt carries no source text; the model was not called")
         return
@@ -171,12 +171,14 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
              resume: bool = False, effort: str | None = None,
              graph_path: Path | None = None, api_base_url: str | None = None,
              api_key_env: str | None = None, default_timeout: int = 360,
-             build_tokens: int | None = None) -> dict[str, Any]:
+             build_tokens: int | None = None, update_from: Path | None = None) -> dict[str, Any]:
     """Script driver: the shared run state, with each task as one tool-free completion.
 
     ``build_tokens`` (or the config key ``build_page``: true or a token count) adds the
-    BUILD.md task; off when both are unset. A task failure never voids the run. Finished modules render; failed parts
-    stay pending in the run state, and ``resume=True`` continues the same run.
+    BUILD.md task; off when both are unset. With ``resume=True``, an explicit ``build_tokens``
+    re-reads the build page's inputs and reruns only that task. A task failure never voids the
+    run. Finished modules render; failed parts stay pending in the run state, and ``resume=True``
+    continues the same run.
 
     Two hard delivery checks guard every call: a pre-flight that each prompt
     really embeds its module's source (``SourceNotEmbedded`` stops the run
@@ -196,6 +198,8 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     has_state = (run_dir / "host" / "state.json").is_file()
     if resume and not has_state:
         raise GenerateError("nothing to resume: the run directory has no run state")
+    if resume and update_from is not None:
+        raise GenerateError("--update starts a new run; it cannot be combined with --resume")
     if not resume and ((run_dir / "calls.csv").exists() or has_state):
         raise GenerateError("run directory already contains a run; pass --resume or choose a fresh run directory")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -225,13 +229,16 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
         previous_wall = json.loads((run_dir / "summary.json").read_text(encoding="utf-8")).get("wall_seconds", 0)
     started = time.monotonic()
     if resume:
+        if build_tokens is not None:
+            host_run.refresh_build(run_dir, build_tokens)
         host_run.resume(run_dir, owner="api", graph_path=graph_path)
     else:
         host_run.plan(repo, run_dir, review=review, jobs=jobs, host="api", driver="script",
                       graph_path=graph_path, build_tokens=build_tokens if build_tokens is not None
                       else build_page_tokens(settings),
                       batch_target_tokens=settings.get("batch_target_tokens", batching.TARGET_TOKENS),
-                      batch_max_tokens=settings.get("batch_max_tokens", batching.MAX_TOKENS))
+                      batch_max_tokens=settings.get("batch_max_tokens", batching.MAX_TOKENS),
+                      update_from=update_from)
     review = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))["review"]
     csv_path = run_dir / "calls.csv"
     stopped: str | None = None
