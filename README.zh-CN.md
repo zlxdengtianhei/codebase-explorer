@@ -165,6 +165,19 @@ CBE 讲的是源码，而怎样安装、构建、接进框架、升到下一个�
 
 在 4 个仓上用 CodeWikiBench 判（Chart.js、graphrag、marktext、FluentValidation，生成前删掉了 README 和 `docs/`；生成模型 DeepSeek V4.1 Flash），同一次 CBE 生成加上 4.0 的这一页、对不加构建页：一位判官（GLM 5.3 Flash）+2.85 [+0.46, +5.94] 分，另一位（MiMo v2.6 Flash）+1.30 [−2.12, +4.75] 分（满分 100）。我们跑前定的线是两位的下界都大于 0；有一位没过，所以加不加这一页分不出，缺省仍关。同一把尺上，旧的、读得更窄的那一页对不加：GLM 5.3 Flash −0.13 [−1.28, +0.84]，Mistral Large 4 +2.44 [−1.02, +6.17]。4.0 这一页补上的是构建类条目（marktext 的文件关联、Linux 打包格式、发布三条，两位判官都从 0 到 1）。新得分的 10 条回源码核：7 条讲对、2 条部分对、1 条讲错（FluentValidation 的 ASP.NET Core 集成程序集写错）。按同一张假设价表，这一页每仓约 0.008 美元。
 
+## 4.1 的可选项：分节页、讲深、构建事实、`cbe ask`
+
+```sh
+cbe host render --run-dir RUN --pages sections            # 子组都装代码的组放成一页，一组一节
+cbe generate /abs/repo --model MODEL --explain-depth      # 把关键单元重写，带值与条件
+cbe generate /abs/repo --model MODEL --page-briefs --build-facts   # 每页一节 "How it works"；BUILD.md 由程序读事实
+cbe ask --run-dir RUN 问题里的词                           # 一次给出最可能的几处和它们的代码
+```
+
+每一项都要你给了才开；不开时，拿运行与查找和 4.0.1 逐字节比过，只差两处：`--pages wide` 每次渲染写入的渲染时刻，以及用法报错里的子命令列表（数目见变更记录）。`--pages sections`（以及先跑 `cbe host name-check` 的 `sections-checked`）只改渲染时怎样切页。`--explain-depth` 与 `--page-briefs` 是运行之后的加工，`generate --resume` 可以加到已有运行上，页的边界不变。`--build-facts`（试验）不调模型，从构建清单、CI 与变更记录里读事实写 `docs/BUILD.md`，与 `--build-page` 二选一。`cbe ask`（以及只列排序结果、不打代码的 `cbe ask --list`）是只读的查找；`find`、`query`、`source` 不变。细节见 [docs/reference.md](docs/reference.md)。
+
+这几项都没进缺省，因为都没过量之前定的线；读数见[变更记录](CHANGELOG.md)。简要说：在 CodeWikiBench 上（4 个仓、两位判官、满分 100），`--page-briefs` 加 `--build-facts` 对不加的同一次运行是 +0.58 [−0.74, +1.91] 与 +3.53 [+0.92, +6.57]；同一批判官下对 CodeWiki 2.0 的差距从 −4.54 缩到 −2.48 [−4.22, −1.01]，缩小了、仍落后；这 4 个仓的生成花费是 1.16 倍（量过的 7 个仓合计 1.20 倍）。`--explain-depth` 与 `--pages sections` 和缺省分不出；`sections-checked` 比 `sections` 差；`cbe ask` 只在一组更大的改动里量过，那组改动没到它的 token 线。
+
 ## 成本
 
 **对 CodeWiki 2.0，同一模型、同一批仓。** 两边各走自己的 API 路，每仓用 DeepSeek V4.1 Flash 生成一次，每次调用都经一个计数代理。CBE 带 codegraph 图（在 4 个 CodeWikiBench 仓上另开 `--build-page`）。美元是名义值：两边按同一张假设价表折算（未命中输入每百万 token 0.28 美元、命中 0.028、输出 0.42），不是账单。

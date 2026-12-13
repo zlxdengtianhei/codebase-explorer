@@ -109,9 +109,6 @@ class FactExtractorRegistry:
     def get(self, language: str) -> LanguageFactExtractor | None:
         return self._extractors.get(language.lower())
 
-    def supported_languages(self) -> list[str]:
-        return sorted(self._extractors)
-
 
 # ------------------------------------------------------------------ Helpers
 
@@ -150,10 +147,6 @@ def _extract_literals(value_text: str) -> tuple[str, ...]:
 
 def _line_span(node: Any) -> tuple[int, int]:
     return node.start_point[0] + 1, node.end_point[0] + 1
-
-
-def _strip_comments_and_strings_for_assign_check(text: str) -> str:
-    return text.strip()
 
 
 # ------------------------------------------------------------------ Python Extractor
@@ -615,10 +608,6 @@ def _claimed_numeric_literals(clause: str, alias: str) -> list[str]:
     scrubbed = re.sub(r"\bv\d+(?:\.\d+)+\b", " ", scrubbed)
     cleaned = re.sub(r"(?<=\d)_(?=\d)", "", scrubbed)
     return list(dict.fromkeys(m.group(1) for m in _NUMBER_RE.finditer(cleaned)))
-
-
-def _is_numeric_fact(fact: SourceFact) -> bool:
-    return any(_NUMBER_RE.fullmatch(lit) for lit in fact.literals)
 
 
 def verify_explanation_facts(

@@ -30,10 +30,6 @@ def file_id(path: str | None, files) -> str | None:
     return "file:" + path if path and path in files and canonical_repo_path(path) == path else None
 
 
-def external_id(name: str) -> str:
-    return "ext:" + name
-
-
 def validate_identities(nodes, edges, files):
     """Validate backend identities; import resolution belongs to the resolver."""
     aliases, invalid, diagnostics, result = {}, set(), [], []

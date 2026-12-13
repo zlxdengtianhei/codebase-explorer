@@ -305,40 +305,131 @@ def format_ranges(ranges: list[dict]) -> str:
                      for row in ranges for start, end in row.get("lines", []))
 
 
+#: How much a match in each field says about relevance. Name and ID hits are what a reader looks
+#: for; a hit only in a neighbour's edge list (``incoming``, ``outgoing``) is the weakest evidence.
+FIND_WEIGHTS = {"name": 10.0, "display_name": 10.0, "id": 8.0, "file": 6.0, "files": 6.0, "signature": 5.0,
+                "signatures": 5.0, "summary": 4.0, "explain": 3.0, "facts": 3.0}
+FIND_NEIGHBOUR_FIELDS = {"outgoing", "incoming", "relations", "reverse_relations", "unit_ranges"}
+FIND_DEFAULT_LIMIT = 10
+#: Test code ranks just below the code it tests for the same field hit (readers ask about behaviour).
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+(:|$)|\.(test|spec)\.\w+(:|$)")
+
+
+def _find_weight(field: str) -> float:
+    return FIND_WEIGHTS.get(field, 0.5 if field in FIND_NEIGHBOUR_FIELDS else 1.0)
+
+
+def _find_candidates(catalog: dict) -> tuple[dict, list[tuple[str, dict, bool]]]:
+    """The inventory by symbol ID, and what ``find`` searches: every symbol, then files with facts."""
+    inventory = {s["id"]: (path, s) for path, entry in catalog.get("inventory", {}).items()
+                 for s in entry.get("symbols", [])}
+    candidates = [(sid, record, False) for sid, record in catalog["symbols"].items()]
+    candidates += [(path, record, True) for path, record in catalog["files"].items() if record.get("facts")]
+    return inventory, candidates
+
+
+def _locator(catalog: dict, inventory: dict, sid: str, record: dict, is_file: bool,
+             matched: list[str]) -> dict[str, Any]:
+    """One ``find`` row: ID, name, kind, line ranges and the first sentence (25 words at most)."""
+    from cbe.records import summary_sentence
+
+    path, symbol = inventory.get(sid, (record.get("file"), {}))
+    ranges = ([{"path": path, "lines": symbol["lines"]}] if symbol.get("lines") else
+              record.get("ranges") or [])
+    if is_file and not ranges:
+        ranges = [{"path": sid, "lines": [[1, max(1, catalog.get("inventory", {}).get(sid, {}).get("nlines", 1))]]}]
+    name = record.get("display_name") or record.get("name") or sid
+    if "::" in name:
+        name = symbol.get("name") or name
+    summary = summary_sentence(record) or summary_sentence({"explain": record.get("reason", "")})
+    words = summary.split()
+    summary = " ".join(words[:25]) + ("…" if len(words) > 25 else "")
+    return {"id": sid, "name": name, "kind": symbol.get("kind") or record.get("kind") or
+            ("file" if is_file else "symbol"), "location": format_ranges(ranges),
+            "summary": summary, "matched_fields": matched}
+
+
+def find_ranked(run_dir: Path, term: str, limit: int = 25) -> dict[str, Any]:
+    """Matches for ``term``, best first, with the count before ``limit``.
+
+    The whole term is matched first. When nothing holds it and it has several words, a record
+    matches when every word occurs in it (fields may differ). Score: the weight of the best field
+    each word hits; an exact name or ID wins outright. A unit shows once: a match whose symbol
+    belongs to a unit already listed (another segment of the same class, a member folded into it)
+    is folded into it, and so are module-code pieces of one file that share a summary."""
+    catalog = query_catalog(run_dir)
+    inventory, candidates = _find_candidates(catalog)
+    needle = term.casefold().strip()
+    words = [word for word in re.split(r"\s+", needle) if word]
+    texts = []
+    for sid, record, is_file in candidates:
+        searchable = {"facts": record["facts"]} if is_file else {"id": sid, **record}
+        texts.append({field: json.dumps(value, ensure_ascii=False).casefold()
+                      for field, value in searchable.items()})
+
+    def scored(groups: list[str]) -> list[tuple[float, int, list[str]]]:
+        hits = []
+        for order, fields in enumerate(texts):
+            score, matched = 0.0, []
+            for word in groups:
+                found = [field for field, text in fields.items() if word in text]
+                if not found:
+                    break
+                score += max(_find_weight(field) for field in found)
+                matched += [field for field in found if field not in matched]
+            else:
+                hits.append((score, order, matched))
+        return hits
+
+    hits = scored([needle]) if needle else []
+    if not hits and len(words) > 1:
+        hits = scored(words)
+    results = []
+    for score, order, matched in hits:
+        sid, record, is_file = candidates[order]
+        row = _locator(catalog, inventory, sid, record, is_file, matched)
+        display = str(catalog["symbols"].get(sid, {}).get("display_name", "")).casefold()
+        if needle and needle in {sid.casefold(), str(row["name"]).casefold(), display}:
+            score += 100.0
+        if "residual" in str(row["kind"]):
+            score -= 1.0
+        if TEST_PATH.search(row["location"] or sid):
+            score -= 2.0
+        results.append(((-score, order), row))
+    results.sort(key=lambda row: row[0])
+    rows, folded, seen, units_seen = [], 0, set(), set()
+    for _, row in results:
+        unit = (catalog["symbols"].get(row["id"]) or {}).get("unit") or row["id"]
+        if unit in units_seen:
+            folded += 1
+            continue
+        units_seen.add(unit)
+        if "residual" in str(row["kind"]):
+            key = (row["location"].split(":L", 1)[0], row["summary"])
+            if key in seen:
+                folded += 1
+                continue
+            seen.add(key)
+        rows.append(row)
+    return {"results": rows[:max(limit, 0)], "total": len(rows), "folded": folded}
+
+
 def find(run_dir: Path, term: str, limit: int = 25) -> list[dict[str, Any]]:
     """Locate matches; detailed evidence stays behind query.
 
     A unit shows once: a match whose symbol belongs to a unit already listed (another
     segment of the same class, a member folded into it) is left out."""
-    from cbe.records import summary_sentence
-
     catalog = query_catalog(run_dir)
-    inventory = {s["id"]: (path, s) for path, entry in catalog.get("inventory", {}).items()
-                 for s in entry.get("symbols", [])}
+    inventory, candidates = _find_candidates(catalog)
     needle = term.casefold()
     results = []
-    candidates = [(sid, record, False) for sid, record in catalog["symbols"].items()]
-    candidates += [(path, record, True) for path, record in catalog["files"].items() if record.get("facts")]
     for sid, record, is_file in candidates:
         searchable = {"facts": record["facts"]} if is_file else {"id": sid, **record}
         matched = [field for field, value in searchable.items()
                    if needle in json.dumps(value, ensure_ascii=False).casefold()]
         if not matched:
             continue
-        path, symbol = inventory.get(sid, (record.get("file"), {}))
-        ranges = ([{"path": path, "lines": symbol["lines"]}] if symbol.get("lines") else
-                  record.get("ranges") or [])
-        if is_file and not ranges:
-            ranges = [{"path": sid, "lines": [[1, max(1, catalog.get("inventory", {}).get(sid, {}).get("nlines", 1))]]}]
-        name = record.get("display_name") or record.get("name") or sid
-        if "::" in name:
-            name = symbol.get("name") or name
-        summary = summary_sentence(record) or summary_sentence({"explain": record.get("reason", "")})
-        words = summary.split()
-        summary = " ".join(words[:25]) + ("…" if len(words) > 25 else "")
-        results.append({"id": sid, "name": name, "kind": symbol.get("kind") or record.get("kind") or
-                        ("file" if is_file else "symbol"), "location": format_ranges(ranges),
-                        "summary": summary, "matched_fields": matched})
+        results.append(_locator(catalog, inventory, sid, record, is_file, matched))
     results.sort(key=lambda row: (0 if needle in {row["id"].casefold(), row["name"].casefold(),
                                                   str(catalog["symbols"].get(row["id"], {}).get("display_name", "")).casefold()}
                                  else 1))
@@ -355,6 +446,15 @@ def find_text(results: list[dict]) -> str:
     return "".join(f"{r['name']} | {r['id']} | {r['kind']} | {r['location']} | "
                    f"{r['summary']} | match: {','.join(r['matched_fields'])}\n"
                    for r in results)
+
+
+def _short_location(row: dict) -> str:
+    """``L26-L52`` when the ID already names the one file; the full coordinates otherwise."""
+    location = row["location"]
+    path = row["id"].split("::", 1)[0]
+    if "::" in row["id"] and location.startswith(path + ":L") and ", " not in location:
+        return location[len(path) + 1:]
+    return location
 
 
 def resolve_name(catalog: dict[str, Any], name: str) -> str | None:

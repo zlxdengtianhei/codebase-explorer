@@ -156,9 +156,8 @@ def gap_detail_prompt(paths: list[str], inventory: dict[str, dict], gaps: list[d
     body.append("")
     if embed:
         body.append("SOURCE OF THESE SYMBOLS (verbatim):")
-        for row in gaps:
-            chunk = by_id.get(row["id"])
-            text = (chunk or {}).get("text") or ""
+        for row in gaps:  # every chunk of the symbol: a long declaration is cut into ``::s<N>`` segments
+            text = "".join((by_id.get(sid) or {}).get("text") or "" for sid in row.get("ids") or [row["id"]])
             body += [f"==== {row['path']} :: {row['name']} ====",
                      text or "(source text was not available; describe only the listed symbol)"]
     else:

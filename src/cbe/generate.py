@@ -14,7 +14,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
-from cbe import batching, usage
+from cbe import batching, detail_answers, usage
 from cbe.api_completion import FIELDS, CSV_LOCK, invoke
 from cbe.model_settings import (DEFAULT_API_CONFIG, build_page_tokens, explicit_effort, load_config,
                                 task_overrides)
@@ -30,6 +30,10 @@ class SourceNotEmbedded(GenerateError):
     The v2.1.0 failure mode: modules were rebuilt from run state that keeps
     digests, not text, so every prompt named the files but carried empty bodies.
     """
+
+
+class GapSourceMissing(SourceNotEmbedded):
+    """A gap-fill re-ask whose symbols have no source text: only that task is closed, the run goes on."""
 
 
 # Module and repair detail tasks allow 3 answers; other tasks allow 2 (see
@@ -107,7 +111,7 @@ def _verify_embedded_source(run_dir: Path, task_id: str, prompt: str,
     if "SYMBOLS STILL WITHOUT A DETAIL" in prompt:
         # A gap-fill re-ask carries only the affected symbols' source blocks by design.
         if not source_tokens:
-            raise SourceNotEmbedded("the gap-fill prompt carries no source text; the model was not called")
+            raise GapSourceMissing("the gap-fill prompt carries no source text; the model was not called")
         return
     planned = {row["path"]: row for row in state["files"]}
     repo = Path(state["repo"])
@@ -166,24 +170,196 @@ def _csv_task(task_id: str, review: str) -> str:
     return task_id
 
 
+def _check_run_request(run_dir: Path, *, model: str, resume: bool, update_from: Path | None,
+                       explain_depth: float | None = None) -> None:
+    """Refuse a run that cannot start: no model, a run directory that does not fit the request,
+    or an explain-depth share out of range."""
+    if not model:
+        raise GenerateError("generate needs a model name (--model)")
+    has_state = (run_dir / "host" / "state.json").is_file()
+    if resume and not has_state:
+        raise GenerateError("nothing to resume: the run directory has no run state")
+    if explain_depth is not None:
+        from cbe import deepen
+        if not 0 < explain_depth <= deepen.MAX_SHARE:
+            raise GenerateError(f"--explain-depth takes a share of units in (0, {deepen.MAX_SHARE}]")
+    if resume and update_from is not None:
+        raise GenerateError("--update starts a new run; it cannot be combined with --resume")
+    if not resume and ((run_dir / "calls.csv").exists() or has_state):
+        raise GenerateError("run directory already contains a run; pass --resume or choose a fresh run directory")
+
+
+def _run_config(run_dir: Path, config: Path | None) -> Path:
+    """The API config file: the given one, or the run's own copy of the defaults (written once)."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if config is None:
+        config = run_dir / "api-completion.json"
+        if not config.is_file():
+            config.write_text(json.dumps(DEFAULT_API_CONFIG, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return config
+    config = config.resolve()
+    if not config.is_file():
+        raise GenerateError("config file does not exist")
+    return config
+
+
+def _checked_prompt(run_dir: Path, task: str) -> tuple[str | None, SourceNotEmbedded | None]:
+    """The task's completion prompt, or why it must not be sent (the run is then marked partial).
+
+    A gap-fill with no source to send is not a reason to stop the run: the task is closed with
+    the units it already has, its gaps stay unexplained and recorded, and the prompt is ``None``."""
+    from cbe import host_run
+
+    try:
+        prompt, prompt_source = host_run.completion_prompt(run_dir, task)
+        _verify_embedded_source(run_dir, task, prompt, prompt_source)
+        return prompt, None
+    except GapSourceMissing as exc:
+        host_run.submit(run_dir, task, error=f"{detail_answers.GAP_SOURCE_MISSING}: {exc}")
+        return None, None
+    except (SourceNotEmbedded, host_run.HostRunError, OSError) as exc:
+        # The prompt cannot carry this module's source (unreadable,
+        # drifted, or bodies missing), so the model must not be
+        # called; stop the run instead of paying for documentation
+        # written from file names.
+        preflight = exc if isinstance(exc, SourceNotEmbedded) else SourceNotEmbedded(str(exc))
+        host_run.mark_partial(run_dir, "source_not_embedded", str(preflight))
+        return "", preflight
+
+
+def _send_batch(run_dir: Path, batch: list[dict[str, Any]], review: str,
+                send: Any) -> tuple[SourceNotEmbedded | None, bool]:
+    """Send each leased task's checked prompt; stop at the first pre-flight failure. Returns that
+    failure and whether a task was closed without a call (a gap-fill with no source frees its slot)."""
+    closed = False
+    for item in batch:
+        prompt, preflight = _checked_prompt(run_dir, item["task"])
+        if preflight is not None:
+            return preflight, closed
+        if prompt is None:
+            closed = True
+            continue
+        send(item, _csv_task(item["task"], review), prompt)
+    return None, closed
+
+
+def _hand_in(run_dir: Path, csv_path: Path, item: dict[str, Any], csv_task: str, completion: Any) -> None:
+    """Submit one finished call (its answer or its error); the CSV row shows what the check found."""
+    from cbe import host_run
+
+    if completion.error:
+        host_run.submit(run_dir, item["task"], error=completion.error, raw_text=completion.raw_text or None)
+        return
+    delivery = _call_delivery_problem(run_dir, item["task"], completion.usage)
+    if delivery is not None:
+        # The model never saw this prompt's source, so its answer
+        # is not accepted; the retry/partial logic takes over.
+        host_run.submit(run_dir, item["task"], error=delivery, raw_text=completion.raw_text or None)
+        _mark_result(csv_path, csv_task, item["attempt"], "source_not_delivered")
+        return
+    if completion.usage is None:
+        host_run.note_usage_unknown(run_dir, item["task"], item["attempt"])
+    Path(item["output_file"]).write_text(completion.raw_text, encoding="utf-8")
+    outcome = host_run.submit(run_dir, item["task"])
+    if not outcome["accepted"] and outcome["error"].startswith(("schema_error", "incomplete")):
+        # The host call completed; its CSV row must still show the check failure.
+        _mark_result(csv_path, csv_task, item["attempt"], outcome["error"].split(":", 1)[0])
+    elif outcome.get("normalized"):
+        _mark_result(csv_path, csv_task, item["attempt"], "normalized")
+
+
+def _write_summary(run_dir: Path, result: dict[str, Any], *, stopped: str | None, model: str,
+                   cost: dict[str, Any], wall_seconds: float, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The script driver's summary.json: the run's own summary plus this driver's calls and cost."""
+    summary = {**result, "status": result.get("status", "partial"),
+               "stopped": stopped, "wall_seconds": wall_seconds,
+               "run_dir": str(run_dir), "index": str(run_dir / "docs" / "INDEX.md"),
+               "progress_log": str(run_dir / "progress.log"), "host": "api", "model": model,
+               "input_token_basis": "provider prompt_tokens minus cached_tokens; cache reported separately",
+               **cost, **(extra or {})}
+    (run_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return summary
+
+
+def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
+               graph_path: Path | None, build_tokens: int | None, build_facts: bool,
+               update_from: Path | None) -> None:
+    """Plan a new run, or resume one (re-reading the build page's or the build facts' inputs first
+    when asked)."""
+    from cbe import host_run
+
+    if resume:
+        if build_tokens is not None:
+            host_run.refresh_build(run_dir, build_tokens)
+        elif build_facts:
+            host_run.refresh_build_facts(run_dir)
+        host_run.resume(run_dir, owner="api", graph_path=graph_path)
+        return
+    if build_tokens is None:
+        build_tokens = build_page_tokens(settings)
+        if build_facts and build_tokens is not None:
+            raise GenerateError("--build-facts and the config key build_page are alternatives; "
+                                "set build_page to false or drop --build-facts")
+    host_run.plan(repo, run_dir, review=review, jobs=jobs, host="api", driver="script",
+                  graph_path=graph_path, build_tokens=build_tokens,
+                  batch_target_tokens=settings.get("batch_target_tokens", batching.TARGET_TOKENS),
+                  batch_max_tokens=settings.get("batch_max_tokens", batching.MAX_TOKENS),
+                  update_from=update_from, build_facts_page=build_facts)
+
+
+def _after_passes(run_dir: Path, *, model: str, config: Path, timeout: int, jobs: int,
+                  overrides: dict[str, Any], effort: str | None, explain_depth: float | None,
+                  page_briefs: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The optional passes after a finished run; each re-renders the docs. Returns the run's
+    summary after them and their own results.
+
+    ``explain_depth`` (a share of all units, ``cbe.deepen``) runs first: the key units are
+    rewritten deeper. Off when ``None``. ``page_briefs`` (``cbe.page_briefs``) runs next: a
+    "How it works" section per page and the main flows on INDEX.md. Off unless set. With
+    ``resume=True`` on ``generate`` either pass is added to a finished run.
+    """
+    from cbe import host_run
+
+    extra: dict[str, Any] = {}
+    if explain_depth is not None:
+        from cbe import deepen
+        extra["explain_depth"] = deepen.run(
+            run_dir, invoke=invoke, model=model, config=config, timeout=timeout,
+            overrides={**overrides, **task_overrides(model, "deepen", effort)} or None,
+            share=explain_depth, jobs=jobs)
+        host_run.render(run_dir)
+    if page_briefs:
+        from cbe import page_briefs as briefs_pass
+        extra["page_briefs"] = briefs_pass.run(
+            run_dir, invoke=invoke, model=model, config=config, timeout=timeout,
+            overrides={**overrides, **task_overrides(model, "briefs", effort)} or None, jobs=jobs)
+        host_run.render(run_dir)
+    return host_run.finish(run_dir), extra
+
+
 def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = None,
              jobs: int = 4, review: str | None = None, timeout: int | None = None,
              resume: bool = False, effort: str | None = None,
              graph_path: Path | None = None, api_base_url: str | None = None,
              api_key_env: str | None = None, default_timeout: int = 360,
-             build_tokens: int | None = None, update_from: Path | None = None) -> dict[str, Any]:
+             build_tokens: int | None = None, update_from: Path | None = None,
+             explain_depth: float | None = None,
+             build_facts: bool = False, page_briefs: bool = False) -> dict[str, Any]:
     """Script driver: the shared run state, with each task as one tool-free completion.
 
     ``build_tokens`` (or the config key ``build_page``: true or a token count) adds the
-    BUILD.md task; off when both are unset. With ``resume=True``, an explicit ``build_tokens``
-    re-reads the build page's inputs and reruns only that task. A task failure never voids the
-    run. Finished modules render; failed parts stay pending in the run state, and ``resume=True``
-    continues the same run.
+    BUILD.md task; off when both are unset. ``build_facts`` (only without a build page) writes
+    BUILD.md from the program-read facts alone, with no task and no model call. With
+    ``resume=True``, an explicit ``build_tokens`` re-reads the build page's inputs and reruns only
+    that task. A task failure never voids the run. Finished modules render; failed parts stay
+    pending in the run state, and ``resume=True`` continues the same run.
 
     Two hard delivery checks guard every call: a pre-flight that each prompt
     really embeds its module's source (``SourceNotEmbedded`` stops the run
     before the call is spent), and a per-call token check that rejects answers
     whose reported input is under half the embedded source.
+
+    ``explain_depth`` and ``page_briefs`` add the optional passes after the run (``_after_passes``).
     """
     from cbe import host_run
 
@@ -193,52 +369,23 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
         raise GenerateError("repository root is not a directory")
     if jobs < 1 or default_timeout < 1 or review not in host_run.REVIEW_MODES or (timeout is not None and timeout < 1):
         raise GenerateError("jobs and timeout must be positive; review must be none, sample, or all")
-    if not model:
-        raise GenerateError("generate needs a model name (--model)")
-    has_state = (run_dir / "host" / "state.json").is_file()
-    if resume and not has_state:
-        raise GenerateError("nothing to resume: the run directory has no run state")
-    if resume and update_from is not None:
-        raise GenerateError("--update starts a new run; it cannot be combined with --resume")
-    if not resume and ((run_dir / "calls.csv").exists() or has_state):
-        raise GenerateError("run directory already contains a run; pass --resume or choose a fresh run directory")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    if config is None:
-        config = run_dir / "api-completion.json"
-        if not config.is_file():
-            config.write_text(json.dumps(DEFAULT_API_CONFIG, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    else:
-        config = config.resolve()
-        if not config.is_file():
-            raise GenerateError("config file does not exist")
-    api_overrides: dict[str, Any] = {}
+    _check_run_request(run_dir, model=model, resume=resume, update_from=update_from, explain_depth=explain_depth)
+    config = _run_config(run_dir, config)
     settings = load_config(config, model)
     # Keep the historical Python default (360) and CLI default (420), while
     # distinguishing an explicit --timeout from a model/config default.
     timeout = timeout if timeout is not None else settings.get("timeout", default_timeout)
     # Apply the CLI overrides in memory only: never copy a user config that
     # may carry an auth header into the run directory.
-    if api_base_url:
-        api_overrides["base_url"] = api_base_url
-    if api_key_env:
-        api_overrides["api_key_env"] = api_key_env
+    api_overrides = {key: value for key, value in (("base_url", api_base_url), ("api_key_env", api_key_env)) if value}
     # What the user chose (config file, then --effort) wins over the per-task defaults.
     chosen_effort = explicit_effort(config, effort)
     previous_wall = 0.0
     if resume and (run_dir / "summary.json").is_file():
         previous_wall = json.loads((run_dir / "summary.json").read_text(encoding="utf-8")).get("wall_seconds", 0)
     started = time.monotonic()
-    if resume:
-        if build_tokens is not None:
-            host_run.refresh_build(run_dir, build_tokens)
-        host_run.resume(run_dir, owner="api", graph_path=graph_path)
-    else:
-        host_run.plan(repo, run_dir, review=review, jobs=jobs, host="api", driver="script",
-                      graph_path=graph_path, build_tokens=build_tokens if build_tokens is not None
-                      else build_page_tokens(settings),
-                      batch_target_tokens=settings.get("batch_target_tokens", batching.TARGET_TOKENS),
-                      batch_max_tokens=settings.get("batch_max_tokens", batching.MAX_TOKENS),
-                      update_from=update_from)
+    _start_run(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
+               build_tokens=build_tokens, build_facts=build_facts, update_from=update_from)
     review = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))["review"]
     csv_path = run_dir / "calls.csv"
     stopped: str | None = None
@@ -246,8 +393,16 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     active: dict[Any, tuple[dict[str, Any], str]] = {}
     preflight: SourceNotEmbedded | None = None
     with ThreadPoolExecutor(max_workers=jobs) as pool:
+        def send(item: dict[str, Any], csv_task: str, prompt: str) -> None:
+            overrides = {**api_overrides, **task_overrides(model, item["task"], chosen_effort)}
+            future = pool.submit(invoke, task=csv_task, attempt=item["attempt"], prompt=prompt, run_dir=run_dir,
+                                 model=model, config=config, timeout=timeout, csv_path=csv_path,
+                                 overrides=overrides or None)
+            active[future] = (item, csv_task)
+
         while True:
             paused = bool(pause_until) and time.monotonic() < pause_until
+            closed = False  # a task closed without a call (a gap-fill with no source) frees its slot
             if stopped is None and preflight is None and len(active) < jobs and not paused:
                 try:
                     batch = host_run.next_tasks(run_dir, limit=jobs - len(active), owner="api")["tasks"]
@@ -257,30 +412,11 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
                     preflight = SourceNotEmbedded(str(exc))
                     host_run.mark_partial(run_dir, "source_not_embedded", str(preflight))
                     batch = []
-                for item in batch:
-                    csv_task = _csv_task(item["task"], review)
-                    try:
-                        prompt, prompt_source = host_run.completion_prompt(run_dir, item["task"])
-                        _verify_embedded_source(run_dir, item["task"], prompt, prompt_source)
-                    except (SourceNotEmbedded, host_run.HostRunError, OSError) as exc:
-                        # The prompt cannot carry this module's source (unreadable,
-                        # drifted, or bodies missing), so the model must not be
-                        # called; stop the run instead of paying for documentation
-                        # written from file names.
-                        preflight = exc if isinstance(exc, SourceNotEmbedded) else SourceNotEmbedded(str(exc))
-                        host_run.mark_partial(run_dir, "source_not_embedded", str(preflight))
-                        break
-                    future = pool.submit(invoke, task=csv_task, attempt=item["attempt"],
-                                         prompt=prompt,
-                                         run_dir=run_dir, model=model, config=config,
-                                         timeout=timeout, csv_path=csv_path,
-                                         overrides={**api_overrides,
-                                                    **task_overrides(model, item["task"],
-                                                                     chosen_effort)} or None)
-                    active[future] = (item, csv_task)
+                if preflight is None:  # dispatch itself may have refused the batch above
+                    preflight, closed = _send_batch(run_dir, batch, review, send)
             if not active:
-                if stopped is None and preflight is None and paused:
-                    _sleep(max(pause_until - time.monotonic(), 0.0))
+                if stopped is None and preflight is None and (paused or closed):
+                    _sleep(max(pause_until - time.monotonic(), 0.0) if paused else 0.0)
                     continue
                 break
             done, _ = wait(active, return_when=FIRST_COMPLETED)
@@ -289,7 +425,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
                 try:
                     completion = future.result()
                 except Exception as exc:  # noqa: BLE001 - one broken call must not void the run
-                    outcome = host_run.submit(run_dir, item["task"], error=f"driver_error:{exc}")
+                    host_run.submit(run_dir, item["task"], error=f"driver_error:{exc}")
                     continue
                 if completion.error == "provider_limit":
                     # Not an answer: back to the queue without using an attempt.
@@ -301,43 +437,23 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
                         pause_until = max(pause_until, time.monotonic() + LIMIT_PAUSE_SECONDS)
                     continue
                 limit_streak = 0
-                if completion.error:
-                    outcome = host_run.submit(run_dir, item["task"], error=completion.error,
-                                              raw_text=completion.raw_text or None)
-                    if completion.error == "provider_auth":
-                        stopped = completion.error
-                    continue
-                delivery = _call_delivery_problem(run_dir, item["task"], completion.usage)
-                if delivery is not None:
-                    # The model never saw this prompt's source, so its answer
-                    # is not accepted; the retry/partial logic takes over.
-                    outcome = host_run.submit(run_dir, item["task"], error=delivery,
-                                              raw_text=completion.raw_text or None)
-                    _mark_result(csv_path, csv_task, item["attempt"], "source_not_delivered")
-                    continue
-                if completion.usage is None:
-                    host_run.note_usage_unknown(run_dir, item["task"], item["attempt"])
-                Path(item["output_file"]).write_text(completion.raw_text, encoding="utf-8")
-                outcome = host_run.submit(run_dir, item["task"])
-                if not outcome["accepted"] and outcome["error"].startswith(("schema_error", "incomplete")):
-                    # The host call completed; its CSV row must still show the check failure.
-                    _mark_result(csv_path, csv_task, item["attempt"], outcome["error"].split(":", 1)[0])
-                elif outcome.get("normalized"):
-                    _mark_result(csv_path, csv_task, item["attempt"], "normalized")
+                _hand_in(run_dir, csv_path, item, csv_task, completion)
+                if completion.error == "provider_auth":
+                    stopped = completion.error
     if stopped or preflight is not None:
         host_run.release(run_dir)
     cost = (usage.script_cost(run_dir, price=settings.get("price_per_million"))
             if csv_path.is_file() else {"calls": 0})
     if preflight is None:
         host_run.mark_partial(run_dir, *_delivery_problem(run_dir))
-    result = host_run.finish(run_dir)
-    summary = {**result, "status": result.get("status", "partial"),
-               "stopped": stopped, "wall_seconds": round(previous_wall + time.monotonic() - started, 3),
-               "run_dir": str(run_dir), "index": str(run_dir / "docs" / "INDEX.md"),
-               "progress_log": str(run_dir / "progress.log"), "host": "api", "model": model,
-               "input_token_basis": "provider prompt_tokens minus cached_tokens; cache reported separately",
-               **cost}
-    (run_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    result, extra = host_run.finish(run_dir), {}
+    if stopped is None and preflight is None and (explain_depth is not None or page_briefs):
+        result, extra = _after_passes(run_dir, model=model, config=config, timeout=timeout, jobs=jobs,
+                                      overrides=api_overrides, effort=chosen_effort,
+                                      explain_depth=explain_depth, page_briefs=page_briefs)
+        cost = usage.script_cost(run_dir, price=settings.get("price_per_million"))
+    summary = _write_summary(run_dir, result, stopped=stopped, model=model, cost=cost,
+                             wall_seconds=round(previous_wall + time.monotonic() - started, 3), extra=extra)
     if preflight is not None:
         raise preflight
     return summary

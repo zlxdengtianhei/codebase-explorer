@@ -50,6 +50,34 @@ class UnitGraph:
     exception_exits_exported: bool = False
 
 
+def _cfg_rows(nodes: dict[str, dict], wanted: set[str], inventory: dict[str, dict],
+              endpoint) -> tuple[list[EvidenceRow], int]:
+    """One CFG row per function or method with control structures or returns, and the number of
+    CFG owners that map to no function or method."""
+    symbol_kinds = {s["id"]: s.get("kind") for entry in inventory.values() for s in entry["symbols"]}
+    cfg_nodes: dict[str, list[dict]] = defaultdict(list)
+    unmapped_owners = set()
+    for node in nodes.values():
+        if node.get("kind") == "cfg_node" and node.get("path") in wanted:
+            owner = nodes.get(node.get("owner"), {})
+            method_name = str(owner.get("name", "")).rsplit(".", 1)[-1]
+            if _SYNTHETIC_CFG_OWNER.search(method_name):
+                continue
+            uid = endpoint(owner)
+            if uid and symbol_kinds.get(uid) in {"function", "method"}:
+                cfg_nodes[uid].append(node)
+            else:
+                unmapped_owners.add(node.get("owner"))
+    rows = []
+    for uid, members in sorted(cfg_nodes.items()):
+        controls = sum(n.get("label") == "CONTROL_STRUCTURE" for n in members)
+        returns = sum(n.get("label") == "RETURN" for n in members)
+        if controls or returns:
+            rows.append(EvidenceRow("cfg", f"CFG {uid}: control_structures={controls}, "
+                                    f"returns={returns}"))
+    return rows, len(unmapped_owners)
+
+
 def unit_graph(graph: dict, paths: list[str], inventory: dict[str, dict],
                chunks: list[dict]) -> UnitGraph:
     """Map call coordinates into inventory chunks' half-open byte ranges.
@@ -145,26 +173,8 @@ def unit_graph(graph: dict, paths: list[str], inventory: dict[str, dict],
             rows.append(EvidenceRow("unresolved", f"Unresolved calls {path}: {len(unresolved[path])}; "
                                     + "; ".join(names), len(unresolved[path])))
 
-    symbol_kinds = {s["id"]: s.get("kind") for entry in inventory.values() for s in entry["symbols"]}
-    cfg_nodes: dict[str, list[dict]] = defaultdict(list)
-    unmapped_owners = set()
-    for node in nodes.values():
-        if node.get("kind") == "cfg_node" and node.get("path") in wanted:
-            owner = nodes.get(node.get("owner"), {})
-            method_name = str(owner.get("name", "")).rsplit(".", 1)[-1]
-            if _SYNTHETIC_CFG_OWNER.search(method_name):
-                continue
-            uid = endpoint(owner)
-            if uid and symbol_kinds.get(uid) in {"function", "method"}:
-                cfg_nodes[uid].append(node)
-            else:
-                unmapped_owners.add(node.get("owner"))
-    for uid, members in sorted(cfg_nodes.items()):
-        controls = sum(n.get("label") == "CONTROL_STRUCTURE" for n in members)
-        returns = sum(n.get("label") == "RETURN" for n in members)
-        if controls or returns:
-            rows.append(EvidenceRow("cfg", f"CFG {uid}: control_structures={controls}, "
-                                    f"returns={returns}"))
+    cfg_rows, unmapped_cfg = _cfg_rows(nodes, wanted, inventory, endpoint)
+    rows += cfg_rows
     # A package skeleton is deliberately small; preserve its omitted pair count.
     for (left, right), count in sorted(skeleton.items())[:12]:
         rows.append(EvidenceRow("packages", f"Package imports {left} → {right}: {count}"))
@@ -177,7 +187,7 @@ def unit_graph(graph: dict, paths: list[str], inventory: dict[str, dict],
     rows.sort(key=lambda row: {"out": 0, "in": 1, "ambiguous": 2,
                               "dependencies": 3, "unresolved": 3,
                               "packages": 4, "cfg": 5}[row.category])
-    return UnitGraph(tuple(rows), internal, unmapped, len(unmapped_owners),
+    return UnitGraph(tuple(rows), internal, unmapped, unmapped_cfg,
                      any(n.get("label") == "THROW" for n in nodes.values()))
 
 

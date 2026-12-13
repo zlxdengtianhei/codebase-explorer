@@ -144,10 +144,6 @@ class DeltaReport:
     dirty_files: list[str] = field(default_factory=list)
     reconciled_from_git: bool = False
 
-    @property
-    def is_clean(self) -> bool:
-        return not (self.added or self.removed or self.modified or self.moved)
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "added": list(self.added),
@@ -342,6 +338,154 @@ def detect_git_renames(repo_root: Path | None, *, base_ref: str = "HEAD") -> dic
     return renames
 
 
+def _change_reasons(ofp: SymbolFingerprint, nfp: SymbolFingerprint) -> tuple[str, ...]:
+    """Which of the three hashes differ, in signature, body, out-calls order."""
+    return tuple(reason for reason, a, b in ((REASON_SIGNATURE, ofp.sig_hash, nfp.sig_hash),
+                                             (REASON_BODY, ofp.norm_body_hash, nfp.norm_body_hash),
+                                             (REASON_OUT_CALLS, ofp.out_calls_hash, nfp.out_calls_hash)) if a != b)
+
+
+def _pair_key(fp: SymbolFingerprint) -> tuple[str, str, str]:
+    return (fp.norm_kind, fp.sig_hash, fp.norm_body_hash)
+
+
+class _MoveMatcher:
+    """Pairs removed with added symbols as moves, pass by pass; each pair leaves both pools."""
+
+    def __init__(self, old_fps: dict[str, SymbolFingerprint], new_fps: dict[str, SymbolFingerprint],
+                 rename_map: dict[str, str]) -> None:
+        self.old_fps, self.new_fps, self.rename_map = old_fps, new_fps, rename_map
+        self.removed_pool = set(old_fps) - set(new_fps)
+        self.added_pool = set(new_fps) - set(old_fps)
+        self.moved: list[MovedSymbol] = []
+        self.modified: list[DirtySymbol] = []
+        self.used_git = False
+
+    def _move(self, ok: str, nk: str, new_path: str, match_kind: str) -> None:
+        self.moved.append(MovedSymbol(old_key=ok, new_key=nk, old_path=self.old_fps[ok].rel_path,
+                                      new_path=new_path, match_kind=match_kind))
+        self.removed_pool.remove(ok)
+        self.added_pool.remove(nk)
+        self.used_git = self.used_git or match_kind.startswith("git_rename")
+
+    def _added_by(self, key, *, skip_modules: bool = False) -> dict[tuple, list[str]]:
+        index: dict[tuple, list[str]] = defaultdict(list)
+        for nk in sorted(self.added_pool):
+            if not (skip_modules and self.new_fps[nk].norm_kind == "module"):
+                index[key(self.new_fps[nk])].append(nk)
+        return index
+
+    def rename_and_content(self) -> None:
+        """Pass 2a: Git rename + exact (norm_kind, sig_hash, norm_body_hash)."""
+        if not (self.rename_map and self.removed_pool and self.added_pool):
+            return
+        added = self._added_by(lambda fp: (fp.rel_path, *_pair_key(fp)))
+        for ok in sorted(self.removed_pool):
+            ofp = self.old_fps[ok]
+            target_path = self.rename_map.get(ofp.rel_path)
+            if not target_path:
+                continue
+            candidates = [nk for nk in added.get((target_path, *_pair_key(ofp)), []) if nk in self.added_pool]
+            if candidates:
+                # Prefer matching norm_qname
+                chosen = next((nk for nk in candidates if self.new_fps[nk].norm_qname == ofp.norm_qname), candidates[0])
+                self._move(ok, chosen, self.new_fps[chosen].rel_path, "git_rename+content")
+
+    def content(self) -> None:
+        """Pass 2b: Pure content fingerprint match (works without Git too!)."""
+        if not (self.removed_pool and self.added_pool):
+            return
+        added = self._added_by(_pair_key, skip_modules=True)
+        for ok in sorted(self.removed_pool):
+            ofp = self.old_fps[ok]
+            if ofp.norm_kind == "module":
+                continue
+            cands = [nk for nk in added.get(_pair_key(ofp), []) if nk in self.added_pool]
+            if not cands:
+                continue
+            # Prefer same norm_qname, then same leaf name
+            chosen = next((nk for nk in cands if self.new_fps[nk].norm_qname == ofp.norm_qname), None)
+            if chosen is None:
+                old_leaf = ofp.norm_qname.rsplit(".", 1)[-1]
+                leaf_cands = [nk for nk in cands if self.new_fps[nk].norm_qname.rsplit(".", 1)[-1] == old_leaf]
+                if len(leaf_cands) == 1:
+                    chosen = leaf_cands[0]
+                elif len(cands) == 1:
+                    chosen = cands[0]
+            if chosen is not None:
+                self._move(ok, chosen, self.new_fps[chosen].rel_path, "content_fingerprint")
+
+    def rename_and_name(self) -> None:
+        """Pass 2c: Git rename + same (norm_kind, norm_qname) even if body/sig/out_calls changed."""
+        if not (self.rename_map and self.removed_pool and self.added_pool):
+            return
+        added = self._added_by(lambda fp: (fp.rel_path, fp.norm_kind, fp.norm_qname))
+        for ok in sorted(self.removed_pool):
+            ofp = self.old_fps[ok]
+            target_path = self.rename_map.get(ofp.rel_path)
+            if not target_path:
+                continue
+            if ofp.norm_kind == "module":
+                mod_cands = [nk for nk in self.added_pool
+                             if self.new_fps[nk].rel_path == target_path and self.new_fps[nk].norm_kind == "module"]
+                if len(mod_cands) == 1:
+                    self._move(ok, mod_cands[0], target_path, "git_rename")
+                continue
+            cands = [nk for nk in added.get((target_path, ofp.norm_kind, ofp.norm_qname), []) if nk in self.added_pool]
+            if len(cands) == 1:
+                self._move(ok, cands[0], target_path, "git_rename")
+                reasons = _change_reasons(ofp, self.new_fps[cands[0]])
+                if reasons:
+                    self.modified.append(DirtySymbol(canonical_key=cands[0], reasons=reasons))
+
+    def modules(self) -> None:
+        """Pass 2d: Infer module move when declarations moved 1-to-1 between a removed file and an added file."""
+        moved_file_pairs: dict[str, set[str]] = defaultdict(set)
+        for mv in self.moved:
+            if mv.old_path != mv.new_path:
+                moved_file_pairs[mv.old_path].add(mv.new_path)
+        for old_p, new_ps in moved_file_pairs.items():
+            if len(new_ps) != 1:
+                continue
+            new_p = next(iter(new_ps))
+            old_mods = [ok for ok in self.removed_pool
+                        if self.old_fps[ok].rel_path == old_p and self.old_fps[ok].norm_kind == "module"]
+            new_mods = [nk for nk in self.added_pool
+                        if self.new_fps[nk].rel_path == new_p and self.new_fps[nk].norm_kind == "module"]
+            if len(old_mods) == 1 and len(new_mods) == 1:
+                self._move(old_mods[0], new_mods[0], new_p, "content_fingerprint")
+
+
+def _drop_moved_callees(modified: list[DirtySymbol], unchanged: list[str], moved: list[MovedSymbol],
+                        old_snapshot: GraphSnapshot, new_snapshot: GraphSnapshot) -> list[DirtySymbol]:
+    """Remap moved targets for common symbols whose ONLY change was out_calls: if a caller's own
+    signature and body are unchanged and every differing outgoing edge target belongs to a reconciled
+    MovedSymbol, do not falsely dirty the untouched caller! Returns the symbols still modified."""
+    moved_old_to_new = {mv.old_key: mv.new_key for mv in moved}
+    moved_old_keys = set(moved_old_to_new)
+    moved_new_keys = set(moved_old_to_new.values())
+    old_out: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    new_out: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for snapshot, out in ((old_snapshot, old_out), (new_snapshot, new_out)):
+        for edge in snapshot.edges:
+            if edge.kind in SEMANTIC_OUT_EDGE_KINDS:
+                out[edge.source_key].add((edge.kind, edge.target_key))
+    kept_modified: list[DirtySymbol] = []
+    for item in modified:
+        if item.reasons != (REASON_OUT_CALLS,):
+            kept_modified.append(item)
+            continue
+        o_edges = {(k, moved_old_to_new.get(t, t)) for k, t in old_out.get(item.canonical_key, set())}
+        diff_edges = o_edges ^ new_out.get(item.canonical_key, set())
+        # If every differing edge endpoint is a moved symbol (either remapped or
+        # awaiting import path update after git mv), the caller's own code didn't change.
+        if all(t in moved_old_keys or t in moved_new_keys for _, t in diff_edges):
+            unchanged.append(item.canonical_key)
+        else:
+            kept_modified.append(item)
+    return kept_modified
+
+
 def compute_delta(
     old_snapshot: GraphSnapshot | None,
     new_snapshot: GraphSnapshot,
@@ -390,216 +534,29 @@ def compute_delta(
     else:
         rename_map = {normalize_rel_path(k): normalize_rel_path(v) for k, v in git_renames.items()}
 
-    old_keys = set(old_fps)
-    new_keys = set(new_fps)
-    common_keys = old_keys & new_keys
-    removed_pool = set(old_keys - new_keys)
-    added_pool = set(new_keys - old_keys)
-
+    # 1. Compare common keys via triple hash
     unchanged: list[str] = []
     modified: list[DirtySymbol] = []
-    moved: list[MovedSymbol] = []
-    used_git = False
-
-    # 1. Compare common keys via triple hash
-    for key in sorted(common_keys):
-        ofp = old_fps[key]
-        nfp = new_fps[key]
-        reasons: list[str] = []
-        if ofp.sig_hash != nfp.sig_hash:
-            reasons.append(REASON_SIGNATURE)
-        if ofp.norm_body_hash != nfp.norm_body_hash:
-            reasons.append(REASON_BODY)
-        if ofp.out_calls_hash != nfp.out_calls_hash:
-            reasons.append(REASON_OUT_CALLS)
+    for key in sorted(set(old_fps) & set(new_fps)):
+        reasons = _change_reasons(old_fps[key], new_fps[key])
         if reasons:
-            modified.append(DirtySymbol(canonical_key=key, reasons=tuple(reasons)))
+            modified.append(DirtySymbol(canonical_key=key, reasons=reasons))
         else:
             unchanged.append(key)
 
     # 2. Reconcile moved / renamed symbols (non-module first, then modules)
-    def _pair_key(fp: SymbolFingerprint) -> tuple[str, str, str]:
-        return (fp.norm_kind, fp.sig_hash, fp.norm_body_hash)
+    matcher = _MoveMatcher(old_fps, new_fps, rename_map)
+    matcher.rename_and_content()
+    matcher.content()
+    matcher.rename_and_name()
+    matcher.modules()
+    moved = matcher.moved
+    modified += matcher.modified
+    if moved and old_snapshot is not None:
+        modified = _drop_moved_callees(modified, unchanged, moved, old_snapshot, new_snapshot)
 
-    # Pass 2a: Git rename + exact (norm_kind, sig_hash, norm_body_hash)
-    if rename_map and removed_pool and added_pool:
-        added_by_path_sig: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
-        for nk in sorted(added_pool):
-            nfp = new_fps[nk]
-            added_by_path_sig[(nfp.rel_path, *_pair_key(nfp))].append(nk)
-        for ok in sorted(list(removed_pool)):
-            ofp = old_fps[ok]
-            target_path = rename_map.get(ofp.rel_path)
-            if not target_path:
-                continue
-            bucket = added_by_path_sig.get((target_path, *_pair_key(ofp)), [])
-            candidates = [nk for nk in bucket if nk in added_pool]
-            if candidates:
-                # Prefer matching norm_qname
-                chosen = next((nk for nk in candidates if new_fps[nk].norm_qname == ofp.norm_qname), candidates[0])
-                moved.append(
-                    MovedSymbol(
-                        old_key=ok,
-                        new_key=chosen,
-                        old_path=ofp.rel_path,
-                        new_path=new_fps[chosen].rel_path,
-                        match_kind="git_rename+content",
-                    )
-                )
-                removed_pool.remove(ok)
-                added_pool.remove(chosen)
-                used_git = True
-
-    # Pass 2b: Pure content fingerprint match (works without Git too!)
-    if removed_pool and added_pool:
-        added_by_sig: dict[tuple[str, str, str], list[str]] = defaultdict(list)
-        for nk in sorted(added_pool):
-            nfp = new_fps[nk]
-            if nfp.norm_kind == "module":
-                continue
-            added_by_sig[_pair_key(nfp)].append(nk)
-        for ok in sorted(list(removed_pool)):
-            ofp = old_fps[ok]
-            if ofp.norm_kind == "module":
-                continue
-            cands = [nk for nk in added_by_sig.get(_pair_key(ofp), []) if nk in added_pool]
-            if not cands:
-                continue
-            # Prefer same norm_qname, then same leaf name
-            chosen = next((nk for nk in cands if new_fps[nk].norm_qname == ofp.norm_qname), None)
-            if chosen is None:
-                old_leaf = ofp.norm_qname.rsplit(".", 1)[-1]
-                leaf_cands = [nk for nk in cands if new_fps[nk].norm_qname.rsplit(".", 1)[-1] == old_leaf]
-                if len(leaf_cands) == 1:
-                    chosen = leaf_cands[0]
-                elif len(cands) == 1:
-                    chosen = cands[0]
-            if chosen is not None:
-                moved.append(
-                    MovedSymbol(
-                        old_key=ok,
-                        new_key=chosen,
-                        old_path=ofp.rel_path,
-                        new_path=new_fps[chosen].rel_path,
-                        match_kind="content_fingerprint",
-                    )
-                )
-                removed_pool.remove(ok)
-                added_pool.remove(chosen)
-
-    # Pass 2c: Git rename + same (norm_kind, norm_qname) even if body/sig/out_calls changed
-    if rename_map and removed_pool and added_pool:
-        added_by_path_qn: dict[tuple[str, str, str], list[str]] = defaultdict(list)
-        for nk in sorted(added_pool):
-            nfp = new_fps[nk]
-            added_by_path_qn[(nfp.rel_path, nfp.norm_kind, nfp.norm_qname)].append(nk)
-        for ok in sorted(list(removed_pool)):
-            ofp = old_fps[ok]
-            target_path = rename_map.get(ofp.rel_path)
-            if not target_path:
-                continue
-            if ofp.norm_kind == "module":
-                mod_cands = [nk for nk in added_pool if new_fps[nk].rel_path == target_path and new_fps[nk].norm_kind == "module"]
-                if len(mod_cands) == 1:
-                    chosen = mod_cands[0]
-                    moved.append(
-                        MovedSymbol(
-                            old_key=ok,
-                            new_key=chosen,
-                            old_path=ofp.rel_path,
-                            new_path=target_path,
-                            match_kind="git_rename",
-                        )
-                    )
-                    removed_pool.remove(ok)
-                    added_pool.remove(chosen)
-                    used_git = True
-                continue
-            cands = [nk for nk in added_by_path_qn.get((target_path, ofp.norm_kind, ofp.norm_qname), []) if nk in added_pool]
-            if len(cands) == 1:
-                chosen = cands[0]
-                nfp = new_fps[chosen]
-                moved.append(
-                    MovedSymbol(
-                        old_key=ok,
-                        new_key=chosen,
-                        old_path=ofp.rel_path,
-                        new_path=target_path,
-                        match_kind="git_rename",
-                    )
-                )
-                removed_pool.remove(ok)
-                added_pool.remove(chosen)
-                used_git = True
-                reasons = []
-                if ofp.sig_hash != nfp.sig_hash:
-                    reasons.append(REASON_SIGNATURE)
-                if ofp.norm_body_hash != nfp.norm_body_hash:
-                    reasons.append(REASON_BODY)
-                if ofp.out_calls_hash != nfp.out_calls_hash:
-                    reasons.append(REASON_OUT_CALLS)
-                if reasons:
-                    modified.append(DirtySymbol(canonical_key=chosen, reasons=tuple(reasons)))
-
-    # Pass 2d: Infer module move when declarations moved 1-to-1 between a removed file and an added file
-    moved_file_pairs: dict[str, set[str]] = defaultdict(set)
-    for mv in moved:
-        if mv.old_path != mv.new_path:
-            moved_file_pairs[mv.old_path].add(mv.new_path)
-    for old_p, new_ps in moved_file_pairs.items():
-        if len(new_ps) != 1:
-            continue
-        new_p = next(iter(new_ps))
-        old_mods = [ok for ok in removed_pool if old_fps[ok].rel_path == old_p and old_fps[ok].norm_kind == "module"]
-        new_mods = [nk for nk in added_pool if new_fps[nk].rel_path == new_p and new_fps[nk].norm_kind == "module"]
-        if len(old_mods) == 1 and len(new_mods) == 1:
-            moved.append(
-                MovedSymbol(
-                    old_key=old_mods[0],
-                    new_key=new_mods[0],
-                    old_path=old_p,
-                    new_path=new_p,
-                    match_kind="content_fingerprint",
-                )
-            )
-            removed_pool.remove(old_mods[0])
-            added_pool.remove(new_mods[0])
-
-    # Remap moved targets for common symbols whose ONLY change was out_calls:
-    # if a caller's own signature and body are unchanged and every differing
-    # outgoing edge target belongs to a reconciled MovedSymbol, do not falsely
-    # dirty the untouched caller!
-    moved_old_to_new = {mv.old_key: mv.new_key for mv in moved}
-    if moved_old_to_new and old_snapshot is not None:
-        moved_old_keys = set(moved_old_to_new)
-        moved_new_keys = set(moved_old_to_new.values())
-        old_out: dict[str, set[tuple[str, str]]] = defaultdict(set)
-        new_out: dict[str, set[tuple[str, str]]] = defaultdict(set)
-        for edge in old_snapshot.edges:
-            if edge.kind in SEMANTIC_OUT_EDGE_KINDS:
-                old_out[edge.source_key].add((edge.kind, edge.target_key))
-        for edge in new_snapshot.edges:
-            if edge.kind in SEMANTIC_OUT_EDGE_KINDS:
-                new_out[edge.source_key].add((edge.kind, edge.target_key))
-
-        kept_modified: list[DirtySymbol] = []
-        for item in modified:
-            if item.reasons != (REASON_OUT_CALLS,):
-                kept_modified.append(item)
-                continue
-            o_edges = {(k, moved_old_to_new.get(t, t)) for k, t in old_out.get(item.canonical_key, set())}
-            n_edges = new_out.get(item.canonical_key, set())
-            diff_edges = o_edges ^ n_edges
-            # If every differing edge endpoint is a moved symbol (either remapped or
-            # awaiting import path update after git mv), the caller's own code didn't change.
-            if all(t in moved_old_keys or t in moved_new_keys for _, t in diff_edges):
-                unchanged.append(item.canonical_key)
-            else:
-                kept_modified.append(item)
-        modified = kept_modified
-
-    added_sorted = sorted(added_pool)
-    removed_sorted = sorted(removed_pool)
+    added_sorted = sorted(matcher.added_pool)
+    removed_sorted = sorted(matcher.removed_pool)
     modified.sort(key=lambda d: d.canonical_key)
     moved.sort(key=lambda m: (m.old_key, m.new_key))
     unchanged.sort()
@@ -615,7 +572,7 @@ def compute_delta(
         unchanged=unchanged,
         dirty_keys=dirty_keys,
         dirty_files=dirty_files,
-        reconciled_from_git=used_git,
+        reconciled_from_git=matcher.used_git,
     )
 
 

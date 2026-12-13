@@ -4,7 +4,7 @@ The page boundary is a publishing decision, not a generation decision. The tree
 and its unit explanations stay frozen; this module only decides how many nodes
 one page prints, so re-rendering an existing run needs no model call.
 
-Three modes:
+Modes:
 
 ``group``   one page per tree node (the rule before 3.2)
 ``budget``  walk the tree from the top: a node whose whole subtree fits the
@@ -16,6 +16,15 @@ Three modes:
             begin, and its children's whole-subtree pages share pages with
             each other instead of with it. Fewer navigation levels; the entry
             page links every page (see ``cbe.wide_pages``)
+``sections`` as ``budget``, except that a section group (a node whose children all
+            are leaves, at most ``MAX_SECTIONS`` of them) is never split into child
+            pages: its page prints every child as a section, in tree order (the order
+            the grouping answer gives), even past the budget. Optional, not the default
+``sections-checked``
+            as ``sections``, except that a section group over the budget may still
+            promote a child to a page of its own when that child passed the group-name
+            check (``promote``, from ``cbe.group_check``); the others stay sections.
+            Promoted children are packed as ``budget`` packs them
 
 A page prints its root and a list of further tree nodes (``members``). A node's
 own unit explanations are never split, so the groups stay whole. Every node with
@@ -32,9 +41,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Collection, Mapping, Sequence
 
-PAGE_MODES = ("group", "budget", "wide")
+PAGE_MODES = ("group", "budget", "wide", "sections", "sections-checked")
+SECTION_MODES = ("sections", "sections-checked")
+#: A section group with more children than this is too many headings to scan
+#: (about 15 headings a page is where a reader stops scanning); it is split as ``budget`` splits.
+MAX_SECTIONS = 15
 DEFAULT_PAGE_MODE = "budget"
 DEFAULT_PAGE_BUDGET = 2500
 
@@ -43,6 +56,11 @@ Cost = Callable[[str, tuple[str, ...]], int]
 UNSPLITTABLE_LEAF = "leaf_over_budget"
 OWN_CONTENT_OVER_BUDGET = "own_content_over_budget"
 LINKS_OVER_BUDGET = "links_over_budget"
+SECTIONED_GROUP = "sectioned_group_kept_whole"
+#: A page the explain-depth rewrites (``cbe.deepen``) pushed past the budget it was cut by.
+DEEPENED_OVER_BUDGET = "deepened_over_budget"
+#: A page its "How it works" brief (``cbe.page_briefs``) pushed past the budget it was cut by.
+BRIEFED_OVER_BUDGET = "briefed_over_budget"
 
 
 @dataclass(frozen=True)
@@ -122,20 +140,29 @@ def descendants(children: Mapping[str, Sequence[str]], nid: str,
     return tuple(order)
 
 
+def section_group(children: Mapping[str, Sequence[str]], nid: str) -> bool:
+    """Whether ``nid`` is a section group: it has children, all of them leaves, and few
+    enough of them to print as headings on one page."""
+    kids = list(children.get(nid) or [])
+    return bool(kids) and len(kids) <= MAX_SECTIONS and not any(children.get(kid) for kid in kids)
+
+
 def plan_pages(*, nodes: Mapping[str, dict], children: Mapping[str, Sequence[str]],
                roots: Sequence[str], cost: Cost, budget: int = DEFAULT_PAGE_BUDGET,
-               mode: str = DEFAULT_PAGE_MODE) -> PagePlan:
-    """Cut the tree into pages. See the module docstring for the three modes.
+               mode: str = DEFAULT_PAGE_MODE, promote: Collection[str] = ()) -> PagePlan:
+    """Cut the tree into pages. See the module docstring for the modes.
 
     ``cost(root, members)`` returns the token count of the page that would be
     written for that root and those members; the renderer owns it, so this module
-    never guesses what a page will weigh.
+    never guesses what a page will weigh. ``promote`` names the children of section
+    groups that may stand as pages of their own (``sections-checked`` only).
     """
     if mode not in PAGE_MODES:
         raise ValueError(f"unknown page mode {mode!r}; expected one of {', '.join(PAGE_MODES)}")
     if budget < 1:
         raise ValueError("page budget must be at least 1 token")
     below = {nid: descendants(children, nid) for nid in nodes}
+    promote = frozenset(promote) if mode == "sections-checked" else frozenset()
     if mode == "group":
         pages = [Page(root=nid, members=(), tokens=cost(nid, ())) for nid in nodes]
         return PagePlan(mode=mode, budget=budget, pages=pages, root_of={nid: nid for nid in nodes})
@@ -180,6 +207,26 @@ def plan_pages(*, nodes: Mapping[str, dict], children: Mapping[str, Sequence[str
         close()
         return out
 
+    def sectioned(nid: str, kids: list[str], whole: int) -> list[Page]:
+        """A section group over the budget: every child stays a section of this page
+        unless it may be promoted; promoted children are packed in tree order while
+        the page still fits, and the rest become pages of their own."""
+        members: list[str] = []
+        own_pages: list[Page] = []
+        for kid in kids:
+            if kid in promote:
+                trial = tuple(members) + (kid,) + below[kid]
+                if measure(nid, trial) <= budget:
+                    members = list(trial)
+                else:
+                    own_pages.extend(plan_subtree(kid))
+                continue
+            members += [kid, *below[kid]]
+        tokens = whole if len(members) == len(below[nid]) else measure(nid, tuple(members))
+        first = Page(root=nid, members=tuple(members), tokens=tokens,
+                     over_budget=SECTIONED_GROUP if tokens > budget else None)
+        return [first] + own_pages
+
     def plan_subtree(nid: str) -> list[Page]:
         """Pages covering this node's subtree, in tree order. In ``budget`` the first has
         ``nid`` as root; in ``wide`` a node without units may be on none."""
@@ -191,6 +238,8 @@ def plan_pages(*, nodes: Mapping[str, dict], children: Mapping[str, Sequence[str
             return [Page(root=nid, members=(), tokens=whole, over_budget=UNSPLITTABLE_LEAF)]
         if mode == "wide" and not nodes[nid].get("unit_ids"):
             return side_by_side(nid, kids)
+        if mode in SECTION_MODES and section_group(children, nid):
+            return sectioned(nid, kids, whole)
         subs = [page for kid in kids for page in plan_subtree(kid)]
         packs: list[list[Page]] = [[]]
         for candidate in subs:
@@ -214,7 +263,12 @@ def plan_pages(*, nodes: Mapping[str, dict], children: Mapping[str, Sequence[str
     for root in roots:
         if root in nodes:
             pages.extend(plan_subtree(root))
+    return PagePlan(mode=mode, budget=budget, pages=pages, root_of=_root_of(nodes, below, pages, mode))
 
+
+def _root_of(nodes: Mapping[str, dict], below: Mapping[str, tuple[str, ...]], pages: list[Page],
+             mode: str) -> dict[str, str]:
+    """The page root that prints each node; a node on two pages or on none is an error."""
     root_of: dict[str, str] = {}
     for page in pages:
         for nid in page.nodes:
@@ -232,4 +286,4 @@ def plan_pages(*, nodes: Mapping[str, dict], children: Mapping[str, Sequence[str
     missing = sorted(set(nodes) - set(root_of))
     if missing:
         raise ValueError(f"{len(missing)} node(s) belong to no page: {missing[:5]}")
-    return PagePlan(mode=mode, budget=budget, pages=pages, root_of=root_of)
+    return root_of

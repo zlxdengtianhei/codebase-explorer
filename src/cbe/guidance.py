@@ -363,15 +363,6 @@ def get_role_guidance(role: str, *, registry: GuidanceRegistry | None = None) ->
     return (registry or DEFAULT_GUIDANCE_REGISTRY).get(role)
 
 
-def register_role_guidance(
-    guidance: RoleGuidance,
-    *,
-    builder: ContextBuilder | None = None,
-    registry: GuidanceRegistry | None = None,
-) -> None:
-    (registry or DEFAULT_GUIDANCE_REGISTRY).register(guidance, builder=builder)
-
-
 def build_query_context(
     record: dict[str, Any],
     *,

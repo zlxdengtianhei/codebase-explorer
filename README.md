@@ -165,6 +165,19 @@ Measured at 3.0, with the earlier 24,000-token default and the earlier file sele
 
 On CodeWikiBench across four repositories whose README and `docs/` were removed before generation (Chart.js, graphrag, marktext, FluentValidation; generation with DeepSeek V4.1 Flash), adding the 4.0 page to the same CBE run, against the same run without a build page, scored +2.85 [+0.46, +5.94] points with one judge (GLM 5.3 Flash) and +1.30 [−2.12, +4.75] with the other (MiMo v2.6 Flash), on the 0–100 scale. We had set beforehand that both lower bounds must be above 0; one is not, so we cannot tell the run with the page from the run without it, and the page stays off by default. On the same scale the earlier, narrower page against no page was −0.13 [−1.28, +0.84] (GLM 5.3 Flash) and +2.44 [−1.02, +6.17] (Mistral Large 4). The items the 4.0 page added were build topics (on marktext, file associations, Linux package formats and releasing went from 0 to 1 with both judges). Of the 10 newly scored items checked against the source, 7 were right, 2 partly right and 1 wrong (an ASP.NET Core integration assembly named wrongly on FluentValidation). The page costs about US$0.008 per repository at the same assumed price table.
 
+## Optional in 4.1: section pages, deeper passes, build facts, `cbe ask`
+
+```sh
+cbe host render --run-dir RUN --pages sections            # a group of code-holding subgroups on one page
+cbe generate /abs/repo --model MODEL --explain-depth      # rewrite the key units with values and conditions
+cbe generate /abs/repo --model MODEL --page-briefs --build-facts   # "How it works" per page; BUILD.md from facts
+cbe ask --run-dir RUN WORDS FROM THE QUESTION             # the likely places with their code, in one call
+```
+
+Each is off unless you give it; without them, runs and lookups compared with 4.0.1 printed the same bytes, apart from the render time that `--pages wide` writes on every render and the subcommand list in a usage error (counts in the changelog). `--pages sections` (and `sections-checked`, which first runs `cbe host name-check`) changes only how a render cuts pages. `--explain-depth` and `--page-briefs` are passes after the run; `generate --resume` adds them to an existing run, and the page boundaries stay. `--build-facts` (experimental) writes `docs/BUILD.md` from facts the program reads in manifests, CI and change notes, with no model call, instead of `--build-page`. `cbe ask` (and `cbe ask --list`, the ranked matches without code) is a read-only lookup; `find`, `query` and `source` are unchanged. Details are in [docs/reference.md](docs/reference.md).
+
+None of them is on by default because none passed the line set before measuring it; the readings are in the [changelog](CHANGELOG.md). In short: on CodeWikiBench (four repositories, two judges, 0–100) `--page-briefs` with `--build-facts` scored +0.58 [−0.74, +1.91] and +3.53 [+0.92, +6.57] against the same runs without them, and against CodeWiki 2.0 in the same judging batch the gap went from −4.54 to −2.48 [−4.22, −1.01]: smaller, still behind, at 1.16 times the generation cost on those four repositories (1.20 over the seven measured). `--explain-depth` and `--pages sections` could not be told apart from the default; `sections-checked` did worse than `sections`; `cbe ask` was measured only inside a larger change, which did not reach its token line.
+
 ## What it costs
 
 **Against CodeWiki 2.0, same model, same repositories.** Each tool generated once per repository through its own API path with DeepSeek V4.1 Flash; every call went through a counting proxy. CBE ran with a codegraph graph (and, on the four CodeWikiBench repositories, `--build-page`). Dollars are nominal: both sides are priced from one assumed table (US$0.28 per million uncached input tokens, 0.028 cached, 0.42 output), not from an invoice.

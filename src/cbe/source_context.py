@@ -212,6 +212,26 @@ class _ChunkPlan:
     scope_anchor: int | None = None
 
 
+def _residual_id(raw: bytes, path: str, language: str, start: int, end: int, used: set[str]) -> str:
+    """The id of one of a file's several leftover regions: its text's fingerprint, then the text
+    around it when two regions read the same, then a counter."""
+    from cbe.graph_backends.canonical_key import compute_sig_fp
+
+    res_text = raw[start:end].decode("utf-8", errors="replace")
+    res_fp = compute_sig_fp(res_text, "", language)
+    residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
+    if residual_id in used:
+        ctx_before = raw[max(0, start - 120):start].decode("utf-8", errors="replace")
+        ctx_after = raw[end:min(len(raw), end + 120)].decode("utf-8", errors="replace")
+        res_fp = compute_sig_fp(res_text, "", language, f"{ctx_before}\x1e{ctx_after}")
+        residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
+        while residual_id in used:
+            import hashlib
+            res_fp = hashlib.sha256(f"{res_fp}:{len(used)}".encode()).hexdigest()[:8]
+            residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
+    return residual_id
+
+
 def _plan_chunks(
     offsets: OffsetMap,
     declarations: list[_Declaration],
@@ -290,28 +310,13 @@ def _plan_chunks(
         for index, (seg_start, seg_end) in enumerate(segments):
             add_plan(decl, seg_start, seg_end, index, count)
 
-    from cbe.graph_backends.canonical_key import compute_sig_fp
-
     used_residual_ids: set[str] = set()
     for rng_start, rng_end in residual:
         segments, oversized = _split_byte_span(rng_start, rng_end, boundaries, statement_boundaries, max_bytes)
         record_oversized(oversized)
         count = len(segments)
-        if len(residual) == 1:
-            residual_id = canonical_symbol_id(path, "module_residual", "residual")
-        else:
-            res_text = offsets.raw[rng_start:rng_end].decode("utf-8", errors="replace")
-            res_fp = compute_sig_fp(res_text, "", language)
-            residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
-            if residual_id in used_residual_ids:
-                ctx_before = offsets.raw[max(0, rng_start - 120):rng_start].decode("utf-8", errors="replace")
-                ctx_after = offsets.raw[rng_end:min(total_bytes, rng_end + 120)].decode("utf-8", errors="replace")
-                res_fp = compute_sig_fp(res_text, "", language, f"{ctx_before}\x1e{ctx_after}")
-                residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
-                while residual_id in used_residual_ids:
-                    import hashlib
-                    res_fp = hashlib.sha256(f"{res_fp}:{len(used_residual_ids)}".encode()).hexdigest()[:8]
-                    residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
+        residual_id = (canonical_symbol_id(path, "module_residual", "residual") if len(residual) == 1
+                       else _residual_id(offsets.raw, path, language, rng_start, rng_end, used_residual_ids))
         used_residual_ids.add(residual_id)
         for index, (seg_start, seg_end) in enumerate(segments):
             plans.append(

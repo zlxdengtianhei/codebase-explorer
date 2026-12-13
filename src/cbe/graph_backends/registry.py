@@ -54,9 +54,6 @@ class GraphBackendRegistry:
             )
         return self._backends[name]
 
-    def list_names(self) -> list[str]:
-        return list(self._order)
-
     def list_overlays(self) -> list[str]:
         return sorted(self._overlays)
 

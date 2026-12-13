@@ -1,0 +1,144 @@
+"""``--update``: keep from an earlier run of the same repository what the code change did not touch."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from cbe import checks, symbols
+from cbe.run_records import HostRunError, partial_path, read_accepted, state_dir, write_json
+
+
+def _symbol_digests(context: dict[str, Any]) -> dict[str, str]:
+    """One digest per inventory id: a symbol's source text across every chunk it was cut into,
+    or one segment's text where the inventory lists segments."""
+    pieces: dict[str, list[tuple[int, str]]] = {}
+    for chunk in context.get("chunks") or []:
+        sid = chunk.get("symbol_id") or chunk["id"]
+        digest = chunk.get("sha256") or hashlib.sha256((chunk.get("text") or "").encode("utf-8")).hexdigest()
+        pieces.setdefault(sid, []).append((int(chunk.get("segment_index") or 0), digest))
+    digests = {sid: hashlib.sha256("".join(d for _, d in sorted(rows)).encode()).hexdigest()
+               for sid, rows in pieces.items()}
+    # A class cut into segments is inventoried per segment (``…::s0``): those ids are chunk ids.
+    for chunk in context.get("chunks") or []:
+        digests.setdefault(chunk["id"], chunk.get("sha256")
+                           or hashlib.sha256((chunk.get("text") or "").encode("utf-8")).hexdigest())
+    return digests
+
+
+def _id_index(state: dict[str, Any], symbol_digests: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """Per inventory id: the reading batch it falls in and the digest of its source text.
+
+    A unit covers its own id, its members and the ids folded into it (a class segment, a
+    file's other leftover regions), so the comparison is per id, not per table row."""
+    index: dict[str, dict[str, Any]] = {}
+    for module in state["modules"]:
+        only = (module.get("part") or {}).get("ids")
+        keep = None if only is None else set(only)
+        for path in module["files"]:
+            for symbol in state["inventory"][path]["symbols"]:
+                if keep is None or symbol["id"] in keep:
+                    index[symbol["id"]] = {"module": module["number"], "path": path,
+                                           "digest": symbol_digests.get(symbol["id"])}
+    return index
+
+
+def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, Any], previous: Path) -> dict[str, Any]:
+    """Keep from an earlier run of this repository what the code change did not touch.
+
+    A detail unit is kept when every symbol it explains has the same source text in both
+    snapshots (symbol ids carry no byte offset, so a line added above does not change them)
+    and all of them fall in one reading batch of the new plan. A batch whose units are all
+    kept needs no subagent; a batch with some kept asks only for its changed and new symbols,
+    with only their source. The earlier grouping layers and overview are kept too: once the
+    detail is settled, the in-run delta (``layer_tree.reconcile``) re-asks only the
+    layer-1 chunks whose units changed and the layers above them. Kept units keep their
+    text; pages are packed again at render time, so a page can change when a layer above it
+    is re-asked."""
+    previous = Path(previous).resolve()
+    try:
+        before = json.loads((state_dir(previous) / "state.json").read_text(encoding="utf-8"))
+        before_context = json.loads((previous / "context.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HostRunError(f"--update needs a finished earlier run directory: {exc}") from exc
+    if Path(before.get("repo") or "").resolve() != Path(state["repo"]).resolve():
+        raise HostRunError("--update must name a run of the same repository")
+    if before.get("schema") != state["schema"]:
+        raise HostRunError("--update needs a run made by this CBE version; start a fresh plan")
+    new_ids = _id_index(state, _symbol_digests(context))
+    old_ids = _id_index(before, _symbol_digests(before_context))
+    explained_regions: set[tuple[str, str]] = set()  # (path, kind) of module code the earlier run explained
+    units_before = 0
+    kept: dict[int, list[dict]] = {}
+    for row in before["modules"]:
+        if row.get("part"):
+            continue  # a long file cut into parts is read again whole: its unit pieces are not stable
+        number = row["number"] + 1
+        tid = f"repair_{number}" if before["tasks"].get(f"repair_{number}", {}).get("status") == "done" \
+            else f"module_{number}"
+        if before["tasks"].get(tid, {}).get("status") != "done":
+            continue
+        output = read_accepted(previous, tid) or {}
+        for unit in output.get("units") or []:
+            units_before += 1
+            covered = checks._covered_ids(unit)
+            if unit.get("kind") not in checks.GAP_KINDS and covered and covered[0] in old_ids:
+                explained_regions.add((old_ids[covered[0]]["path"], unit.get("kind")))
+            homes = {new_ids.get(sid, {}).get("module") for sid in covered}
+            same = all(sid in new_ids and sid in old_ids and new_ids[sid]["digest"] is not None
+                       and new_ids[sid]["digest"] == old_ids[sid]["digest"] for sid in covered)
+            if same and len(homes) == 1 and None not in homes:
+                kept.setdefault(homes.pop(), []).append(unit)
+    host = state_dir(run_dir)
+    done = gap_only = 0
+    for module in state["modules"]:
+        units = kept.get(module["number"])
+        if not units or module.get("part"):
+            continue
+        tid = f"module_{module['number'] + 1}"
+        task = state["tasks"][tid]
+        table = symbols.batch_table(module["files"], state["inventory"])
+        covered = checks.covered_ids(units, table)
+        # Module code is asked again where the earlier run explained that kind in that file, and
+        # everywhere in a file the earlier run did not have: a full run asks for a new file's
+        # module code, so an update that keeps the rest of the batch must ask for it too.
+        also = [row["id"] for row in table if row["kind"] not in checks.GAP_KINDS and row["id"] not in covered
+                and ((row["path"], row["kind"]) in explained_regions or row["path"] not in before["inventory"])]
+        gaps = checks.find_gaps(table, units)
+        if gaps or also:
+            write_json(partial_path(run_dir, tid), {"units": units, "flags": [f"kept {len(units)} unit(s) from run "
+                                                                              f"{before['run_tag']}"],
+                                                    "invalid": [], "notes": "", "decoded": True, "ask": also})
+            gap_only += 1
+            continue
+        write_json(host / "accepted" / f"{tid}.json", checks.assemble_details(table, units))
+        task.update(status="done", output=f"host/accepted/{tid}.json",
+                    flags=[f"kept from run {before['run_tag']}: the source of all {len(units)} unit(s) is unchanged"])
+        done += 1
+    layer_kept = 0
+    if before.get("clustering"):
+        for tid, task in before["tasks"].items():
+            if task["kind"] not in {"layer", "overview"} or task["status"] != "done":
+                continue
+            answer = read_accepted(previous, tid)
+            if answer is None:
+                continue
+            write_json(host / "accepted" / f"{tid}.json", answer)
+            # No subagent runs for a kept task in this run: its usage and attempts stay with the
+            # earlier run, so `cost` and `import-usage` count only this run's work.
+            history = {"usage", "exact_usage", "sent", "lease", "leased_at", "submitted_at", "seconds", "errors"}
+            state["tasks"][tid] = {**{k: v for k, v in task.items() if k not in history},
+                                   "attempts": 0, "usage": [], "sent": [], "errors": [], "lease": None,
+                                   "seconds": None, "flags": [f"kept from run {before['run_tag']}"]}
+            layer_kept += 1
+        if layer_kept:
+            state["clustering"] = {key: value for key, value in before["clustering"].items()
+                                   if key in {"input", "unit_hashes", "contract_hashes", "layer_fingerprints", "chunks"}}
+    state["update_from"] = {"run_dir": str(previous), "run_tag": before["run_tag"]}
+    return {"from_run_tag": before["run_tag"], "units_before": units_before,
+            "units_kept": sum(len(units) for units in kept.values()),
+            "modules_done": done, "modules_gap_only": gap_only,
+            "modules_full": len(state["modules"]) - done - gap_only,
+            "layer_tasks_kept": layer_kept}

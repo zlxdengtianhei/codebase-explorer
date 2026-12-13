@@ -21,7 +21,7 @@ cbe --version
 cbe languages
 ```
 
-`cbe --version` prints `cbe 4.0.1`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
+`cbe --version` prints `cbe 4.1.0`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
 
 The standard installation includes Tree-sitter grammars for C, C++, Python, JavaScript, TypeScript/TSX, Java, and Go. The `languages` extra adds Ruby, Rust, PHP, and C#; `languages-community` adds the community grammars for Kotlin and Swift:
 
@@ -124,6 +124,10 @@ global_error | cJSON.c::module_region::global_error | module_region | cJSON.c:L9
 ```
 
 Each line is `name | id | kind | location | summary | match: fields`. Only the first row is `cJSON_Parse` itself. The file's module code and `global_error` match only in `outgoing` and `incoming`: they are neighbors, not the symbol you searched for. Since 4.0 an ID is the path, the kind and the qualified name (`cJSON.c::function::cJSON_Parse`); it no longer ends in a byte offset, so it stays the same when code above the symbol moves. Two declarations with the same name in one scope get a short hash suffix. `--json` prints the same rows as objects with `id`, `name`, `kind`, `location`, `summary` and `matched_fields`.
+
+`cbe ask --list` (optional) lists ranked matches instead of plain `find`'s catalogue order: a hit in a name or ID counts above one in a signature, summary or explanation, and a hit only in a neighbour's edge list counts least; an exact name or ID comes first and test code just below the code it tests. When no entry holds the whole term and it has several words, an entry matches when it holds every word, then entries holding some of the words rank by how high each word ranks them (the output says so), and with no entry at all the checkout's own text is searched. Module-code pieces of one file with one summary are folded. Each line is `id | lines | summary`; the text ends with up to three likely answer places (not tests, best first) and a next step. It prints 10 lines unless `--limit` says otherwise. A term that names a third-party package the code imports gets a line saying where it is imported and that its code is not in this checkout.
+
+`cbe ask --run-dir RUN WORDS [--repo PATH] [--count N] [--lines N]` (optional) takes the words of a question, quoted or not, finds the places as `ask --list` does and prints the first `--count` (default 3) with up to `--lines` (default 40) numbered lines of live code each, then other matches, a line naming the third-party packages the printed code imports, and a next step. When no place has a line range it prints what `ask --list` prints. Plain `find`, `query` and `source` print as before.
 
 `cbe query --run-dir RUN --id ID [--json] [--repo PATH | --docs-only] [--context N] [--edges all|import,call,cfg,dataflow] [--units [--depth N]]` takes an ID: an inventory symbol ID or unit ID from `find`, a `grp:` group ID, a file path, or a responsibility-node ID (a tree node's ID, for example `core-parsing`; a node that a page prints as a section has no page file of its own, so `catalog.json` `pages.root_of` names the page that prints it, where you find the node by its heading). It also takes the names a page shows, tried in this order: a group unit's heading without the `grp:` prefix; a unit heading or its anchor (`u-…`, with or without `#`); a symbol name. When one ID matches, the output starts with `resolved: NAME -> ID`; when several match, it lists them and exits 2 without choosing. `cbe source` resolves names the same way. The text view prints the explanation once, then one line per relation or edge:
 
@@ -292,6 +296,52 @@ and the read budget counts the task under `build`. `cbe generate RUN_REPO --run-
 --build-page --model MODEL` (with the run's `--base-url` and `--api-key-env`) on an existing run re-reads these files and reruns only the `build` task; every
 other page renders as before.
 
+`cbe host render --pages sections` (off by default) cuts pages as `budget` does, except that a section group, a node whose children are all leaves and at most 15, is never split into child pages: its page prints every child as a section in tree order, even past the budget, and such a page is marked `sectioned_group_kept_whole` in `RUN.md` when it is over. `--pages sections-checked` keeps that rule except for children that passed `cbe host name-check --run-dir RUN --model MODEL [--config FILE] [--sample 10] [--threshold 0.8] [--seed N] [--workers 4]`: for each section group a `sections` render kept whole past the budget, a model is shown the subgroups' names and sampled units and sorts each unit back into a subgroup; a subgroup with at least the threshold sorted right may stand as its own page (`name_check.json` in the run directory). Use a model from another family than the one that wrote the group names.
+
+`--explain-depth [SHARE]` on `cbe generate` (off by default; bare: 0.10, at most 0.15) adds one
+pass after the run renders. It picks the key units, those used by the most other units in other
+files, then those used at all, imported, and public; test, fixture and example files never count;
+each page's most used unit comes first. At most SHARE of all units are picked. For each, the model
+sees the numbered source, the units that use it and those it uses, and (Python) the facts read
+from the syntax tree, and rewrites the explanation: what it does and why it exists, its key values
+and conditions with line numbers `(L123)`, and how it works with those partners. A citation
+outside the lines shown is removed, and a unit whose answer fails twice keeps its stored
+explanation. Rewrites are stored in `host/deepen.json` and printed after the page boundary is cut,
+so groups, pages, anchors and URLs stay those of the run without the pass; `RUN.md` says how many
+units were rewritten, the calls are `deepen_N` rows in `calls.csv`, and `summary.json` has an
+`explain_depth` entry. `cbe generate RUN_REPO --run-dir RUN --resume --explain-depth --model MODEL`
+adds the pass to an existing run.
+
+`--page-briefs` on `cbe generate` (off by default) adds one pass after the run renders. For each
+page with at least two non-test units the program gathers the page's units with their first
+sentences, the call chains among them and the calls that cross into and out of the page (call,
+reference and extends edges), and the numbered source of up to three entry units: units used from
+other pages, configuration-like types (shown as their field and constant lines), and public units
+that nothing calls or that sit in an entry-like file (`cli`, `main`, `index`, `api`, `__init__`).
+The model writes 3 to 6 sentences per page: what the part is for and the approach it follows, the
+flow across the units, and the key values and conditions cited `(L123)`; a citation outside the
+lines shown is removed. Small pages share a call (at most 3 pages). One last call writes 3 to 6
+main flows across pages for INDEX.md, linking pages as `[[page-id]]`; an id that is not a page is
+dropped. Briefs are stored in `host/briefs.json` and printed after the page boundary is cut, under
+`## How it works` (the root's own units follow under `## Units`), so groups, pages, anchors and URLs
+stay those of the run without the pass; `--pages wide` prints no briefs. The calls are `briefs_N`
+and `briefs_flows` rows in `calls.csv`; `summary.json` has a `page_briefs` entry and `RUN.md` says
+how many pages carry a brief. `cbe generate RUN_REPO --run-dir RUN --resume --page-briefs --model
+MODEL` adds the pass to an existing run.
+
+`--build-facts` (experimental, off unless given) is the program-only alternative to
+`--build-page`: BUILD.md lists the facts the program reads, with one handler per file kind, from
+`package.json`, `pyproject.toml`, `setup.py`, MSBuild project, props and solution files,
+`global.json`, CI workflows (GitHub Actions, Azure Pipelines and the other names `--build-page`
+reads), `electron-builder` configuration, Linux desktop and AppStream files, Dockerfiles,
+bundler configs, build and publish scripts, change and migration notes, and README install
+commands; it also lists the environment variables and configuration file names the source reads.
+Every fact cites its file and line; no model is asked and no task is queued. The two cannot be
+combined: `generate --build-facts` stops with an error when `--build-page` is given or the config
+file sets `build_page`. `cbe build-facts REPO [--json] [--brief-tokens]` prints the same page (or
+its facts) without a run; `--brief-tokens` reports the input of the one optional model call
+that would turn the facts into a few cited sentences (`build_facts.brief_prompt`; not sent).
+
 `cbe find --run-dir "$RUN" LIMIT` accepts the same search term as `--term LIMIT`.
 `cbe query --run-dir "$RUN" "$ID"` accepts the same ID as `--id "$ID"`.
 The flag forms and JSON output remain compatible. If both forms are supplied,
@@ -364,7 +414,7 @@ Four files of [cJSON](https://github.com/DaveGamble/cJSON) at commit `6d9f244`, 
 
    ```sh
    uv tool install codebase-explorer      # or: pipx install codebase-explorer; from a checkout: uv tool install --python 3.13 .
-   cbe --version    # prints: cbe 4.0.1
+   cbe --version    # prints: cbe 4.1.0
    cbe languages    # c, cpp, python, javascript, typescript, tsx, java and go show "available": true
    ```
 

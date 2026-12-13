@@ -49,6 +49,79 @@ def _extract_imports_and_calls(rel: str, text: str, language: str) -> tuple[set[
     return imports, calls
 
 
+def _lightweight_edges(nodes: list[GraphNode], file_texts: dict[str, tuple[str, str]]) -> list[GraphEdge]:
+    """Import edges between modules and call edges to unambiguous declarations, read from the text."""
+    # Resolve lightweight import and call edges between canonical_keys
+    module_by_stem: dict[str, list[str]] = {}
+    module_by_rel: dict[str, str] = {}
+    decls_by_name: dict[str, list[str]] = {}
+    for node in nodes:
+        if node.norm_kind == "module":
+            module_by_rel[node.rel_path] = node.canonical_key
+            p = PurePosixPath(node.rel_path)
+            for alias in {
+                p.stem,
+                ".".join(p.with_suffix("").parts),
+                ".".join(p.with_suffix("").parts[1:]) if len(p.parts) > 1 else p.stem,
+            }:
+                if alias:
+                    module_by_stem.setdefault(alias, []).append(node.canonical_key)
+        else:
+            decls_by_name.setdefault(node.name, []).append(node.canonical_key)
+
+    edges: list[GraphEdge] = []
+    seen: set[tuple[str, str, str]] = set()
+    for rel, (text, lang) in file_texts.items():
+        src_mod = module_by_rel.get(rel)
+        if not src_mod:
+            continue
+        imports, _ = _extract_imports_and_calls(rel, text, lang)
+        for imp in sorted(imports):
+            clean = imp.lstrip("./").replace("/", ".")
+            clean = re.sub(r"\.(?:js|ts|tsx|py|c|h)$", "", clean)
+            targets = module_by_stem.get(clean) or module_by_stem.get(clean.rsplit(".", 1)[-1]) or []
+            for tgt_mod in targets:
+                if tgt_mod != src_mod and (src_mod, tgt_mod, "imports") not in seen:
+                    seen.add((src_mod, tgt_mod, "imports"))
+                    edges.append(
+                        GraphEdge(
+                            source_key=src_mod,
+                            target_key=tgt_mod,
+                            kind="imports",
+                            confidence=0.8,
+                            provenance="extracted",
+                            rel_path=rel,
+                        )
+                    )
+
+        # Per-declaration call edges (only to unambiguous targets)
+        lines = text.splitlines()
+        for node in nodes:
+            if node.rel_path != rel or node.norm_kind not in {"function", "method"}:
+                continue
+            body = "\n".join(lines[max(0, node.span.start_line - 1):max(node.span.start_line, node.span.end_line)])
+            _, called = _extract_imports_and_calls(rel, body, lang)
+            for cname in sorted(called):
+                if cname == node.name:
+                    continue
+                cands = decls_by_name.get(cname) or []
+                if len(cands) == 1:
+                    tgt = cands[0]
+                    if tgt != node.canonical_key and (node.canonical_key, tgt, "calls") not in seen:
+                        seen.add((node.canonical_key, tgt, "calls"))
+                        edges.append(
+                            GraphEdge(
+                                source_key=node.canonical_key,
+                                target_key=tgt,
+                                kind="calls",
+                                confidence=0.7,
+                                provenance="inferred",
+                                rel_path=rel,
+                            )
+                        )
+    return edges
+
+
 class TreeSitterFallbackBackend:
     """Zero-external-binary fallback backend using CBE's Tree-sitter grammars."""
 
@@ -142,74 +215,7 @@ class TreeSitterFallbackBackend:
         nodes = assign_canonical_keys(raw_symbols, repo)
         nodes_by_key: dict[str, GraphNode] = {n.canonical_key: n for n in nodes}
 
-        # Resolve lightweight import and call edges between canonical_keys
-        module_by_stem: dict[str, list[str]] = {}
-        module_by_rel: dict[str, str] = {}
-        decls_by_name: dict[str, list[str]] = {}
-        for node in nodes:
-            if node.norm_kind == "module":
-                module_by_rel[node.rel_path] = node.canonical_key
-                p = PurePosixPath(node.rel_path)
-                for alias in {
-                    p.stem,
-                    ".".join(p.with_suffix("").parts),
-                    ".".join(p.with_suffix("").parts[1:]) if len(p.parts) > 1 else p.stem,
-                }:
-                    if alias:
-                        module_by_stem.setdefault(alias, []).append(node.canonical_key)
-            else:
-                decls_by_name.setdefault(node.name, []).append(node.canonical_key)
-
-        edges: list[GraphEdge] = []
-        seen: set[tuple[str, str, str]] = set()
-        for rel, (text, lang) in file_texts.items():
-            src_mod = module_by_rel.get(rel)
-            if not src_mod:
-                continue
-            imports, _ = _extract_imports_and_calls(rel, text, lang)
-            for imp in sorted(imports):
-                clean = imp.lstrip("./").replace("/", ".")
-                clean = re.sub(r"\.(?:js|ts|tsx|py|c|h)$", "", clean)
-                targets = module_by_stem.get(clean) or module_by_stem.get(clean.rsplit(".", 1)[-1]) or []
-                for tgt_mod in targets:
-                    if tgt_mod != src_mod and (src_mod, tgt_mod, "imports") not in seen:
-                        seen.add((src_mod, tgt_mod, "imports"))
-                        edges.append(
-                            GraphEdge(
-                                source_key=src_mod,
-                                target_key=tgt_mod,
-                                kind="imports",
-                                confidence=0.8,
-                                provenance="extracted",
-                                rel_path=rel,
-                            )
-                        )
-
-            # Per-declaration call edges (only to unambiguous targets)
-            lines = text.splitlines()
-            for node in nodes:
-                if node.rel_path != rel or node.norm_kind not in {"function", "method"}:
-                    continue
-                body = "\n".join(lines[max(0, node.span.start_line - 1):max(node.span.start_line, node.span.end_line)])
-                _, called = _extract_imports_and_calls(rel, body, lang)
-                for cname in sorted(called):
-                    if cname == node.name:
-                        continue
-                    cands = decls_by_name.get(cname) or []
-                    if len(cands) == 1:
-                        tgt = cands[0]
-                        if tgt != node.canonical_key and (node.canonical_key, tgt, "calls") not in seen:
-                            seen.add((node.canonical_key, tgt, "calls"))
-                            edges.append(
-                                GraphEdge(
-                                    source_key=node.canonical_key,
-                                    target_key=tgt,
-                                    kind="calls",
-                                    confidence=0.7,
-                                    provenance="inferred",
-                                    rel_path=rel,
-                                )
-                            )
+        edges = _lightweight_edges(nodes, file_texts)
 
         return GraphSnapshot(
             backend_name=self.name,

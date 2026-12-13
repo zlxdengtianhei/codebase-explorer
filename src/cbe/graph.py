@@ -503,6 +503,49 @@ def _fingerprint(manifest: list[dict], config_manifest: list[dict], components: 
     return hashlib.sha256(payload).hexdigest()
 
 
+def _graph_document(repo_path: Path, suffix_map: dict[str, str], manifest: list[dict], config_manifest: list,
+                    requested: list[str], *, name: str, version: str, status: str, overlay_sources: list,
+                    nodes: list[dict], edges: list[dict], unresolved_refs: list,
+                    diagnostics: list[dict]) -> dict[str, Any]:
+    """The cbe-graph document of one backend run, ``resolved`` or ``failed``; its provenance records
+    whether the source and the build configuration stayed the same while the backend ran."""
+    components = [{"name": name, "version": version, "status": status}]
+    provenance = {
+        "source_stable": discover_sources(repo_path, suffix_map=suffix_map) == manifest,
+        "config_stable": discover_config(repo_path) == config_manifest,
+        "config_manifest": config_manifest,
+        "source_manifest_scope": "registered_sources",
+        "analyzed_languages": requested,
+        "backend_components": components,
+        "overlay_sources": overlay_sources,
+        "analyzed_at": datetime.now(timezone.utc).isoformat(),
+        "fingerprint": _fingerprint(manifest, config_manifest, components),
+    }
+    return {
+        "schema": SCHEMA_GRAPH,
+        "source_manifest": manifest,
+        "backend": {"name": name, "version": version, "components": components,
+                    "overlay_sources": list(overlay_sources)},
+        "provenance": provenance,
+        "nodes": nodes,
+        "edges": edges,
+        "unresolved_refs": unresolved_refs,
+        "capabilities": [{"language": lang, "graph": gkind, "backend": name, "status": status}
+                         for lang in (requested or ["unknown"]) for gkind in ("call", "import")],
+        "diagnostics": diagnostics,
+        "non_call_sites": {},
+    }
+
+
+def _write_graph(graph: dict[str, Any], repo_path: Path, out_path: Path, files) -> dict[str, Any]:
+    """Drop repository paths, add the quality report, and write the graph JSON."""
+    graph = _scrub_repository_paths(graph, repo_path)
+    graph["quality"] = graph_quality(graph, existing_paths=files)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(graph, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return graph
+
+
 def analyze_graph(
     repo: str | Path,
     output: str | Path,
@@ -546,53 +589,12 @@ def analyze_graph(
             overlays=overlays,
         )
     except GraphError as exc:
-        failed_components = [{"name": backend, "version": "unavailable", "status": "failed"}]
-        failed_capabilities = [
-            {
-                "language": lang,
-                "graph": gkind,
-                "backend": backend,
-                "status": "failed",
-            }
-            for lang in (requested or ["unknown"])
-            for gkind in ("call", "import")
-        ]
-        failed_diagnostics = [
-            {"path": None, "code": "no_backend_completed", "message": str(exc)},
-            {"path": None, "code": "backend_unavailable", "message": str(exc)},
-        ]
-        failed_provenance = {
-            "source_stable": discover_sources(repo_path, suffix_map=suffix_map) == manifest,
-            "config_stable": discover_config(repo_path) == config_manifest,
-            "config_manifest": config_manifest,
-            "source_manifest_scope": "registered_sources",
-            "analyzed_languages": requested,
-            "backend_components": failed_components,
-            "overlay_sources": [],
-            "analyzed_at": datetime.now(timezone.utc).isoformat(),
-            "fingerprint": _fingerprint(manifest, config_manifest, failed_components),
-        }
-        failed_graph: dict[str, Any] = {
-            "schema": SCHEMA_GRAPH,
-            "source_manifest": manifest,
-            "backend": {
-                "name": backend,
-                "version": "unavailable",
-                "components": failed_components,
-                "overlay_sources": [],
-            },
-            "provenance": failed_provenance,
-            "nodes": [],
-            "edges": [],
-            "unresolved_refs": [],
-            "capabilities": failed_capabilities,
-            "diagnostics": failed_diagnostics,
-            "non_call_sites": {},
-        }
-        failed_graph = _scrub_repository_paths(failed_graph, repo_path)
-        failed_graph["quality"] = graph_quality(failed_graph, existing_paths=files)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(failed_graph, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        failed_graph = _graph_document(
+            repo_path, suffix_map, manifest, config_manifest, requested, name=backend, version="unavailable",
+            status="failed", overlay_sources=[], nodes=[], edges=[], unresolved_refs=[],
+            diagnostics=[{"path": None, "code": "no_backend_completed", "message": str(exc)},
+                         {"path": None, "code": "backend_unavailable", "message": str(exc)}])
+        failed_graph = _write_graph(failed_graph, repo_path, out_path, files)
         raise GraphError(str(exc), graph=failed_graph) from exc
 
     # Keep source_manifest, nodes, and edges strictly within ``registered_sources`` scope;
@@ -627,73 +629,24 @@ def analyze_graph(
             and (not e_dict.get("path") or e_dict.get("path") in registered_paths)
         )
     ]
-    diagnostics = list(snapshot.diagnostics)
-
-    components = [{
-        "name": snapshot.backend_name,
-        "version": snapshot.backend_version,
-        "status": "resolved",
-    }]
-    capabilities = [
-        {
-            "language": lang,
-            "graph": gkind,
-            "backend": snapshot.backend_name,
-            "status": "resolved",
-        }
-        for lang in (requested or ["unknown"])
-        for gkind in ("call", "import")
-    ]
-
-    source_stable = discover_sources(repo_path, suffix_map=suffix_map) == manifest
-    config_stable = discover_config(repo_path) == config_manifest
-    if not source_stable:
-        diagnostics.append({
+    graph = _graph_document(
+        repo_path, suffix_map, manifest, config_manifest, requested, name=snapshot.backend_name,
+        version=snapshot.backend_version, status="resolved", overlay_sources=list(snapshot.overlay_sources),
+        nodes=nodes, edges=edges, unresolved_refs=list(snapshot.unresolved_refs),
+        diagnostics=list(snapshot.diagnostics))
+    if not graph["provenance"]["source_stable"]:
+        graph["diagnostics"].append({
             "path": None,
             "code": "source_changed_during_build",
             "message": "source bytes changed while the analyzer ran; the graph no longer matches the current source",
         })
-    if not config_stable:
-        diagnostics.append({
+    if not graph["provenance"]["config_stable"]:
+        graph["diagnostics"].append({
             "path": None,
             "code": "config_changed_during_build",
             "message": "build/module-resolution configuration changed while the analyzer ran",
         })
-
-    provenance = {
-        "source_stable": source_stable,
-        "config_stable": config_stable,
-        "config_manifest": config_manifest,
-        "source_manifest_scope": "registered_sources",
-        "analyzed_languages": requested,
-        "backend_components": components,
-        "overlay_sources": list(snapshot.overlay_sources),
-        "analyzed_at": datetime.now(timezone.utc).isoformat(),
-        "fingerprint": _fingerprint(manifest, config_manifest, components),
-    }
-
-    graph: dict[str, Any] = {
-        "schema": SCHEMA_GRAPH,
-        "source_manifest": manifest,
-        "backend": {
-            "name": snapshot.backend_name,
-            "version": snapshot.backend_version,
-            "components": components,
-            "overlay_sources": list(snapshot.overlay_sources),
-        },
-        "provenance": provenance,
-        "nodes": nodes,
-        "edges": edges,
-        "unresolved_refs": list(snapshot.unresolved_refs),
-        "capabilities": capabilities,
-        "diagnostics": diagnostics,
-        "non_call_sites": {},
-    }
-    graph = _scrub_repository_paths(graph, repo_path)
-    graph["quality"] = graph_quality(graph, existing_paths=files)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(graph, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return graph
+    return _write_graph(graph, repo_path, out_path, files)
 
 
 def _scrub_repository_paths(value, repo):

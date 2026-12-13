@@ -331,6 +331,101 @@ def _preceding_context(lines: list[str], start_line: int, window: int) -> str:
     return "\n".join(collected)
 
 
+def _lexical_qname(raw: RawSymbol, nk: str, containers: list[tuple[int, int, str, str]]) -> str:
+    """Step 2: the qualified name from the declaration containers that enclose the symbol's lines,
+    or from the backend's qualified name when the symbol has no line span."""
+    name = raw.name.strip()
+    if not name:
+        name = raw.raw_qname.replace("::", ".").rsplit(".", 1)[-1].strip() or f"<{nk}>"
+    sl, el = raw.start_line, raw.end_line
+    if sl > 0 and el >= sl:
+        enclosing = [
+            (s2, e2, n2)
+            for s2, e2, n2, _ in containers
+            if (s2 < sl or (s2 == sl and e2 > el)) and e2 >= el and n2 != name
+        ]
+        enclosing.sort(key=lambda item: (item[0], -item[1]))
+        chain: list[tuple[int, int, str]] = []
+        for s2, e2, n2 in enclosing:
+            if not chain or (s2 >= chain[-1][0] and e2 <= chain[-1][1]):
+                chain.append((s2, e2, n2))
+        return ".".join([item[2] for item in chain] + [name])
+    cleaned = raw.raw_qname.replace("::", ".").strip(".")
+    if cleaned.startswith("default."):
+        cleaned = cleaned[len("default."):]
+    return cleaned or name
+
+
+def _separate_identical(staged: list[tuple], group: list[int], indices: list[int], lines: list[str],
+                        base: tuple[str, str, str], final_keys: list[str], final_fps: list[str]) -> None:
+    """Step 4's last resort: keys for secondary declarations whose source slices are identical."""
+    # Byte-identical duplicate declarations in same file: expand with
+    # normalized preceding lexical context windows (content-based, line-shift invariant)
+    remaining = list(group)
+    for window in (3, 8, 20, 50, 120):
+        if not remaining:
+            break
+        sub_groups: dict[str, list[int]] = defaultdict(list)
+        for i in remaining:
+            raw_i = staged[i][0]
+            ctx = _preceding_context(lines, raw_i.start_line, window)
+            ctx_fp = compute_sig_fp(staged[i][5], raw_i.signature, raw_i.language, ctx)
+            sub_groups[ctx_fp].append(i)
+        next_remaining: list[int] = []
+        for ctx_fp, sub in sub_groups.items():
+            if len(sub) == 1:
+                i = sub[0]
+                final_fps[i] = ctx_fp
+                final_keys[i] = build_canonical_key(*base, ctx_fp)
+            else:
+                next_remaining.extend(sub)
+        remaining = next_remaining
+
+    # Ultimate deterministic fallback for truly identical full-prefix duplicates:
+    # hash the normalized following context lines (still pure content, no line/ord)
+    if remaining:
+        for i in remaining:
+            raw_i = staged[i][0]
+            after = "\n".join(
+                ln.strip() for ln in lines[raw_i.end_line:raw_i.end_line + 25] if ln.strip()
+            )
+            before = _preceding_context(lines, raw_i.start_line, 200)
+            ctx_fp = compute_sig_fp(
+                staged[i][5],
+                raw_i.signature,
+                raw_i.language,
+                f"{before}\x1e{after}",
+            )
+            while any(final_keys[j] == build_canonical_key(*base, ctx_fp) for j in indices if final_keys[j]):
+                ctx_fp = hashlib.sha256(f"{ctx_fp}:{raw_i.signature}:{raw_i.raw_qname}".encode()).hexdigest()[:8]
+            final_fps[i] = ctx_fp
+            final_keys[i] = build_canonical_key(*base, ctx_fp)
+
+
+def _graph_node(raw: RawSymbol, rel_p: str, nk: str, norm_qname: str, key: str, sig_fp: str) -> GraphNode:
+    return GraphNode(
+        canonical_key=key,
+        rel_path=rel_p,
+        norm_kind=nk,
+        norm_qname=norm_qname,
+        name=raw.name.strip() or norm_qname.rsplit(".", 1)[-1],
+        span=SourceSpan(
+            rel_path=rel_p,
+            start_line=raw.start_line,
+            end_line=raw.end_line,
+            start_byte=raw.start_byte,
+            end_byte=raw.end_byte,
+        ),
+        language=raw.language,
+        signature=raw.signature,
+        sig_fp=sig_fp,
+        docstring=raw.docstring,
+        decorators=raw.decorators,
+        is_exported=raw.is_exported,
+        backend_native_id=raw.backend_native_id,
+    )
+
+
 def assign_canonical_keys(
     raw_symbols: list[RawSymbol],
     repo_root: Path,
@@ -385,29 +480,8 @@ def assign_canonical_keys(
         ]
 
         for raw, rel_p, nk in decl_entries:
-            name = raw.name.strip()
-            if not name:
-                name = raw.raw_qname.replace("::", ".").rsplit(".", 1)[-1].strip() or f"<{nk}>"
-            sl, el = raw.start_line, raw.end_line
-            if sl > 0 and el >= sl:
-                enclosing = [
-                    (s2, e2, n2)
-                    for s2, e2, n2, _ in containers
-                    if (s2 < sl or (s2 == sl and e2 > el)) and e2 >= el and n2 != name
-                ]
-                enclosing.sort(key=lambda item: (item[0], -item[1]))
-                chain: list[tuple[int, int, str]] = []
-                for s2, e2, n2 in enclosing:
-                    if not chain or (s2 >= chain[-1][0] and e2 <= chain[-1][1]):
-                        chain.append((s2, e2, n2))
-                norm_qname = ".".join([item[2] for item in chain] + [name])
-            else:
-                cleaned = raw.raw_qname.replace("::", ".").strip(".")
-                if cleaned.startswith("default."):
-                    cleaned = cleaned[len("default."):]
-                norm_qname = cleaned or name
-
-            src_slice = _slice_lines(lines, sl, el)
+            norm_qname = _lexical_qname(raw, nk, containers)
+            src_slice = _slice_lines(lines, raw.start_line, raw.end_line)
             sig_fp = compute_sig_fp(src_slice, raw.signature, raw.language)
             staged.append((raw, rel_p, nk, norm_qname, sig_fp, src_slice))
 
@@ -452,72 +526,7 @@ def assign_canonical_keys(
                 final_keys[i] = build_canonical_key(rel_p, nk, norm_qname, fp)
                 continue
 
-            # Byte-identical duplicate declarations in same file: expand with
-            # normalized preceding lexical context windows (content-based, line-shift invariant)
-            remaining = list(group)
-            for window in (3, 8, 20, 50, 120):
-                if not remaining:
-                    break
-                sub_groups: dict[str, list[int]] = defaultdict(list)
-                for i in remaining:
-                    raw_i = staged[i][0]
-                    ctx = _preceding_context(lines, raw_i.start_line, window)
-                    ctx_fp = compute_sig_fp(staged[i][5], raw_i.signature, raw_i.language, ctx)
-                    sub_groups[ctx_fp].append(i)
-                next_remaining: list[int] = []
-                for ctx_fp, sub in sub_groups.items():
-                    if len(sub) == 1:
-                        i = sub[0]
-                        final_fps[i] = ctx_fp
-                        final_keys[i] = build_canonical_key(rel_p, nk, norm_qname, ctx_fp)
-                    else:
-                        next_remaining.extend(sub)
-                remaining = next_remaining
+            _separate_identical(staged, group, indices, lines, (rel_p, nk, norm_qname), final_keys, final_fps)
 
-            # Ultimate deterministic fallback for truly identical full-prefix duplicates:
-            # hash the normalized following context lines (still pure content, no line/ord)
-            if remaining:
-                for i in remaining:
-                    raw_i = staged[i][0]
-                    after = "\n".join(
-                        ln.strip() for ln in lines[raw_i.end_line:raw_i.end_line + 25] if ln.strip()
-                    )
-                    before = _preceding_context(lines, raw_i.start_line, 200)
-                    ctx_fp = compute_sig_fp(
-                        staged[i][5],
-                        raw_i.signature,
-                        raw_i.language,
-                        f"{before}\x1e{after}",
-                    )
-                    while any(final_keys[j] == build_canonical_key(rel_p, nk, norm_qname, ctx_fp) for j in indices if final_keys[j]):
-                        ctx_fp = hashlib.sha256(f"{ctx_fp}:{raw_i.signature}:{raw_i.raw_qname}".encode()).hexdigest()[:8]
-                    final_fps[i] = ctx_fp
-                    final_keys[i] = build_canonical_key(rel_p, nk, norm_qname, ctx_fp)
-
-    nodes: list[GraphNode] = []
-    for idx, (raw, rel_p, nk, norm_qname, _sig_fp, _src) in enumerate(staged):
-        name = raw.name.strip() or norm_qname.rsplit(".", 1)[-1]
-        nodes.append(
-            GraphNode(
-                canonical_key=final_keys[idx],
-                rel_path=rel_p,
-                norm_kind=nk,
-                norm_qname=norm_qname,
-                name=name,
-                span=SourceSpan(
-                    rel_path=rel_p,
-                    start_line=raw.start_line,
-                    end_line=raw.end_line,
-                    start_byte=raw.start_byte,
-                    end_byte=raw.end_byte,
-                ),
-                language=raw.language,
-                signature=raw.signature,
-                sig_fp=final_fps[idx],
-                docstring=raw.docstring,
-                decorators=raw.decorators,
-                is_exported=raw.is_exported,
-                backend_native_id=raw.backend_native_id,
-            )
-        )
-    return nodes
+    return [_graph_node(raw, rel_p, nk, norm_qname, final_keys[idx], final_fps[idx])
+            for idx, (raw, rel_p, nk, norm_qname, _sig_fp, _src) in enumerate(staged)]

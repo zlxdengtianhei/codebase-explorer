@@ -1,5 +1,103 @@
 # Changelog
 
+## 4.1.0 (2026-12-13)
+
+4.1 adds optional page modes, two optional generation passes, a program-only build page and an
+optional lookup command, and fixes a stop in `cbe generate` (see "Fixed"). Every addition is off
+unless you give it. Without them, re-rendered
+pages and catalogue and the replayed lookups matched 4.0.1 byte for byte except for two kinds of
+difference, both listed with their counts at the end of this section. None of them is on by
+default because none of them passed the line we set before measuring it; each entry gives its
+reading, and "cannot tell apart" means the reading did not pass that line (for most, the 95%
+interval crosses zero). `host_run.py` is split into smaller modules with no change in behaviour.
+
+### New, off by default
+
+- **`cbe host render --pages sections` and `--pages sections-checked`.** `sections` keeps a group
+  whose children all hold the code (at most 15 of them) on one page, one section per child in
+  reading order, even past the page budget; other pages are cut as before. `sections-checked`
+  first runs `cbe host name-check --model MODEL`, where a model sorts sampled units back into the
+  subgroups by their names, and lets a subgroup whose name sorted at least 80% of its units right
+  stand as its own page. Measured with a tree test (a model walks the page tree to the page that
+  prints a target unit; DeepSeek V4.1 Flash, 3 passes; 40 tasks on the 5 repositories the mode was
+  designed on, 24 on 3 held-out ones): `sections` minus the default +3.3 points [−4.2, +11.7] and
+  +6.9 [−1.4, +15.3] held out, cannot tell apart; `sections-checked` minus `sections` −10.0
+  [−18.3, −3.3] and −9.7 [−18.1, −2.8], worse. Mean page tokens of a `sections` render against the
+  default render: 1.3 to 2.1 times on the 7 of the 8 repositories that have a section group over
+  the budget, 1.0 on the eighth.
+- **`cbe generate --explain-depth [SHARE]`.** After the run, rewrite the key units (most used from
+  other files, at most SHARE of all units; bare: 0.10, cap 0.15) with their values, conditions and
+  partners, citing line numbers; groups and page boundaries do not change. On CodeWikiBench
+  (the four repositories the README names, README and `docs/` removed; DeepSeek V4.1 Flash; judges
+  GLM 5.3 Flash and MiMo v2.6 Flash; 0–100), against the same runs without it: +0.09 [−1.76, +2.30]
+  and +1.46 [−0.33, +3.61], cannot tell apart; 1.31 times the generation cost. The pass was
+  designed on these four repositories; no held-out repository was measured. A rubric score says
+  which topics a page covers, not that the page is better written.
+- **`--build-facts` and `cbe build-facts REPO` (experimental).** BUILD.md from facts the program
+  reads in build manifests, packaging, CI and change-note files, each with its file and line, with
+  no model call; the alternative to `--build-page`, not a layer on it: `generate --build-facts`
+  stops with an error when `--build-page` is given or the config file sets `build_page`. Not
+  judged on its own; it was measured together with `--page-briefs` (next entry).
+- **`cbe generate --page-briefs`.** After the run, a short "How it works" section on each page
+  (what the part is for, the flow across its units from the call graph, key values and conditions
+  with line numbers from its entry units) and a "Main flows" section on INDEX.md; groups, page
+  boundaries and unit explanations do not change. With `--build-facts`, on the same CodeWikiBench
+  setup, against the same runs without both: on the four repositories it was designed on, +0.58
+  [−0.74, +1.91] (GLM) and +3.53 [+0.92, +6.57] (MiMo); on three held-out repositories
+  (git-credential-manager, ml-agents, puppeteer), +2.97 [+0.27, +6.20] and +0.50 [−2.55, +3.64].
+  We had set beforehand that both judges' lower bounds must be above zero on the four; GLM's is
+  not, so we cannot tell the two apart. Against CodeWiki 2.0 in the same judging batch (the four
+  repositories), CBE was −4.54 [−6.89, −2.46] without the passes and −2.48 [−4.22, −1.01] with
+  them: a smaller gap, still behind. Generation cost: 1.20 times over all seven repositories
+  (1.16 on the four). As above, the rubric score
+  says which topics are covered, not that the page is better written.
+- **`cbe ask WORDS` and `cbe ask --list`.** `ask` prints the few places most likely to answer,
+  with their numbered code, in one call, and names the third-party packages the printed code
+  imports as not in this checkout. `ask --list` prints the matches without code: name and ID hits
+  rank above prose and edge hits, a term no entry holds whole matches entries holding every word,
+  module-code pieces with one summary are folded, and the list ends with the likely answer places
+  and a next step. `cbe find`, `cbe source` and `cbe query` print as in 4.0.1. Measured only as
+  part of a larger change that also altered plain `find`, INDEX.md and the output of `source` and
+  `query` (4.1 does not ship those parts; `ask` alone was not measured): on the 87-question reader
+  benchmark, reader input tokens without cache reads, that change divided by 4.0.1, were 0.974
+  [0.925, 1.023] (Mistral Large 4) and 0.881 [0.824, 0.943] (Qwen3.8 Flash); answer score
+  differences +0.0016 [−0.0251, +0.0306] and −0.0005 [−0.0286, +0.0261]. We had set an upper bound below 0.85 as the line; neither reader reached it.
+
+### Fixed
+
+- **`cbe generate` no longer stops with `partial: source_not_embedded` when a batch that holds no
+  function, method or class is judged ungrounded.** 4.0.1 then built a gap-fill prompt with no gaps
+  and no source; its own check before sending refused that prompt, and every `--resume` took the
+  same path. This stopped runs on three public repositories (mermaid, nlohmann/json, x64dbg),
+  most often on header-file segments that hold only declarations. Such a batch is now
+  asked again whole, with its source. If a gap-fill prompt still carries no source, that one task
+  is closed with its remaining gaps marked unexplained and listed under `gap_fill_unsourced` in
+  `STATUS.md`, and the run goes on. On copies of the three stopped runs, the rebuilt prompts carry
+  15,630 to 20,081 source tokens where 4.0.1 carried 0; a resumed x64dbg run went past the batch
+  where it had stopped.
+- A gap-fill prompt that `cbe generate` builds for a symbol long enough to be cut into segments now
+  carries every segment, not only the first. (`cbe host next` still lists only the first segment
+  line range in that case, as in 4.0.1.)
+
+### Other changes
+
+- `host_run.py` is split by what changes on its own into `run_records.py`, `layer_tree.py`,
+  `carry_over.py`, `detail_answers.py` and `run_report.py`; long functions in `delta.py`, `cli.py`
+  and elsewhere are split; 51 lines of code nothing called are removed. Help texts, re-renders and
+  a replayed `--update` were compared before and after: no change.
+- Size budget: the file and function limits are back at the 3.3.0 budget (2,320 lines a file, 220
+  a function, at most 12 functions over 120 lines; 4.0.x had 2,705, 275 and 23); the total of
+  `src/` is pinned at 26,304 lines (4.0.1: 23,300) for the optional modules above and the fix.
+- **Without the new options, compared with 4.0.1:** the runs of the four repositories above were
+  re-rendered with both versions. Default pages and `--pages group`: every page, the catalogue and
+  `RUN.md` byte-identical (8 of 8 renders). `--pages wide`: `catalog.json` and `docs/redirects.json`
+  differ in their `updated_at` render time, as they do when 4.0.1 renders the same run twice;
+  with that field masked, all 4 renders are identical. The 50 segment IDs of the 4.0.1 check:
+  50 of 50 byte-identical. The 930 replayed `cbe` calls of that check: 905 byte-identical; the
+  other 25 (23 distinct calls) are `find` calls that 4.0.1 also rejects (24 multi-word, 1 with
+  the unknown option `--exact`), with the same exit code and error sentence, and differ only in
+  argparse's top-level usage line, whose list of subcommands now includes `build-facts` and `ask`.
+
 ## 4.0.1 (2026-12-12)
 
 A fix release: `cbe source` and `cbe query` printed far more code than the ID asked for. A lookup

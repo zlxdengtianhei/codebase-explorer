@@ -23,6 +23,13 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           PYTHONPATH="$GITHUB_WORKSPACE/src" "$RUNNER_TEMP/venv/bin/python" -m pytest "$GITHUB_WORKSPACE/tests" --import-mode=importlib --basetemp="$RUNNER_TEMP/source-tests" -q
+      - name: Collect the tests with the bare pytest entry point
+        run: |
+          # `python -m pytest` puts the working directory on sys.path and can hide an import that the
+          # plain `pytest` command cannot resolve; collect with the plain command too. pipefail keeps
+          # pytest's exit code through the pipe whatever shell the runner starts.
+          set -o pipefail
+          "$RUNNER_TEMP/venv/bin/pytest" --collect-only -q -p no:cacheprovider | tail -1
       - name: Validate Agent Skill metadata
         run: |
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" skills-ref==0.1.1

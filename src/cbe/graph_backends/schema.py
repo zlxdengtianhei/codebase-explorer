@@ -261,13 +261,6 @@ class GraphSnapshot:
                 out.append(edge)
         return out
 
-    def nodes_in_file(self, rel_path: str) -> list[GraphNode]:
-        """Return all nodes belonging to ``rel_path``, sorted by start_line then key."""
-        return sorted(
-            (n for n in self.nodes.values() if n.rel_path == rel_path),
-            key=lambda n: (n.span.start_line, n.canonical_key),
-        )
-
     def to_dict(self) -> dict[str, Any]:
         """Serialize snapshot in canonical v2 format."""
         return {

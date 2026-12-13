@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from cbe import usage
-from cbe import checks, cli, host_run, prompts, symbols
+from cbe import checks, cli, host_run, layer_tree, prompts, symbols
 from cbe.catalog_query import find
 
 
@@ -733,11 +733,11 @@ def test_update_graph_adds_dataflow_without_rerunning_a_complete_run(tmp_path: P
     assert f"- Source: {len(state['files'])} files · SHA-256 `{source_digest}`" in notes
     assert (f"- Graph: SHA-256 `{result['new_graph_digest']}` · built by `test` 1 · "
             f"edges dataflow=1 · replaced yes, latest {result['updated_at']}") in notes
-    verifier = host_run._RunState(state)
-    host_run._verified_context(run_dir, verifier)  # the new raw fingerprint is accepted
+    verifier = host_run.RunState(state)
+    host_run.verified_context(run_dir, verifier)  # the new raw fingerprint is accepted
     verifier["context"]["raw_digest"] = hashlib.sha256(old_raw).hexdigest()
     with pytest.raises(host_run.HostRunError, match="modified after planning"):
-        host_run._verified_context(run_dir, verifier)  # the old one no longer is
+        host_run.verified_context(run_dir, verifier)  # the old one no longer is
     assert cli.main(["host", "update-graph", "--run-dir", str(run_dir), "--graph", str(graph_path)]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "nothing to update"
     # `cbe generate` writes one record per call; its model name is part of the basis
@@ -898,7 +898,7 @@ def test_tree_waits_for_repairs_so_new_group_units_get_an_owner(tmp_path: Path) 
     state = json.loads((run_dir / "host" / "state.json").read_text())
     assert state["status"] == "complete" and state["verify"]["ok"], state["verify"]["checks"]
     with host_run.locked_state(run_dir) as locked:
-        tree = host_run._semantic_tree(run_dir, locked)
+        tree = layer_tree.semantic_tree(run_dir, locked)
     owned = {uid for node in tree["nodes"] for uid in node.get("unit_ids") or []}
     repair_groups = {unit["id"]
                      for path in (run_dir / "host" / "accepted").glob("repair_*.json")
@@ -1019,13 +1019,13 @@ def test_context_digest_not_recomputed_and_parsing_is_scoped_to_locked_operation
     # Multiple detail prompts in one next operation share a parse, but still
     # read/hash the bytes at every boundary. No cache survives the lock.
     with host_run.locked_state(run_dir) as state:
-        host_run._verified_context(run_dir, state)
-        host_run._verified_context(run_dir, state)
+        host_run.verified_context(run_dir, state)
+        host_run.verified_context(run_dir, state)
         assert len(parsed) == 1
         path = run_dir / "context.json"
         path.write_bytes(raw[:-1] + b" ")
         with pytest.raises(host_run.HostRunError, match="modified after planning"):
-            host_run._verified_context(run_dir, state)
+            host_run.verified_context(run_dir, state)
         path.write_bytes(raw)
     host_run.next_tasks(run_dir, limit=1)
     assert len(parsed) == 2

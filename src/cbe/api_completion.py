@@ -282,6 +282,39 @@ def _provider_evidence(payload: Any, raw_body: str, secrets: list[str],
             "text": redacted[:MAX_PRESERVED_RESPONSE_CHARS]}
 
 
+def _headers(settings: dict[str, Any], key: str | None, secrets: list[str]) -> dict[str, str]:
+    """Request headers; every secret value put in them is added to ``secrets`` for redaction."""
+    headers = {"Content-Type": "application/json",
+               "User-Agent": "codebase-explorer/api-completion"}
+    # An endpoint may need no authentication at all (a local proxy).  When
+    # no key is configured the Authorization header is omitted, and the
+    # server's real 401/429 is classified downstream; a dummy secret is
+    # never invented to force a header.
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+        secrets.append(key)
+    for name, value in (settings.get("extra_headers") or {}).items():
+        if isinstance(name, str) and isinstance(value, str):
+            headers[name] = value
+            secrets.append(value)
+    return headers
+
+
+def _http_error(exc: urllib.error.HTTPError, secrets: list[str]) -> str:
+    """The error code of a refused request: auth, limit, or the provider's (redacted) message."""
+    try:
+        detail = _redact(exc.read(2048).decode("utf-8", "replace"), secrets)[:160]
+    except OSError:
+        detail = ""
+    # Never echo an Authorization header; the body is a provider message
+    # that may reflect the key, so it is redacted first.
+    if exc.code == 401:
+        return "provider_auth"
+    if exc.code in RATE_LIMIT_STATUSES:
+        return "provider_limit"  # only after every repeat in place was refused
+    return f"provider_error:http_{exc.code}:{detail}"
+
+
 def invoke(*, task: str, attempt: int, prompt: str, run_dir: Path,
            model: str, config: Path, timeout: int, csv_path: Path,
            overrides: dict[str, Any] | None = None) -> Completion:
@@ -319,20 +352,8 @@ def invoke(*, task: str, attempt: int, prompt: str, run_dir: Path,
         key = _api_key(settings)
         request_target = endpoint_url(base_url)
         body = json.dumps(_request_body(model, prompt, settings)).encode("utf-8")
-        headers = {"Content-Type": "application/json",
-                   "User-Agent": "codebase-explorer/api-completion"}
-        # An endpoint may need no authentication at all (a local proxy).  When
-        # no key is configured the Authorization header is omitted, and the
-        # server's real 401/429 is classified downstream; a dummy secret is
-        # never invented to force a header.
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-            secrets.append(key)
-        for name, value in (settings.get("extra_headers") or {}).items():
-            if isinstance(name, str) and isinstance(value, str):
-                headers[name] = value
-                secrets.append(value)
-        request = urllib.request.Request(request_target, data=body, headers=headers, method="POST")
+        request = urllib.request.Request(request_target, data=body, headers=_headers(settings, key, secrets),
+                                         method="POST")
         status, raw = _post(request, timeout, task=task, attempt=attempt, csv_path=csv_path,
                             secrets=secrets, pushback=pushback, clock=clock)
         body_truncated = len(raw) > MAX_RESPONSE_BYTES
@@ -363,19 +384,7 @@ def invoke(*, task: str, attempt: int, prompt: str, run_dir: Path,
     except ApiConfigError as exc:
         error = f"api_config:{_redact(str(exc), secrets)}"
     except urllib.error.HTTPError as exc:
-        status = exc.code
-        try:
-            detail = _redact(exc.read(2048).decode("utf-8", "replace"), secrets)[:160]
-        except OSError:
-            detail = ""
-        # Never echo an Authorization header; the body is a provider message
-        # that may reflect the key, so it is redacted first.
-        if exc.code == 401:
-            error = "provider_auth"
-        elif exc.code in RATE_LIMIT_STATUSES:
-            error = "provider_limit"  # only after every repeat in place was refused
-        else:
-            error = f"provider_error:http_{exc.code}:{detail}"
+        status, error = exc.code, _http_error(exc, secrets)
     except urllib.error.URLError as exc:
         error = f"api_network:{type(exc.reason).__name__ if exc.reason else 'URLError'}"
     except TimeoutError:

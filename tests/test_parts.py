@@ -114,7 +114,7 @@ def test_a_unit_over_the_limit_is_cut_by_lines_into_named_pieces(tmp_path: Path)
     assert count >= 3 and pieces == sorted(f"handler_99 (part {k} of {count})" for k in range(1, count + 1))
     assert all(row["part"]["tokens"] <= LIMIT for row in _part_modules(state))
     # The pieces are exclusive slices: the frozen file reassembles byte for byte.
-    context = host_run._verified_context(run_dir, state)
+    context = host_run.verified_context(run_dir, state)
     assert records.frozen_sources(context, ["pkg/big.py"])["pkg/big.py"] == (
         repo / "pkg" / "big.py").read_text(encoding="utf-8")
     slices = [c for c in context["chunks"] if c["id"].startswith("pkg/big.py::function::handler_99")]
@@ -130,7 +130,7 @@ def test_one_line_over_the_limit_is_cut_in_character_spans(tmp_path: Path) -> No
     state = _plan(repo, tmp_path / "run")
     cut = _part_modules(state)
     assert len(cut) >= 2 and all(row["part"]["tokens"] <= LIMIT for row in cut)
-    context = host_run._verified_context(tmp_path / "run", state)
+    context = host_run.verified_context(tmp_path / "run", state)
     assert records.frozen_sources(context, ["data.py"])["data.py"] == (repo / "data.py").read_text(encoding="utf-8")
 
 

@@ -42,7 +42,6 @@ DECLARATION_KINDS = frozenset({"interface", "type_alias"})
 IMPLEMENTATION_KINDS = frozenset({"class", "function", "method"})
 HEADER_SUFFIXES = (".h", ".hpp", ".hh", ".hxx")
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".m", ".mm")
-HEADER_SIDE = frozenset({"header"})
 _TEST_DIRS = frozenset({"test", "tests", "spec", "specs", "__tests__", "testing", "testdata"})
 _TEST_FILE = re.compile(r"(^test_)|(_test\.)|(\.test\.)|(\.spec\.)|(\.tests\.)|(_spec\.)|"
                         r"(Tests?\.(java|kt|rb|py|ts|js)$)", re.IGNORECASE)

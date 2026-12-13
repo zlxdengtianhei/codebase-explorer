@@ -144,7 +144,7 @@ def import_usage(run_dir: Path, harness: str, root: Path | None = None) -> dict[
 def _record_models(run_dir: Path, state: dict[str, Any]) -> None:
     """Write the imported models into an already rendered run's summary.json and RUN.md."""
     from cbe.docs import models_line
-    from cbe.host_run import recorded_models
+    from cbe.run_report import recorded_models
 
     models = recorded_models(run_dir, state)
     summary_path = run_dir / "summary.json"
