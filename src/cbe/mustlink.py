@@ -24,9 +24,11 @@ transitive (union-find): a declaration linked to two implementation units puts t
 units in one candidate.
 
 A merged set whose members fit one group (``max_group``) is marked in the chunk and
-checked in the answer: an answer that splits it is asked again once. A larger set does
-not fit one page at all; its units still reach the same task, so the author can divide
-them by function with the declaration in view, and that answer is not checked.
+checked in the answer: an answer that splits it is accepted, and the split is kept as a
+``split_mustlink`` signal (the task's flags, the run's ``quality_signals``), not asked
+again. A larger set does not fit one page at all; its units still reach the same task,
+so the author can divide them by function with the declaration in view, and that answer
+is not checked.
 """
 from __future__ import annotations
 

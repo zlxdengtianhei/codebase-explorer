@@ -355,10 +355,11 @@ def labels_for(members: list[str], *, unit_layer: bool) -> dict[str, str]:
 
 
 def _edge_table(edges: list[dict], membership: dict[str, str]) -> dict[tuple[str, str], int]:
+    """Call counts between the groups ``membership`` puts each end in; ``(a, a)`` counts calls inside ``a``."""
     counts: Counter = Counter()
     for edge in edges:
         a, b = membership.get(edge["from"]), membership.get(edge["to"])
-        if a and b and a != b:
+        if a and b:
             counts[a, b] += edge.get("count") or 1
     return dict(counts)
 
@@ -389,8 +390,8 @@ def leaf_blocks(units: dict, chunk: dict, labels: dict[str, str], edges: list[di
             text = " ".join((summary_sentence(unit) or "").split())
             head = f"  {labels[uid]}: {path} · " + (f"{name} · " if name and name.lower() not in text.lower() else "")
             lines.append(head + text)
-        out = sorted(((b, n) for (a, b), n in ties.items() if a == label), key=lambda t: (-t[1], t[0]))
-        into = sorted(((a, n) for (a, b), n in ties.items() if b == label), key=lambda t: (-t[1], t[0]))
+        out = sorted(((b, n) for (a, b), n in ties.items() if a == label != b), key=lambda t: (-t[1], t[0]))
+        into = sorted(((a, n) for (a, b), n in ties.items() if b == label != a), key=lambda t: (-t[1], t[0]))
         if out:
             lines.append("  calls out: " + ", ".join(f"C{int(b[1:])} x{n}" for b, n in out[:6]))
         if into:
@@ -404,18 +405,22 @@ def leaf_blocks(units: dict, chunk: dict, labels: dict[str, str], edges: list[di
 
 def group_blocks(groups: list[dict], labels: dict[str, str], edges: list[dict],
                  membership: dict[str, str]) -> list[str]:
-    """One block per child group of the layer below, plus the calls between them."""
+    """One block per child group of the layer below, plus the calls between them.
+
+    ``membership`` maps a unit to the id of its group; the blocks name the groups by ``labels``."""
     ties = _edge_table(edges, membership)
     blocks = []
     for group in groups:
-        label = labels[group["id"]]
+        gid, label = group["id"], labels[group["id"]]
         lines = [f"## {label} — {group.get('title') or group['id']}"]
         if group.get("capability"):
             lines.append(f"capability: {' '.join(group['capability'].split())}")
         if group.get("summary"):
             lines.append(f"summary: {' '.join(group['summary'].split())}")
-        out = sorted(((b, n) for (a, b), n in ties.items() if a == label), key=lambda t: (-t[1], t[0]))
-        into = sorted(((a, n) for (a, b), n in ties.items() if b == label), key=lambda t: (-t[1], t[0]))
+        out = sorted(((labels[b], n) for (a, b), n in ties.items() if a == gid != b and b in labels),
+                     key=lambda t: (-t[1], t[0]))
+        into = sorted(((labels[a], n) for (a, b), n in ties.items() if b == gid != a and a in labels),
+                      key=lambda t: (-t[1], t[0]))
         if out:
             lines.append("calls out: " + ", ".join(f"{b} x{n}" for b, n in out[:6]))
         if into:

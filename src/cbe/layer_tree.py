@@ -66,10 +66,14 @@ def _layer_groups(run_dir: Path, state: dict[str, Any], level: int,
 
 
 def layer_levels(run_dir: Path, state: dict[str, Any]) -> list[list[dict]]:
+    """Each layer's groups, up to the first layer still being asked: the layers above it name
+    groups it may not keep (a failed task asked again on resume, a chunk an update asks again)."""
     levels: list[list[dict]] = []
     level = 1
-    while task_ids(state, level):
+    while ids := task_ids(state, level):
         levels.append(_layer_groups(run_dir, state, level, levels[-1] if levels else None))
+        if not all(settled(state, state["tasks"][tid]) for tid in ids):
+            break
         level += 1
     return levels
 
@@ -173,6 +177,13 @@ def _drop_layers_above(run_dir: Path, state: dict[str, Any], level: int) -> None
         if (task["kind"] == "layer" and int(task.get("level") or 1) > level) or task["kind"] == "overview":
             _forget(run_dir, tasks, tid, drop=True)
     clustering["chunks"] = {k: v for k, v in (clustering.get("chunks") or {}).items() if int(k) <= level}
+    clustering["layer_fingerprints"] = {k: v for k, v in (clustering.get("layer_fingerprints") or {}).items()
+                                        if int(k) <= level}
+
+
+def _has_layers_above(state: dict[str, Any], level: int) -> bool:
+    return any((task["kind"] == "layer" and int(task.get("level") or 1) > level) or task["kind"] == "overview"
+               for task in state["tasks"].values())
 
 
 def _stop(clustering: dict[str, Any], stats: layers.EarlyStopStats) -> layers.EarlyStopStats:
@@ -296,7 +307,16 @@ def _record_layer(run_dir: Path, state: dict[str, Any], level: int, groups: list
     new_fp = layers.layer_semantic_fingerprint(groups)
     pending_check = clustering.get("pending_upper_check")
     if not (isinstance(pending_check, dict) and int(pending_check.get("level") or 0) == level):
-        clustering.setdefault("layer_fingerprints", {})[str(level)] = new_fp
+        fingerprints = clustering.setdefault("layer_fingerprints", {})
+        built_on = fingerprints.get(str(level))
+        fingerprints[str(level)] = new_fp
+        if built_on and built_on != new_fp and _has_layers_above(state, level):
+            # The layers above were planned on other groups of this layer (a failed task the
+            # program grouped, answered on resume): their members name groups that are gone.
+            log_event(run_dir, "delta", f"layer {level} changed under the layers above "
+                      f"({built_on} -> {new_fp}); they and the overview are asked again",
+                      level=level, fingerprint=new_fp)
+            _drop_layers_above(run_dir, state, level)
         return
     prev_fp = str(pending_check.get("prev_fp") or "")
     clustering.pop("pending_upper_check", None)

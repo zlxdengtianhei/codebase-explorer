@@ -231,9 +231,9 @@ def test_a_candidate_block_says_which_sets_must_stay_together():
     assert "keep 1 linked set(s) in one group" in blocks[0]
 
 
-def test_the_run_hands_a_linked_set_to_one_layer_task_and_rejects_a_split(tmp_path: Path):
-    """The plan's leaf task carries the linked set, and an answer that splits it comes back
-    with a shape error naming it; the same answer accepted a second time keeps it on record."""
+def test_the_run_hands_a_linked_set_to_one_layer_task_and_records_a_split(tmp_path: Path):
+    """The plan's leaf task carries the linked set, and an answer that splits it is accepted;
+    the split is kept as a ``split_mustlink`` quality signal, not asked again."""
     from test_host_run import _answer
 
     repo = tmp_path / "paired"

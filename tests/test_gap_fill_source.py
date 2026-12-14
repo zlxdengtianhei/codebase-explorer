@@ -157,3 +157,29 @@ def test_a_gap_fill_carries_every_segment_of_a_long_function(tmp_path: Path) -> 
     generator._verify_embedded_source(run, item["task"], prompt, source_tokens)
     beta = (repo / "pkg" / "jobs.py").read_text(encoding="utf-8").split("def beta", 1)[1]
     assert source_tokens >= count_text_tokens(beta) * 9 // 10
+
+
+def test_a_host_gap_fill_lists_every_segment_of_a_long_function(tmp_path: Path) -> None:
+    """``cbe host next`` names line spans instead of embedding source; for a segmented symbol it
+    listed only the first segment's span, so the subagent read half of the function."""
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    body = "\n".join(f"    total += compute_{n}(value) * {n}" for n in range(1500))
+    text = "def alpha():\n    return 1\n\ndef beta(value):\n    total = 0\n" + body + "\n    return total\n"
+    (repo / "pkg" / "jobs.py").write_text(text, encoding="utf-8")
+    last_line = text.count("\n")
+    run = tmp_path / "run"
+    host_run.plan(repo, run, review="none", host="test")
+    [item] = host_run.next_tasks(run)["tasks"]
+    first = Path(item["prompt_file"]).read_text(encoding="utf-8")
+    alpha = {"units": [{"h": [number], "explain": "Returns one."}
+                       for number, _, name in _prompt_symbols(first) if name == "alpha"]}
+    Path(item["output_file"]).write_text(json.dumps(alpha), encoding="utf-8")
+    assert host_run.submit(run, item["task"])["error"].startswith("incomplete:")
+
+    [again] = host_run.next_tasks(run)["tasks"]
+    prompt = Path(again["prompt_file"]).read_text(encoding="utf-8")
+    spans = prompt.split("SOURCE FILES AND LINES (read only these spans):\n", 1)[1].split("\n\n", 1)[0]
+    [row] = [line for line in spans.splitlines() if "jobs.py" in line]
+    covered = [tuple(map(int, span.split("-L"))) for span in row.split("(", 1)[1].rstrip(")").lstrip("L").split(",L")]
+    assert covered[0][0] == 4 and covered[-1][1] == last_line, row

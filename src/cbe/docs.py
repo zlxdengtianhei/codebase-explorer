@@ -866,7 +866,7 @@ def _clustering_lines(clustering: dict) -> list[str]:
         lines.append("- No grouping layer ran.")
     if clustering.get("graph"):
         lines.append("- Call counts came from the analysis graph; group blocks showed the call "
-                     "counts in and out, and a group with no calls inside is noted.")
+                     "counts in and out and, on the first layer, the calls inside each candidate.")
     else:
         lines.append("- No graph was provided to this run, so the grouping blocks carried no call "
                      "counts: the group-internal call note and the shared-utility hint did not apply.")

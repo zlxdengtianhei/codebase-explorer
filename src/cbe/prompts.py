@@ -162,11 +162,11 @@ def gap_detail_prompt(paths: list[str], inventory: dict[str, dict], gaps: list[d
                      text or "(source text was not available; describe only the listed symbol)"]
     else:
         body.append("SOURCE FILES AND LINES (read only these spans):")
-        for row in gaps:
-            chunk = by_id.get(row["id"])
+        for row in gaps:  # every segment's span, as the embedded branch carries every segment's text
+            found = [by_id[sid] for sid in row.get("ids") or [row["id"]] if sid in by_id]
             target = str((source_root or Path(".")) / row["path"])
-            span = (f"L{chunk['start_line']}-L{chunk['end_line']}" if chunk
-                    else ",".join(f"L{a}-L{b}" for a, b in row["lines"]))
+            span = ",".join([f"L{chunk['start_line']}-L{chunk['end_line']}" for chunk in found]
+                            or [f"L{a}-L{b}" for a, b in row["lines"]])
             body.append(f"- {target} ({span})")
     return "\n".join(body)
 

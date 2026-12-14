@@ -1,5 +1,38 @@
 # Changelog
 
+## 4.1.1 (2026-12-14)
+
+4.1.1 fixes a stop in `cbe generate --resume`, the line ranges in one `cbe host next` prompt and
+the grouping prompts, and corrects two descriptions. The grouping prompt fix changes the default
+grouping prompts; measured against 4.1.0, we cannot tell the two apart (see its entry).
+
+### Fixed
+
+- **`cbe generate --resume` no longer stops with `internal error: missing key`** after a grouping
+  task that had failed, and had been replaced by a program-made grouping, is answered on a later
+  run. The answer brings new group IDs while the layers above and the overview still point at the
+  program-made groups. When a layer changes under layers that were already built, those layers and
+  the overview are now dropped and asked again (the run log records it), and no layer is rendered
+  above one whose tasks are still out. Seen on one repository (jsonargparse); a copy of that
+  stopped run, replayed without a model, now goes past the step where it stopped.
+- `cbe host next`: the gap-fill prompt lists the line range of every segment of a long symbol, not
+  only the first.
+- **The grouping prompts now print the call counts they were built to carry:** on the first layer,
+  the calls inside each candidate; from the second layer on, each group's calls out and calls in
+  from the other groups in the same task. 4.0 and 4.1.0 computed these lines but never printed
+  them. This changes the default grouping prompts (rebuilt from one finished run, the text of all
+  its grouping prompts grew by 12%). Measured on CodeWikiBench (the four repositories the README
+  names, README and `docs/` removed; one generation per version with DeepSeek V4.1 Flash; judges
+  GLM 5.3 Flash and MiMo v2.6 Flash, one pass each; 0–100), 4.1.1 minus 4.1.0: +0.70 [−1.43,
+  +2.70] for the mean of the two judges (GLM −0.96 [−4.18, +2.23], MiMo +2.36 [−0.31, +5.42]),
+  cannot tell apart. We had set beforehand that the change would be left out if it scored worse
+  (the 95% interval below zero and the point estimate below −2); it did not. A rubric score says
+  which topics a page covers, not that the page is better written.
+- `RUN.md` no longer says that a group with no calls inside is noted. The `mustlink.py` docstring
+  and one test now describe a split of a must-group set as handled since 4.0: the answer is
+  accepted and the split is kept as a `split_mustlink` signal.
+- Size budget: the total of `src/` is pinned at 26,331 lines for these fixes.
+
 ## 4.1.0 (2026-12-13)
 
 4.1 adds optional page modes, two optional generation passes, a program-only build page and an
