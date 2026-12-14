@@ -351,7 +351,12 @@ def index_notes(run_dir: Path, state: dict[str, Any], units: dict, tree: dict[st
     """The lines INDEX.md prints about what is unfinished, program-made, repaired or left without prose."""
     pending, open_layers = _open_work(run_dir, state)
     notes: list[str] = []
-    if units and not layer_tree.task_ids(state, 1):
+    by_files = (state.get("groups") or {}).get("mode") == "files"
+    if by_files:
+        notes.append("Pages follow the repository's folders and files (--groups files); each page's name and "
+                     "overview are written after the reading, and a sentence with any citation that does not "
+                     "resolve is not printed (host/forms.json).")
+    elif units and not layer_tree.task_ids(state, 1):
         notes.append("The module tree is not built yet: reading is not finished.")
     elif open_layers:
         notes.append("The module tree is still being grouped; these tasks are not finished: "
@@ -361,14 +366,15 @@ def index_notes(run_dir: Path, state: dict[str, Any], units: dict, tree: dict[st
         notes.append(f"{made} group(s) are program-made because no usable clustering answer "
                      "was accepted for them (see RUN.md and the task flags).")
     overview_task = state["tasks"].get("overview")
-    if read_accepted(run_dir, "overview") is None:
-        notes.append("The overview is mechanical because the `overview` task is "
-                     + ("failed; resume the run to retry it."
-                        if overview_task is not None and overview_task["status"] == "failed"
-                        else "not finished yet."))
-    else:
-        notes += [f"CBE normalized the overview after an invalid answer: {flag}"
-                  for flag in (overview_task or {}).get("flags") or []]
+    if not by_files:
+        if read_accepted(run_dir, "overview") is None:
+            notes.append("The overview is mechanical because the `overview` task is "
+                         + ("failed; resume the run to retry it."
+                            if overview_task is not None and overview_task["status"] == "failed"
+                            else "not finished yet."))
+        else:
+            notes += [f"CBE normalized the overview after an invalid answer: {flag}"
+                      for flag in (overview_task or {}).get("flags") or []]
     if state.get("budget_gated"):
         notes.append("The source read budget (1.5x the source) was reached, so some symbols "
                      "were left without detail; the list is in RUN.md under unexplained.")
@@ -396,6 +402,22 @@ def index_notes(run_dir: Path, state: dict[str, Any], units: dict, tree: dict[st
     return notes
 
 
+def _published_pages(tree: dict[str, Any], meta: dict[str, Any]) -> int:
+    """INDEX.md and one page per node; a ``--groups files`` tree prints its file, subfolder and
+    class headings inside their page, so only its root, sections and pages count."""
+    nodes = tree.get("nodes") or []
+    if any(node.get("fg") for node in nodes):
+        return sum(1 for node in nodes if node.get("fg") != "heading") + 1
+    return meta["nodes"] + 1
+
+
+def _overview_missing(run_dir: Path, state: dict[str, Any]) -> bool:
+    """No repository overview yet: the ``overview`` task's, or a ``--groups files`` run's overviews pass."""
+    if (state.get("groups") or {}).get("mode") == "files":
+        return not (run_dir / "host" / "forms.json").is_file()
+    return read_accepted(run_dir, "overview") is None
+
+
 def summary(run_dir: Path, state: dict[str, Any], *, units: dict, tree: dict[str, Any], meta: dict[str, Any],
             read_budget: dict[str, Any], basis: dict[str, Any], clustering: dict[str, Any]) -> dict[str, Any]:
     """``summary.json`` after a render; ``state["verify"]`` holds the deterministic checks of that render."""
@@ -406,8 +428,8 @@ def summary(run_dir: Path, state: dict[str, Any], *, units: dict, tree: dict[str
     result = {"status": state["status"], "driver": state.get("driver", "host"), "host": state["host"],
               "source_files": len(state["files"]), "source_tokens": source_tokens,
               "modules": len(state["modules"]), "units": meta["units_rendered"],
-              "semantic_nodes": meta["nodes"], "published_pages": meta["nodes"] + 1,
-              "pending": pending + open_layers + (["overview"] if read_accepted(run_dir, "overview") is None else [])
+              "semantic_nodes": meta["nodes"], "published_pages": _published_pages(tree, meta),
+              "pending": pending + open_layers + (["overview"] if _overview_missing(run_dir, state) else [])
               + [tid for tid in ("build",) if state["tasks"].get(tid, {}).get("status", "done") != "done"],
               "normalized": _normalized(state),
               "unexplained_count": len(unexplained_rows),

@@ -266,6 +266,11 @@ def build_parser() -> argparse.ArgumentParser:
                                  "across its units from the call graph, key values and conditions with line "
                                  "numbers) and the main flows on INDEX.md; grouping and page boundaries stay "
                                  "as they are; with --resume, add the pass to an existing run; off unless given")
+    generate_p.add_argument("--groups", choices=("layers", "files"), default=None,
+                            help="files: pages follow the repository's folders and files (a big folder is a "
+                                 "section, a big file a page with its classes as headings) and the model writes "
+                                 "each page's name and cited overview instead of grouping the units layer by "
+                                 "layer; --update keeps it; with --resume, switch an existing run; default layers")
     generate_p.add_argument("--resume", action="store_true",
                             help="continue the run in --run-dir (default: the repository's latest run)")
     generate_p.add_argument("--update", type=_abs, default=None, metavar="RUN_DIR",
@@ -371,6 +376,8 @@ def build_parser() -> argparse.ArgumentParser:
     video_p.add_argument("--kokoro-voices", type=_abs, default=None, help="Kokoro voices file (default: $KOKORO_VOICES)")
     video_p.add_argument("--kokoro-python", default=None,
                          help="Python that imports kokoro_onnx, numpy and soundfile (default: $KOKORO_PYTHON)")
+    from cbe.site import add_parser as _site_parser
+    _site_parser(sub)
     for source_parser in (generate_p, host_plan, context_build, graph_build):
         source_parser.add_argument("--header-language", choices=("c", "cpp"), default=None,
                                    help="interpret .h files as C or C++ when planning source context")
@@ -604,7 +611,8 @@ def main(argv: list[str] | None = None) -> int:
                              resume=args.resume, graph_path=args.graph, build_tokens=args.build_page,
                              api_base_url=args.base_url, api_key_env=args.api_key_env, update_from=args.update,
                              explain_depth=args.explain_depth,
-                             build_facts=_facts_wanted(args), page_briefs=args.page_briefs)
+                             build_facts=_facts_wanted(args), page_briefs=args.page_briefs,
+                             groups=args.groups)
             print(json.dumps(value, ensure_ascii=False, indent=2))
             # 3 means docs were rendered but some tasks are still pending.
             return 0 if value.get("status") == "complete" else 3
@@ -617,6 +625,10 @@ def main(argv: list[str] | None = None) -> int:
                               chrome=args.chrome, ffmpeg=args.ffmpeg, kokoro_python=args.kokoro_python,
                               model=args.kokoro_model, voices=args.kokoro_voices, plan_only=args.plan_only)
             print(json.dumps(value, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "site":
+            from cbe.site import run as site_run
+            print(json.dumps(site_run(args), ensure_ascii=False, indent=2))
             return 0
         if args.command == "host":
             value = _host(args)

@@ -178,6 +178,17 @@ Each is off unless you give it; without them, runs and lookups compared with 4.0
 
 None of them is on by default because none passed the line set before measuring it; the readings are in the [changelog](CHANGELOG.md). In short: on CodeWikiBench (four repositories, two judges, 0–100) `--page-briefs` with `--build-facts` scored +0.58 [−0.74, +1.91] and +3.53 [+0.92, +6.57] against the same runs without them, and against CodeWiki 2.0 in the same judging batch the gap went from −4.54 to −2.48 [−4.22, −1.01]: smaller, still behind, at 1.16 times the generation cost on those four repositories (1.20 over the seven measured). `--explain-depth` and `--pages sections` could not be told apart from the default; `sections-checked` did worse than `sections`; `cbe ask` was measured only inside a larger change, which did not reach its token line.
 
+## Optional in 4.2: an HTML site for people, pages by folders and files
+
+```sh
+cbe site --run-dir RUN --out DIR                          # a static HTML site from a finished run
+cbe generate /abs/repo --model MODEL --groups files       # pages follow folders and files, cited overviews
+```
+
+`cbe site` writes a static HTML site for people from a finished run: no model call, nothing written outside `--out`, and the Markdown pages agents read do not change. The whole contents are in a column on the left and the pages a page calls into and is called from in a rail on the right. Both fold, and the browser keeps the choice; the rail starts folded, and the contents start folded on a portrait screen or one 760 px wide or less. A name search covers pages, units, files and catalog symbols.
+
+`--groups files` makes the pages follow the repository's own folders and files instead of asking the model to group the units: a big folder is a section, a big file a page with its classes as headings, and files are cut apart only where few calls cross the cut. The model then names each page and writes its overview; a sentence is printed only when every citation in it resolves. `cbe site` uses these sections and pages when a run has them. It is off unless you give it, it cannot be combined with `--page-briefs`, and `generate --resume --groups files` switches a finished run. Without the two, runs, renders and lookups write the same bytes as 4.1.1 apart from clock stamps and the help text (counts in the changelog). The measurement of how agents and people do with these pages is not finished; whether `--groups files` becomes the default is decided after it.
+
 ## What it costs
 
 **Against CodeWiki 2.0, same model, same repositories.** Each tool generated once per repository through its own API path with DeepSeek V4.1 Flash; every call went through a counting proxy. CBE ran with a codegraph graph (and, on the four CodeWikiBench repositories, `--build-page`). Dollars are nominal: both sides are priced from one assumed table (US$0.28 per million uncached input tokens, 0.028 cached, 0.42 output), not from an invoice.

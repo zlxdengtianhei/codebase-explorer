@@ -46,8 +46,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from cbe import (batching, build_facts, build_page, carry_over, checks, detail_answers, docs, layer_tree, page_budget,
-                 parts, prompts, run_report, source_context, symbols)
+from cbe import (batching, build_facts, build_page, carry_over, checks, detail_answers, docs, file_groups, layer_tree,
+                 page_budget, parts, prompts, run_report, source_context, symbols)
 from cbe import __version__
 from cbe.detail_answers import DETAIL_KINDS
 from cbe.grammars import ContextError
@@ -138,8 +138,37 @@ def _detail_settled(state: dict[str, Any]) -> bool:
 def _prepare_layers(run_dir: Path, state: dict[str, Any]) -> None:
     """Once all detail and review is settled and every cut unit is whole again, queue the
     next grouping layer or the overview (``layer_tree.queue_next``)."""
-    if done_modules(state) and _detail_settled(state) and _prepare_wholes(run_dir, state):
+    if done_modules(state) and _detail_settled(state) and _prepare_wholes(run_dir, state) \
+            and not groups_by_files(state):
         layer_tree.queue_next(run_dir, state)
+
+
+def groups_by_files(state: dict[str, Any]) -> bool:
+    """Whether the run groups by folders and files (``--groups files``) instead of by layers."""
+    return (state.get("groups") or {}).get("mode") == file_groups.MODE
+
+
+def set_groups(run_dir: Path, state: dict[str, Any], mode: str | None) -> None:
+    """Record ``--groups files``: the layer tasks are not queued and the tree is the folder tree.
+    Layer tasks an ``--update`` carried over are dropped; a finished run's are kept (unused)."""
+    if mode != file_groups.MODE or groups_by_files(state):
+        return
+    state["groups"] = {"mode": file_groups.MODE, "page_max": file_groups.PAGE_MAX}
+    for tid in [tid for tid, task in state["tasks"].items()
+                if task["kind"] in LAYER_KINDS and task["status"] != "done"]:
+        del state["tasks"][tid]
+    log_event(run_dir, "groups", "pages follow folders and files (--groups files); no layer tasks",
+              page_max=file_groups.PAGE_MAX)
+
+
+def semantic_tree(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
+    """The run's tree: the folder and file tree (``--groups files``) or the layers'."""
+    if not groups_by_files(state):
+        return layer_tree.semantic_tree(run_dir, state)
+    records, edges = layer_tree.aggregation_inputs(run_dir, state)
+    return file_groups.build_tree(
+        records, edges, lambda uid: count_text_tokens(docs._build_unit_block(uid, records, file_groups.unit_name_of(records))),
+        int(state["groups"].get("page_max") or file_groups.PAGE_MAX), Path(state["repo"]).name)
 
 
 def _module_inventory_ids(state: dict[str, Any], module: dict[str, Any]) -> list[str]:
@@ -313,7 +342,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
          host: str = "other", driver: str = "host",
          graph_path: Path | None = None, batch_target_tokens: int = batching.TARGET_TOKENS,
          batch_max_tokens: int = batching.MAX_TOKENS, build_tokens: int | None = None,
-         update_from: Path | None = None, build_facts_page: bool = False) -> dict[str, Any]:
+         update_from: Path | None = None, build_facts_page: bool = False,
+         groups: str | None = None) -> dict[str, Any]:
     """Freeze the source and plan the tasks. ``build_tokens`` (off when None) also freezes the
     README, docs and build manifests within that many tokens and queues the ``build`` task.
 
@@ -384,6 +414,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     for name in ("tasks", "outbox", "accepted", "raw"):
         (host_dir / name).mkdir(parents=True, exist_ok=True)
     carried = carry_over.from_previous_run(run_dir, state, context, update_from) if update_from is not None else None
+    set_groups(run_dir, state, groups)
     if build_tokens is not None:
         inputs = build_page.collect(repo, build_tokens)
         write_json(host_dir / "build_inputs.json", inputs)
@@ -424,6 +455,17 @@ def _freeze_build_facts(repo: Path, host_dir: Path, state: dict[str, Any]) -> di
     state["build_facts"] = {"facts": len(extracted["facts"]), "files": len(extracted["files"]),
                             "problems": extracted["problems"]}
     return state["build_facts"]
+
+
+def use_groups(run_dir: Path, mode: str | None) -> None:
+    """Switch a planned or finished run to ``--groups files`` (``set_groups``); render when it was rendered."""
+    if mode != file_groups.MODE:
+        return
+    with locked_state(run_dir) as state:
+        if not groups_by_files(state):
+            set_groups(run_dir, state, mode)
+            if state.get("rendered"):
+                _render(run_dir, state)
 
 
 def refresh_build_facts(run_dir: Path) -> dict[str, Any]:
@@ -1105,7 +1147,7 @@ def _render(run_dir: Path, state: dict[str, Any]) -> None:
     try:
         context = verified_context(run_dir, state)
         _auto_complete_empty_modules(run_dir, state)
-        tree = layer_tree.semantic_tree(run_dir, state)
+        tree = semantic_tree(run_dir, state)
     except (HostRunError, symbols.SemanticError) as exc:
         state["render_error"] = str(exc)
         log_event(run_dir, "render", f"failed: {exc}", error=str(exc))
@@ -1115,12 +1157,15 @@ def _render(run_dir: Path, state: dict[str, Any]) -> None:
     basis = run_report.basis(run_dir, state, context)
     clustering = run_report.clustering_report(run_dir, state, context)
     pages_mode, page_budget_tokens = _pages_setting(state)
+    if groups_by_files(state):
+        pages_mode, page_budget_tokens = file_groups.MODE, int(state["groups"].get("page_max") or file_groups.PAGE_MAX)
     try:
         meta = docs.render(run_dir=run_dir, source_root=Path(state["repo"]),
                            inventory=state.get("inventory") or {}, units=units,
                            dispositions=dispositions, tree=tree,
                            index_notes=run_report.index_notes(run_dir, state, units, tree),
-                           overview=read_accepted(run_dir, "overview"), read_budget=read_budget,
+                           overview=None if groups_by_files(state) else read_accepted(run_dir, "overview"),
+                           read_budget=read_budget,
                            clustering=clustering, graph=context.get("graph"), context=context, basis=basis,
                            source_tokens=sum(row["tokens"] for row in state["files"]),
                            languages={row["path"]: row.get("language") or "unknown" for row in context["files"]},
@@ -1180,7 +1225,7 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "checks": checks}
     try:
         units, dispositions = semantic_units(run_dir, state)
-        tree = layer_tree.semantic_tree(run_dir, state)
+        tree = semantic_tree(run_dir, state)
         checks += docs.verify(run_dir, state.get("inventory") or {}, units, dispositions, tree)
     except (symbols.SemanticError, OSError, ValueError) as exc:
         check("semantic_checks", False, str(exc)[:300])

@@ -178,6 +178,17 @@ cbe ask --run-dir RUN 问题里的词                           # 一次给出�
 
 这几项都没进缺省，因为都没过量之前定的线；读数见[变更记录](CHANGELOG.md)。简要说：在 CodeWikiBench 上（4 个仓、两位判官、满分 100），`--page-briefs` 加 `--build-facts` 对不加的同一次运行是 +0.58 [−0.74, +1.91] 与 +3.53 [+0.92, +6.57]；同一批判官下对 CodeWiki 2.0 的差距从 −4.54 缩到 −2.48 [−4.22, −1.01]，缩小了、仍落后；这 4 个仓的生成花费是 1.16 倍（量过的 7 个仓合计 1.20 倍）。`--explain-depth` 与 `--pages sections` 和缺省分不出；`sections-checked` 比 `sections` 差；`cbe ask` 只在一组更大的改动里量过，那组改动没到它的 token 线。
 
+## 4.2 的可选项：给人看的 HTML 站、按目录与文件分页
+
+```sh
+cbe site --run-dir RUN --out DIR                          # 从跑完的运行生成静态 HTML 站
+cbe generate /abs/repo --model MODEL --groups files       # 页跟着目录与文件走，概述带出处
+```
+
+`cbe site` 从跑完的运行生成给人看的静态 HTML 站：不调模型，只往 `--out` 里写，给 agent 读的 Markdown 页不变。左栏是完整目录，右栏是这一页调用到的页和调用它的页。两栏都能收起，浏览器记住你的选择；右栏缺省收起，竖屏或宽度不超过 760 px 时左栏也缺省收起。名字搜索覆盖页、单元、文件与 catalog 里的符号。
+
+`--groups files` 让页跟着仓库自己的目录与文件走，不再让模型给单元分组：大目录是一节，大文件是一页、里面的类作小标题，文件之间只在跨过去的调用很少时才切开。之后模型给每页起名、写概述；一句话里的出处全都对得上才印出来。运行里有这种分节与分页时，`cbe site` 就用它。要你给了才开，不能与 `--page-briefs` 一起用，`generate --resume --groups files` 可以把跑完的运行换过来。两项都不开时，运行、渲染与查找写出的字节和 4.1.1 相同，只差时钟与帮助文字（数目见变更记录）。agent 和人用这些页的效果还没量完；`--groups files` 进不进缺省，量完再定。
+
 ## 成本
 
 **对 CodeWiki 2.0，同一模型、同一批仓。** 两边各走自己的 API 路，每仓用 DeepSeek V4.1 Flash 生成一次，每次调用都经一个计数代理。CBE 带 codegraph 图（在 4 个 CodeWikiBench 仓上另开 `--build-page`）。美元是名义值：两边按同一张假设价表折算（未命中输入每百万 token 0.28 美元、命中 0.028、输出 0.42），不是账单。

@@ -167,6 +167,9 @@ def _graph_coverage(graph: dict | None, source_root: Path) -> list[str]:
 
 
 INDEX_BUDGET = 1500      # tokens the entry page may use before it drops to one level
+#: What a ``--groups files`` tree node adds to its catalog row (``cbe.file_groups``, ``_apply_forms``).
+FILES_NODE_KEYS = ("fg", "fg_title", "path", "files", "why", "tokens", "over", "calls_in", "calls_out",
+                   "capability_cite", "overview", "role")
 INDEX_SHOWN_LEVELS = 2   # top-level groups, then one line per child
 FILES_SHOWN = 5          # kept for callers that want the old abridged line; pages name every file
 
@@ -223,6 +226,8 @@ def page_text(prep: _RenderPrep, root: str, members: tuple[str, ...] = ()) -> st
     in both page modes, so a link needs no plan state and the page's token count
     can be measured before the plan is final.
     """
+    if prep.nodes[root].get("fg"):
+        return files_page_text(prep, root, members)
     printed = [root, *members]
     unit_ids = [uid for nid in printed for uid in prep.nodes[nid].get("unit_ids") or []
                 if uid in prep.units]
@@ -262,6 +267,121 @@ def page_text(prep: _RenderPrep, root: str, members: tuple[str, ...] = ()) -> st
     return "\n".join(lines).strip() + "\n"
 
 
+def cited_markdown(sentence: dict, name_of: Callable[[str], str], prefix: str = "") -> str:
+    """A checked overview sentence with its support: units as code names (``cbe find`` takes the
+    name; the lines a value came from after it), pages and sections as links."""
+    refs = []
+    for cite in sentence.get("cite") or []:
+        if cite.get("unit"):
+            name = name_of(cite["unit"])
+            ref = (f"`{name}`" if "`" not in name else code_text(name)) + (
+                f" L{cite['lines'][0]}–{cite['lines'][1]}" if cite.get("lines") else "")
+        elif cite.get("node"):
+            ref = f"[{link_text(cite.get('title') or cite['node'])}]({prefix}{cite['node']}.md)"
+        else:
+            continue
+        if ref not in refs:
+            refs.append(ref)
+    refs.sort(key=lambda ref: " L" not in ref)
+    more = f"; +{len(refs) - 3} more" if len(refs) > 3 else ""
+    return literal_links(sentence["s"]) + (f" ({'; '.join(refs[:3])}{more})" if refs else "")
+
+
+def files_page_text(prep: Any, root: str, members: tuple[str, ...] = ()) -> str:
+    """A ``--groups files`` page: the folder, file or section with its cited overview, why it is
+    one page, the pages it calls and is called from, then one heading per file, subfolder or class
+    (nested as the repository nests them), each with its cited role and its units."""
+    nodes, children = prep.nodes, prep.children
+    node = nodes[root]
+    kind = node.get("fg")
+    printed = set(members)
+    unit_ids = [uid for nid in (root, *members) for uid in nodes[nid].get("unit_ids") or [] if uid in prep.units]
+    lines = [f"# {node.get('title') or root}", ""]
+    counts = member_files(unit_ids, prep.symbol_records)
+    if counts:
+        lines += [files_line(counts), ""]
+    if node.get("capability"):
+        lines += [cited_markdown({"s": node["capability"], "cite": node.get("capability_cite") or []},
+                                 prep.name_of), ""]
+    overview = node.get("overview") or []
+    if overview:
+        lines += ["## Overview", ""]
+        texts = [cited_markdown(row, prep.name_of) for row in overview]
+        lines += [" ".join(texts[i:i + 2]) + "\n" for i in range(0, len(texts), 2)]
+    if node.get("why") and kind in ("page", "section"):
+        lines += [f"Why this is one {kind}: {literal_links(node['why'])}", ""]
+    for label, key in (("Called from", "calls_in"), ("Calls into", "calls_out")):
+        rows = [(pid, count) for pid, count in node.get(key) or [] if pid in nodes]
+        if rows:
+            lines += [f"{label}: " + ", ".join(f"[{link_text(nodes[pid].get('title') or pid)}]({pid}.md) ({count})"
+                                              for pid, count in rows), ""]
+    kids = [kid for kid in children.get(root) or [] if kid not in printed]
+    if kids:
+        lines += ["**Sections.**" if kind == "root" else "**Pages.**", ""]
+        lines += [f"- [{link_text(nodes[kid].get('title') or kid)}]({kid}.md)"
+                  + (f" — {literal_links(nodes[kid]['capability'])}" if nodes[kid].get("capability") else "")
+                  for kid in kids]
+        lines.append("")
+
+    def heading(nid: str, level: int) -> list[str]:
+        out = [f"{'#' * min(6, level)} {nodes[nid].get('title') or nid}", ""]
+        if nodes[nid].get("role"):
+            out += [cited_markdown(nodes[nid]["role"], prep.name_of), ""]
+        for uid in nodes[nid].get("unit_ids") or []:
+            if uid in prep.units:
+                block = _build_unit_block(uid, prep.units, prep.name_of)
+                out += block.replace("### ", "#" * min(6, level + 1) + " ", 1).splitlines() + [""]
+        for kid in children.get(nid) or []:
+            if kid in printed:
+                out += heading(kid, level + 1)
+        return out
+    for kid in children.get(root) or []:
+        if kid in printed:
+            lines += heading(kid, 2)
+    lines += _unit_lines(prep, root)
+    return "\n".join(lines).strip() + "\n"
+
+
+def _apply_forms(prep: _RenderPrep) -> None:
+    """Print a ``--groups files`` run's overviews (``cbe.group_overview``) on its tree: each page's
+    name, capability, overview and file roles, each section's overview, and the repository's on
+    INDEX.md. A page whose units changed since its overview was written keeps its path as title."""
+    from cbe import group_overview
+
+    if not any(node.get("fg") for node in prep.nodes.values()):
+        return
+    data = group_overview.load(prep.run_dir) or {}
+    nodes = prep.nodes
+    for node in nodes.values():
+        node["fg_title"] = node.get("title")
+    view = {nid: {**node, "children": prep.children.get(nid) or []} for nid, node in nodes.items()}
+    for pid, got in (data.get("pages") or {}).items():
+        if pid not in nodes or nodes[pid].get("fg") != "page":
+            continue
+        if group_overview.units_digest(group_overview.page_unit_ids(view, pid)) != got.get("units"):
+            continue
+        nodes[pid]["title"] = group_overview.display_title(view, pid, got)
+        if got.get("capability"):
+            nodes[pid]["capability"] = got["capability"]["s"]
+            nodes[pid]["capability_cite"] = got["capability"]["cite"]
+        nodes[pid]["overview"] = got.get("overview") or []
+        for head, role in (got.get("roles") or {}).items():
+            if head in nodes:
+                nodes[head]["role"] = role
+
+    def titled(rows: list[dict]) -> list[dict]:
+        return [{**row, "cite": [{**c, "title": (nodes.get(c.get("node")) or {}).get("title")}
+                                 for c in row.get("cite") or [] if c.get("node") in nodes]} for row in rows]
+    for sid, got in (data.get("sections") or {}).items():
+        if sid in nodes and nodes[sid].get("fg") == "section":
+            nodes[sid]["overview"] = titled(got.get("overview") or [])
+    repo = titled(((data.get("repo") or {}).get("overview")) or [])
+    if repo:
+        prep.forms_index = " ".join(cited_markdown(row, prep.name_of, prefix="nodes/") for row in repo)
+        root = next(nid for nid, node in nodes.items() if node.get("fg") == "root")
+        nodes[root]["overview"] = repo
+
+
 def subtree_text(catalog: dict, nid: str, depth: int | None = None) -> str:
     """The text of the pages for one node and the nodes below it (``depth`` levels, all when
     None), built from ``catalog.json`` alone: what ``cbe query --id NODE --units`` prints."""
@@ -280,7 +400,7 @@ def subtree_text(catalog: dict, nid: str, depth: int | None = None) -> str:
 def _entry_page(*, repo: str, nodes: dict, children: dict, roots: list[str],
                 overview: str | None, owner: dict, name_of: Callable[[str], str],
                 budget: int = INDEX_BUDGET, build: bool = False,
-                pages: page_budget.PagePlan | None = None) -> tuple[str, dict]:
+                pages: page_budget.PagePlan | None = None, overview_md: str = "") -> tuple[str, dict]:
     """INDEX.md: the overview, the module tree two levels deep (top-level groups, then one
     capability line per child), and the three commands written once (design 2.4). No file lists,
     unit counts or flows: structure lives in DEPENDENCIES.md and the catalog, not in the reading
@@ -331,9 +451,15 @@ def _entry_page(*, repo: str, nodes: dict, children: dict, roots: list[str],
 
     def page(shown: int, two_level_tokens: int | None = None, *, compact_children: bool = False) -> str:
         lines = [f"# {repo}: code map", ""]
-        if (overview or "").strip():
+        if overview_md:
+            lines += [overview_md, ""]
+        elif (overview or "").strip():
             lines += [literal_links(overview.strip()), ""]
         lines += ["## Modules", ""]
+        if pages and pages.mode == "files":
+            lines += ["Pages follow the repository's folders and files: a folder over the "
+                      f"{pages.budget:,}-token page is a section, its subfolders and files are pages, and each "
+                      "page says why it is one.", ""]
         if pages and pages.mode == "budget" and len(pages.pages) < len(nodes):
             lines += [f"Pages are cut by a {pages.budget:,}-token budget: one page may carry several "
                       "groups, printed on it as sections.", ""]
@@ -426,6 +552,7 @@ class _RenderPrep:
     deepened: int = 0  # key units printed with their explain-depth rewrite; set by _apply_deepen
     briefs: dict[str, str] = field(default_factory=dict)  # page root -> "How it works"; set by _apply_briefs
     flows: str = ""  # INDEX.md "Main flows" section; set by _apply_briefs
+    forms_index: str = ""  # INDEX.md overview of a --groups files run; set by _apply_forms
 
     def name_of(self, uid: str) -> str:
         return self.names.get(uid, short_name(uid))
@@ -561,6 +688,11 @@ def attach_pages(prep: _RenderPrep, *, mode: str, budget: int) -> page_budget.Pa
     ``cost`` measures the page text this renderer would write, so a page's token
     count in the plan is the count of the bytes that land on disk."""
     roots = [nid for nid, node in prep.nodes.items() if not node.get("parent")]
+    if mode == "files":
+        from cbe import file_groups
+        prep.pages = file_groups.page_plan(prep.nodes, prep.children, lambda root, members: count_text_tokens(
+            page_text(prep, root, members)), budget)
+        return prep.pages
     if mode == "wide":
         from cbe import wide_pages
         prep.layout = wide_pages.Layout(prep)
@@ -620,8 +752,8 @@ def _apply_briefs(prep: _RenderPrep) -> None:
     a page root is not printed. The wide layout prints no briefs."""
     from cbe import page_briefs
 
-    if prep.layout is not None:
-        return
+    if prep.layout is not None or prep.pages.mode == "files":
+        return  # the wide layout prints no briefs; a --groups files page has its own overview
     roots = {page.root for page in prep.pages.pages}
     prep.briefs = {root: text for root, text in page_briefs.briefs(prep.run_dir).items() if root in roots}
     prep.flows = page_briefs.flows_markdown(
@@ -683,7 +815,7 @@ def _write_index(prep: _RenderPrep, build: bool = False) -> dict:
     index_text, index_meta = _entry_page(
         repo=prep.source_root.name, nodes=prep.nodes, children=prep.children, roots=roots,
         overview=(prep.overview or {}).get("overview"), owner=prep.owner, name_of=prep.name_of,
-        build=build, pages=prep.pages)
+        build=build, pages=prep.pages, overview_md=prep.forms_index)
     if prep.flows and "\n## Modules\n" in index_text:
         index_text = index_text.replace("\n## Modules\n", "\n" + prep.flows + "\n## Modules\n", 1)
     (prep.docs_dir / "INDEX.md").write_text(index_text, encoding="utf-8")
@@ -956,7 +1088,8 @@ def _write_catalog(prep: _RenderPrep) -> dict:
         "graph_ref": "context.json" if (prep.context or {}).get("graph") is not None else None,
         "nodes": {nid: {"parent": node.get("parent"), "children": prep.children.get(nid) or [],
                         "unit_ids": node.get("unit_ids") or [], "title": node.get("title"),
-                        "capability": node.get("capability"), "summary": node.get("summary")}
+                        "capability": node.get("capability"), "summary": node.get("summary"),
+                        **{key: node[key] for key in FILES_NODE_KEYS if key in node}}
                   for nid, node in sorted(nodes.items())},
         "depends_on": prep.tree.get("depends_on") or [],
         "node_dependencies": relationships["dependencies"],
@@ -998,6 +1131,7 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
                            index_notes=index_notes, overview=overview, graph=graph, context=context,
                            basis=basis, source_tokens=source_tokens, read_budget=read_budget,
                            clustering=clustering)
+    _apply_forms(prep)
     plan = attach_pages(prep, mode=pages, budget=page_budget_tokens)
     _apply_deepen(prep)
     _apply_briefs(prep)
@@ -1194,6 +1328,21 @@ def _verify_catalog(checks: list[dict], run_dir: Path, inventory: dict, units: d
         _add_check(checks, "catalog_navigation_resolves", False, "catalog.json is missing")
 
 
+def _verify_files(checks: list[dict], run_dir: Path) -> None:
+    """A ``--groups files`` run: every printed overview sentence cites a unit or page that exists."""
+    catalog = json.loads((run_dir / "catalog.json").read_text(encoding="utf-8"))
+    nodes, units = catalog.get("nodes") or {}, catalog.get("units") or {}
+    bad = []
+    for nid, node in nodes.items():
+        rows = list(node.get("overview") or []) + ([node["role"]] if node.get("role") else [])
+        rows.append({"cite": node.get("capability_cite") or []})
+        for row in rows:
+            for cite in row.get("cite") or []:
+                if (cite.get("unit") and cite["unit"] not in units) or (cite.get("node") and cite["node"] not in nodes):
+                    bad.append(f"{nid}: {cite}")
+    _add_check(checks, "files_overview_cites_resolve", not bad, bad[:12])
+
+
 def verify(run_dir: Path, inventory: dict, units: dict, dispositions: dict,
            tree: dict) -> list[dict]:
     """Deterministic structural/coverage checks for the semantic artifact.
@@ -1292,6 +1441,8 @@ def verify(run_dir: Path, inventory: dict, units: dict, dispositions: dict,
                {"checked": len(links), "broken": broken_links[:12]})
     _verify_catalog(checks, run_dir, inventory, units, dispositions, owner, nodes,
                     inv_ids, page_texts)
+    if any(node.get("fg") for node in nodes.values()):
+        _verify_files(checks, run_dir)
     empty_leaves = []
     signal_nodes = []
     for nid, node in nodes.items():

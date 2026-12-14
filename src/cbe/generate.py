@@ -24,6 +24,11 @@ class GenerateError(ValueError):
     pass
 
 
+#: ``--groups``: ``layers`` (the default: the model groups the units layer by layer) or ``files``
+#: (pages follow the repository's folders and files, ``cbe.file_groups``; off unless given).
+GROUP_MODES = ("layers", "files")
+
+
 class SourceNotEmbedded(GenerateError):
     """A script-driver prompt lacks a source body it must embed before any model call.
 
@@ -171,7 +176,8 @@ def _csv_task(task_id: str, review: str) -> str:
 
 
 def _check_run_request(run_dir: Path, *, model: str, resume: bool, update_from: Path | None,
-                       explain_depth: float | None = None) -> None:
+                       explain_depth: float | None = None, groups: str | None = None,
+                       page_briefs: bool = False) -> None:
     """Refuse a run that cannot start: no model, a run directory that does not fit the request,
     or an explain-depth share out of range."""
     if not model:
@@ -185,8 +191,20 @@ def _check_run_request(run_dir: Path, *, model: str, resume: bool, update_from: 
             raise GenerateError(f"--explain-depth takes a share of units in (0, {deepen.MAX_SHARE}]")
     if resume and update_from is not None:
         raise GenerateError("--update starts a new run; it cannot be combined with --resume")
+    if groups is not None and groups not in GROUP_MODES:
+        raise GenerateError(f"--groups takes one of {', '.join(GROUP_MODES)}")
+    if groups == "files" and page_briefs:
+        raise GenerateError("--groups files writes each page's overview itself; drop --page-briefs")
     if not resume and ((run_dir / "calls.csv").exists() or has_state):
         raise GenerateError("run directory already contains a run; pass --resume or choose a fresh run directory")
+
+
+def _groups_of(update_from: Path | None) -> str | None:
+    """``files`` when the run ``--update`` starts from grouped by files: the new run keeps it."""
+    path = update_from / "host" / "state.json" if update_from is not None else None
+    if path is None or not path.is_file():
+        return None
+    return "files" if (json.loads(path.read_text(encoding="utf-8")).get("groups") or {}).get("mode") == "files" else None
 
 
 def _run_config(run_dir: Path, config: Path | None) -> Path:
@@ -283,9 +301,24 @@ def _write_summary(run_dir: Path, result: dict[str, Any], *, stopped: str | None
 
 def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
                graph_path: Path | None, build_tokens: int | None, build_facts: bool,
-               update_from: Path | None) -> None:
+               update_from: Path | None, groups: str | None = None) -> tuple[str, bool]:
     """Plan a new run, or resume one (re-reading the build page's or the build facts' inputs first
-    when asked)."""
+    when asked). Returns the run's review mode and whether it groups by folders and files.
+
+    ``groups="files"`` makes the pages follow the repository's folders and files instead of the
+    model's layers (``cbe.file_groups``); ``--update`` from such a run keeps it, and a resume with
+    it switches the run (a finished one renders again)."""
+    from cbe import host_run
+
+    _plan_or_resume(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
+                    build_tokens=build_tokens, build_facts=build_facts, update_from=update_from, groups=groups)
+    state = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))
+    return state["review"], host_run.groups_by_files(state)
+
+
+def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
+                    graph_path: Path | None, build_tokens: int | None, build_facts: bool,
+                    update_from: Path | None, groups: str | None) -> None:
     from cbe import host_run
 
     if resume:
@@ -293,6 +326,7 @@ def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: b
             host_run.refresh_build(run_dir, build_tokens)
         elif build_facts:
             host_run.refresh_build_facts(run_dir)
+        host_run.use_groups(run_dir, groups)
         host_run.resume(run_dir, owner="api", graph_path=graph_path)
         return
     if build_tokens is None:
@@ -304,19 +338,21 @@ def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: b
                   graph_path=graph_path, build_tokens=build_tokens,
                   batch_target_tokens=settings.get("batch_target_tokens", batching.TARGET_TOKENS),
                   batch_max_tokens=settings.get("batch_max_tokens", batching.MAX_TOKENS),
-                  update_from=update_from, build_facts_page=build_facts)
+                  update_from=update_from, build_facts_page=build_facts, groups=groups)
 
 
 def _after_passes(run_dir: Path, *, model: str, config: Path, timeout: int, jobs: int,
                   overrides: dict[str, Any], effort: str | None, explain_depth: float | None,
-                  page_briefs: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+                  page_briefs: bool, forms: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """The optional passes after a finished run; each re-renders the docs. Returns the run's
     summary after them and their own results.
 
     ``explain_depth`` (a share of all units, ``cbe.deepen``) runs first: the key units are
     rewritten deeper. Off when ``None``. ``page_briefs`` (``cbe.page_briefs``) runs next: a
     "How it works" section per page and the main flows on INDEX.md. Off unless set. With
-    ``resume=True`` on ``generate`` either pass is added to a finished run.
+    ``resume=True`` on ``generate`` either pass is added to a finished run. ``forms`` (a
+    ``--groups files`` run, ``cbe.group_overview``) runs last: each page's name and overview, each
+    section's and the repository's overview; answers already given are kept.
     """
     from cbe import host_run
 
@@ -334,6 +370,12 @@ def _after_passes(run_dir: Path, *, model: str, config: Path, timeout: int, jobs
             run_dir, invoke=invoke, model=model, config=config, timeout=timeout,
             overrides={**overrides, **task_overrides(model, "briefs", effort)} or None, jobs=jobs)
         host_run.render(run_dir)
+    if forms:
+        from cbe import group_overview
+        extra["groups_files"] = group_overview.run(
+            run_dir, invoke=invoke, model=model, config=config, timeout=timeout,
+            overrides={**overrides, **task_overrides(model, "forms", effort)} or None, jobs=jobs)
+        host_run.render(run_dir)
     return host_run.finish(run_dir), extra
 
 
@@ -343,8 +385,8 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
              graph_path: Path | None = None, api_base_url: str | None = None,
              api_key_env: str | None = None, default_timeout: int = 360,
              build_tokens: int | None = None, update_from: Path | None = None,
-             explain_depth: float | None = None,
-             build_facts: bool = False, page_briefs: bool = False) -> dict[str, Any]:
+             explain_depth: float | None = None, build_facts: bool = False, page_briefs: bool = False,
+             groups: str | None = None) -> dict[str, Any]:
     """Script driver: the shared run state, with each task as one tool-free completion.
 
     ``build_tokens`` (or the config key ``build_page``: true or a token count) adds the
@@ -369,7 +411,8 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
         raise GenerateError("repository root is not a directory")
     if jobs < 1 or default_timeout < 1 or review not in host_run.REVIEW_MODES or (timeout is not None and timeout < 1):
         raise GenerateError("jobs and timeout must be positive; review must be none, sample, or all")
-    _check_run_request(run_dir, model=model, resume=resume, update_from=update_from, explain_depth=explain_depth)
+    _check_run_request(run_dir, model=model, resume=resume, update_from=update_from, explain_depth=explain_depth,
+                       groups=(groups := groups or _groups_of(update_from)), page_briefs=page_briefs)
     config = _run_config(run_dir, config)
     settings = load_config(config, model)
     # Keep the historical Python default (360) and CLI default (420), while
@@ -384,9 +427,8 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     if resume and (run_dir / "summary.json").is_file():
         previous_wall = json.loads((run_dir / "summary.json").read_text(encoding="utf-8")).get("wall_seconds", 0)
     started = time.monotonic()
-    _start_run(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
-               build_tokens=build_tokens, build_facts=build_facts, update_from=update_from)
-    review = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))["review"]
+    review, forms = _start_run(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
+                               build_tokens=build_tokens, build_facts=build_facts, update_from=update_from, groups=groups)
     csv_path = run_dir / "calls.csv"
     stopped: str | None = None
     limit_streak, pause_until = 0, 0.0
@@ -447,10 +489,10 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     if preflight is None:
         host_run.mark_partial(run_dir, *_delivery_problem(run_dir))
     result, extra = host_run.finish(run_dir), {}
-    if stopped is None and preflight is None and (explain_depth is not None or page_briefs):
+    if stopped is None and preflight is None and (explain_depth is not None or page_briefs or forms):
         result, extra = _after_passes(run_dir, model=model, config=config, timeout=timeout, jobs=jobs,
                                       overrides=api_overrides, effort=chosen_effort,
-                                      explain_depth=explain_depth, page_briefs=page_briefs)
+                                      explain_depth=explain_depth, page_briefs=page_briefs, forms=forms)
         cost = usage.script_cost(run_dir, price=settings.get("price_per_million"))
     summary = _write_summary(run_dir, result, stopped=stopped, model=model, cost=cost,
                              wall_seconds=round(previous_wall + time.monotonic() - started, 3), extra=extra)

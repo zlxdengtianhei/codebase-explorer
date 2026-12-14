@@ -21,7 +21,7 @@ cbe --version
 cbe languages
 ```
 
-`cbe --version` prints `cbe 4.1.1`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
+`cbe --version` prints `cbe 4.2.0`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
 
 The standard installation includes Tree-sitter grammars for C, C++, Python, JavaScript, TypeScript/TSX, Java, and Go. The `languages` extra adds Ruby, Rust, PHP, and C#; `languages-community` adds the community grammars for Kotlin and Swift:
 
@@ -255,6 +255,8 @@ To refresh the stale parts, plan with `--update RUN` ([running.md](running.md#up
 
 `cbe video --run-dir RUN --out DIR` makes a narrated film from a finished run's map: no model call, the script assembled from the map's own text. Options and outputs are in [videos.md](videos.md).
 
+`cbe site --run-dir RUN --out DIR` writes a static HTML site for people from a finished run or a published example: no model call, and the Markdown pages agents read are not changed. Pages sit two levels under the top groups: a section page per group one level above the page level and a page per group at it; the groups below print as sections inside their page. The page level is the shallowest level from 2 down whose groups, at the median, fit `--page-budget` tokens (default 2,500; `--page-level N` sets it); a run made with `generate --groups files` brings its own sections and pages (its cut folders and its folder and file pages), so the budget does not move them, and each page prints its cited overview, its file roles and why it is one page. Every page has a sidebar listing every section and page (sections that are mostly test code fold into "Tests and fixtures"), a name search over pages, units, files and catalog symbols, a Where line, and the pages it calls into and is called from. Each unit is printed on exactly one page. Two buttons on the top band fold the sidebar and the calls rail; the sidebar starts folded on a portrait screen (a phone, a tablet held upright) or one 760 px wide or less, the rail starts folded, and the browser keeps each choice. `DIR` must be new, empty, or one an earlier `cbe site` wrote (its `.cbe-site.json` lists the files it replaces).
+
 `update-graph` swaps only the dataflow layer of a run made with a 3.x Joern graph. The run must be complete, planned with a graph, with an intact frozen context; the new graph must pass the source and quality checks, have the same `source_manifest`, and, after its dataflow nodes and edges are removed, have exactly the same nodes and edges as the old one. Otherwise the command exits 2 without changing the run. An identical graph prints `nothing to update`. Since 4.0 no backend exports dataflow, so for a new run there is nothing to swap; build a new graph and plan again (or plan with `--update RUN`).
 
 `--build-page [TOKENS]` on `cbe generate` and `cbe host plan` (or `"build_page": true` or a token
@@ -328,6 +330,35 @@ stay those of the run without the pass; `--pages wide` prints no briefs. The cal
 and `briefs_flows` rows in `calls.csv`; `summary.json` has a `page_briefs` entry and `RUN.md` says
 how many pages carry a brief. `cbe generate RUN_REPO --run-dir RUN --resume --page-briefs --model
 MODEL` adds the pass to an existing run.
+
+`--groups files` on `cbe generate` (off by default; the default is `--groups layers`) makes the
+pages follow the repository's own folders and files, and the model no longer groups the units:
+no `layer_N_K` or `overview` task is asked. A folder whose unit explanations fit 5,000 tokens is
+one page, with a heading per file (and per small subfolder); a bigger folder is a section, its
+subfolders are cut the same way, and the files directly in it are one page. When those files are
+still over 5,000 tokens they are cut where few calls, imports, references and inheritance edges
+cross between them, and only where the cut is clean: a part whose links to the folder's other
+parts are not under a third of its links inside is merged back, so a folder whose files all
+depend on one hub stays one long page with a heading per file. One file over 5,000 tokens is a
+page of its own with its classes as headings. Every page and section says why it is one ("Why
+this is one page"), with the token counts and, for a cut, the links inside and across. After the
+run, one call per page asks the model for the page's name (printed as `name · path`), a
+one-sentence capability, an overview of 3 to 8 sentences and one sentence per file or class; it
+is shown every unit of the page with its stored explanation, the calls into, out of and inside
+the page and the imports between its files from the code graph, and the numbered source of the
+entry units. Every sentence cites unit handles (with a line range for a value), and the program
+prints a sentence only when every handle exists, every range lies inside its unit and every
+name in backticks is a unit, file or page shown or appears in the page's source; the rest are
+listed in `host/forms.json` with the reason. A folder cut into several pages gets an overview
+written from its pages', and the overview at the top of INDEX.md is written from the sections'.
+Markdown pages name a cited unit as code with its lines (`cbe find` takes the name); `cbe site`
+links it. Answers are stored in `host/forms.json` under a digest of the prompt and of the page's
+source, so `--resume` asks only what has no answer and `--update` (which keeps the setting of the
+run it starts from) asks again only for the pages whose units, calls or source changed, then for
+the sections and the INDEX.md overview those answers change. `cbe generate RUN_REPO --run-dir RUN
+--resume --groups files --model MODEL` switches a finished run to these pages without reading
+the source again. It cannot be combined with `--page-briefs`; `--explain-depth` still applies. The
+overview calls are `forms_<page>` rows in `calls.csv` and keep the model's own thinking setting.
 
 `--build-facts` (experimental, off unless given) is the program-only alternative to
 `--build-page`: BUILD.md lists the facts the program reads, with one handler per file kind, from
@@ -414,7 +445,7 @@ Four files of [cJSON](https://github.com/DaveGamble/cJSON) at commit `6d9f244`, 
 
    ```sh
    uv tool install codebase-explorer      # or: pipx install codebase-explorer; from a checkout: uv tool install --python 3.13 .
-   cbe --version    # prints: cbe 4.1.1
+   cbe --version    # prints: cbe 4.2.0
    cbe languages    # c, cpp, python, javascript, typescript, tsx, java and go show "available": true
    ```
 

@@ -1,5 +1,122 @@
 # Changelog
 
+## 4.2.0 (2026-12-14)
+
+4.2.0 adds two things, both off unless you ask for them: `cbe site`, a static HTML site for people
+made from a finished run, and `cbe generate --groups files`, pages that follow the repository's
+folders and files, each with an overview whose every sentence cites the code. `cbe site` uses the
+`--groups files` sections and pages when the run has them. Without the two, runs, renders and
+lookups write and print the same bytes as 4.1.1 apart from clock stamps and the help text that
+lists the new command and option (see "Other changes"). Neither is on by default. Not measured
+yet: how well people read with the site, and whether agents answer better with the
+`--groups files` pages; what is measured is given in each entry, and nothing here is reported as
+better than 4.1.1.
+
+### New, off by default
+
+- **`cbe site --run-dir RUN --out DIR`.** Writes a static HTML site for people to read from a
+  finished run or a published example; no model call, and nothing is written outside `--out`.
+  The Markdown pages agents read do not change. The site is a two-level wiki with the whole
+  contents on the left: a section page per group one level above the page level and a page per
+  group at it, the groups below printed as sections inside their page, sections that are mostly
+  test code folded into "Tests and fixtures", a name search over pages, units, files and catalog
+  symbols, a Where line, and the pages a page calls into and is called from in a rail on the
+  right. The page level is the shallowest level from 2 down whose groups, at the median, fit
+  `--page-budget` tokens (default 2,500; `--page-level N` sets it); the first site written into
+  a folder records its level and later renders into that folder keep it unless `--page-level` is
+  given. Not measured yet: how well people read with it. It is not run unless asked for.
+- **The contents and the rail fold.** Two buttons on the top band fold and open the contents
+  column and the calls rail, and the browser keeps each choice. The rail starts folded. The
+  contents start folded on a portrait screen (as tall as wide or taller) or one 760 px wide or
+  less, and open on a landscape screen wider than that. Checked in headless Chrome with an empty
+  browser profile on a page with a calls rail, in a site of 75 HTML files: at
+  390x844, 768x1024, 834x1194 and 1024x1366 the contents started folded (before this change only
+  390x844 did); at 1440x900, 1024x768 and 1920x1080 they started open. At every size a click on
+  Contents followed by a reload kept the choice, and turning a 1024x1366 screen to 1366x1024
+  opened the contents without a reload. A portrait screen keeps its own choice, so a choice made
+  on a desktop does not open the contents on a phone. With JavaScript off both stay open and the
+  buttons do nothing.
+
+- **`cbe generate --groups files`.** The pages follow the repository's own folders and files,
+  and the model no longer groups the units: no `layer_N_K` or `overview` task is asked. A folder
+  whose unit explanations fit 5,000 tokens is one page with a heading per file; a bigger folder
+  is a section whose subfolders are cut the same way. The files directly in it are cut where few
+  calls and imports cross between them, and only where the cut is clean (a part's links to the
+  folder's other parts are under a third of its links inside); otherwise they stay one long page
+  with a heading per file. One file over 5,000 tokens is a page with its classes as headings.
+  Every page and section prints "Why this is one page" with its numbers. After the run the model
+  names each page and writes its overview: one call per page, one per cut folder (written from
+  its pages' overviews) and one for the repository (written from the sections'). A page's call
+  shows every unit on it with its stored explanation, the calls into, out of and inside the page,
+  the imports between its files and the entry units' numbered source. A sentence is printed only
+  when every citation and every name in backticks resolves; `host/forms.json` lists the rest.
+  `--resume` asks only what has no answer, `--resume --groups files` switches a finished run
+  without reading the source again, and `--update` keeps the setting and asks again only for the
+  pages whose units or source changed. It cannot be combined with `--page-briefs`. Off unless
+  given; the default stays `--groups layers`.
+  - For people (`cbe site` on such a run): the sections are the cut folders and the pages are
+    folders, a folder's own files, or one big file, titled `<name> · <path>`. Each page prints its
+    overview with every cited unit linked to where it is printed, one sentence per file or class,
+    and why it is one page. A run without the option gets the same site as before.
+  - For agents (the Markdown pages): one page per folder or file, `# <name> · <path>`, the Files
+    line, the cited capability and overview (cited units as code names with their lines, which
+    `cbe find` takes), "Why this is one page", the four pages it is most called from and calls
+    into, then a heading per file, subfolder or class with its cited role, then the unit
+    explanations, which are the same text as without the option. INDEX.md opens with the
+    repository overview, its citations linking the sections. `catalog.json` nodes carry the
+    path, files, reason and overviews.
+  - Measured on one run each of two repositories of the benchmark (with README and docs removed,
+    DeepSeek V4.1 Flash), against the 4.1.1 default run of the same snapshot: A, a JavaScript and
+    TypeScript charting library (731 source files, 513k source tokens, 2,926 units), and B, a Python
+    retrieval-augmented generation pipeline (439 files, 283k tokens, 2,139 units). Of the sentences
+    the model wrote for pages, 95.1% (1,038 of 1,092, A) and 92.1% (722 of 784, B) passed the
+    citation check and were printed; the section and INDEX.md overviews kept 25 of 25 and 28 of 28
+    (the same answers checked again after the check was made to drop a sentence with any citation
+    that does not resolve; on B that changed four section and repository prompts, which were asked
+    again). A page holds one folder at the median (default pages: 2); the pages that show more than
+    one folder show subfolders of their own folder as headings. No folder was cut by links on either
+    repository: A's core folder (21 files, 15,964 tokens of explanations) and two others had no
+    clean cut and are one page each with a heading per file. A has 32 pages in 6 sections (default:
+    119 pages) and B 46 in 7 (default: 67). The pages are longer: Markdown per page at the median
+    4,008 tokens, the largest 18,152 on A (default 595 and 2,484) and 2,299 and 6,496 on B (default
+    1,226 and 2,498); all pages together 165,117 against 125,173 and 128,056 against 82,788. The
+    overview pass of a fresh run took 264k input and 262k output tokens on A (197k of the output is
+    thinking) and 308k and 267k (215k thinking) on B, where the default run's layer and overview
+    tasks took 160k and 193k, and 104k and 113k (the default runs went through another route first,
+    so the token counts are close but not on the same provider).
+  - Not measured yet: whether agents answer better or worse with these pages, whether the pages
+    cover less, whether the overviews are wrong less or more often than `--page-briefs`, and
+    whether people find things faster. That measurement decides whether it becomes the default.
+
+### Other changes
+
+- Without `cbe site` and `--groups files`, the other commands print and write the same bytes as
+  4.1.1. A run of FluentValidation made with 4.1.1 was put through `cbe host render`, `host render
+  --pages sections`, `host render` again, `host verify`, `host status`, `cbe find`, `cbe ask` and
+  `cbe stale`, once with 4.1.1 and once with this version, from the same copy of the run at the
+  same path: of the 309 files of the run folder after that (docs/, catalog.json, summary.json,
+  calls.csv and the host records), 303 matched byte for byte and 6 differed only in wall-clock
+  stamps (`updated_at` in catalog.json and docs/redirects.json; times in STATUS.md, progress.log,
+  host/events.jsonl and host/state.json). The printed output of those eight commands was the
+  same, and so was every `--help` except the top-level one, which lists `site`, and
+  `generate --help`, which lists `--groups`. One whole `cbe generate` with the same stand-in model
+  answers on a small repository wrote 33 files: 26 the same bytes, 6 differing only in clock
+  stamps and `summary.json` in its wall-clock seconds. `cbe site` on that run wrote the same 59
+  files byte for byte before `--groups files` was added and after.
+- Re-rendered with 4.1.1 and with 4.2.0 (default, `--pages wide` and `--pages group`), four
+  finished runs of the benchmark wrote the same `docs/` and `catalog.json` byte for byte, apart
+  from the render time that `--pages wide` writes into two files on every render (4.1.1 against
+  itself differs the same way); summary.json, calls.csv and the files that carry wall-clock times
+  were not part of this comparison. `cbe source` printed the same bytes for 50 sampled segment IDs.
+  Of 930 replayed `cbe` lookups from agent sessions, 905 printed the same bytes; the other 25 (23
+  distinct) were usage errors whose message lists the subcommands, which now include `site`.
+- Size budget: the `total_lines` limit is pinned at 28,535 (+2,204 over 4.1.1's 26,331): +757
+  for `cbe site` (`src/cbe/site/` and 6 lines of wiring in `cli.py`) and +1,447 for
+  `--groups files` (`src/cbe/file_groups.py` 498 lines, `src/cbe/group_overview.py` 612, the
+  rest wiring in `docs.py`, `host_run.py`, `generate.py`, `run_report.py`, `model_settings.py`,
+  `cbe site` and `cli.py`). The file and function limits are unchanged, and no new or changed
+  function passes the 120-line threshold (the count of such functions stays at 4.1.1's 12).
+
 ## 4.1.1 (2026-12-14)
 
 4.1.1 fixes a stop in `cbe generate --resume`, the line ranges in one `cbe host next` prompt and

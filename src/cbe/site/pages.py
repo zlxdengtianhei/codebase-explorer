@@ -1,0 +1,329 @@
+"""The HTML of each kind of site page, from a ``SitePlan`` and the run's own text.
+
+Every page carries the same sidebar (search, the overview link, every section and page, test
+sections folded), a Where line back up the tree, and its body. Text is the run's: node titles,
+capabilities and summaries, unit explanations in the pages' own wording (``docs``), the page
+briefs and main flows when the run has them. No text is written here.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from dataclasses import dataclass
+
+from cbe import docs
+from cbe.site.markdown import block, inline
+from cbe.site.plan import SitePlan, unit_path
+
+RAIL_ROWS = 4
+FILES_SHOWN = 6
+
+
+@dataclass
+class SiteText:
+    project: str
+    overview: str            # Markdown, from INDEX.md
+    briefs: dict[str, str]   # node -> "How it works"
+    flows: list[dict]        # [{name, text with [[node]] links}]
+    build: str               # BUILD.md, or ""
+    short_names: dict[str, str]
+    dependencies: list[dict]
+    symbols: dict             # catalog symbol_index: symbol id -> {node, unit, ...}
+
+
+class Pages:
+    def __init__(self, plan: SitePlan, text: SiteText):
+        self.plan, self.text = plan, text
+        self.owner = {uid: nid for nid, node in plan.nodes.items() for uid in node.get("unit_ids") or []}
+
+    # ---- shared pieces ----
+    def name_of(self, uid: str) -> str:
+        return self.text.short_names.get(uid) or docs.short_name(uid)
+
+    def link(self, nid: str, from_root: bool, label: str | None = None, current: str | None = None) -> str:
+        cur = ' aria-current="page"' if current is not None and current == nid else ""
+        return (f'<a href="{self.plan.href(nid, from_root)}"{cur}>'
+                f'{html.escape(label if label is not None else self.plan.label(nid))}</a>')
+
+    def md_href(self, from_root: bool):
+        """Map the run's own Markdown links (``nodes/<id>.md``, ``BUILD.md``) to site pages."""
+        def href(target: str) -> str:
+            match = re.match(r"^(?:\.\./|nodes/)*([\w.\-]+)\.md(#.*)?$", target)
+            if match and match.group(1) in self.plan.nodes:
+                return self.plan.href(match.group(1), from_root)
+            if match and match.group(1) in ("BUILD", "INDEX"):
+                name = "index" if match.group(1) == "INDEX" else "BUILD"
+                return ("" if from_root else "../") + f"{name}.html"
+            return target
+        return href
+
+    def shell(self, title: str, main: str, from_root: bool, current: str | None, right: str = "") -> str:
+        up = "" if from_root else "../"
+        aside = f'<aside class="pf-right" id="pf-right">{right}</aside>' if right else ""
+        layout = "three" if right else "two"
+        return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
+                f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+                f'<title>{html.escape(title)} · {html.escape(self.text.project)}</title>\n'
+                f'<link rel="stylesheet" href="{up}site.css"><script src="{up}panels.js"></script></head>\n'
+                f'<body class="pf-body pf-{layout}" data-root="{up}">\n'
+                f'<div class="pf-band"><span class="pf-band-tag">{html.escape(self.text.project)}: code map</span>'
+                f'<span class="pf-band-tools">{self.toggles(bool(right))}'
+                f'<span class="pf-band-links">Made by Codebase Explorer from this run\'s catalog</span></span></div>\n'
+                f'<div class="pf-grid">\n<nav class="pf-left" id="pf-left" aria-label="Site">{self.sidebar(current, from_root)}</nav>\n'
+                f'<main class="pf-main">{main}</main>\n{aside}\n</div>\n'
+                f'<script src="{up}search-index.js"></script><script src="{up}search.js"></script>\n'
+                f'</body></html>\n')
+
+    @staticmethod
+    def toggles(rail: bool) -> str:
+        """The band's buttons that fold the contents and, on pages that have it, the calls rail."""
+        out = '<button type="button" class="pf-toggle" data-panel="left" aria-controls="pf-left">Contents</button>'
+        if rail:
+            out += ('<button type="button" class="pf-toggle" data-panel="right" aria-controls="pf-right">'
+                    'Calls in and out</button>')
+        return out
+
+    def sidebar(self, current: str | None, from_root: bool) -> str:
+        plan = self.plan
+        out = ['<div class="pf-search"><label for="q">Find a unit, file or page by name</label>'
+               '<input id="q" type="search" placeholder="a function, class or file name" autocomplete="off">'
+               '<ol id="hits" class="pf-hits"></ol></div>',
+               f'<p class="pf-nav-home">{self.link(plan.root, from_root, "Overview and main flows", current)}</p>']
+        if plan.kind[plan.root] == "root":
+            out.append(self._nav_children(plan.root, current, from_root))
+        return "".join(out)
+
+    def _nav_children(self, nid: str, current: str | None, from_root: bool) -> str:
+        plan = self.plan
+        kids = plan.children(nid)
+        plain = [k for k in kids if k not in plan.tests]
+        tests = [k for k in kids if k in plan.tests]
+        out = [self._nav_item(k, current, from_root) for k in plain]
+        if tests:
+            pages = sum(max(1, len(plan.children(k))) if plan.kind[k] == "section" else 1 for k in tests)
+            opened = " open" if current and any(t == current or t in plan.ancestors(current) for t in tests) else ""
+            out.append(f'<details class="pf-nav-tests"{opened}><summary>Tests and fixtures: '
+                       f'{len(tests)} sections, {pages} pages</summary>'
+                       + "".join(self._nav_item(k, current, from_root) for k in tests) + "</details>")
+        return "".join(out)
+
+    def _nav_item(self, nid: str, current: str | None, from_root: bool) -> str:
+        plan = self.plan
+        kind = plan.kind[nid]
+        if kind == "heading":
+            return (f'<div class="pf-nav-l1"><p class="pf-nav-l1-title">{self.link(nid, from_root, plan.title(nid))}</p>'
+                    + self._nav_children(nid, current, from_root) + "</div>")
+        row = f'<p class="pf-nav-l2">{self.link(nid, from_root, current=current)}</p>'
+        if kind == "section":
+            row += ('<ul class="pf-nav-l3">' + "".join(
+                f"<li>{self.link(k, from_root, current=current)}</li>" for k in plan.children(nid)) + "</ul>")
+        return row
+
+    def where(self, nid: str) -> str:
+        plan = self.plan
+        steps = []
+        for anc in plan.ancestors(nid):
+            label = self.text.project if anc == plan.root else plan.label(anc)
+            steps.append(self.link(anc, False, label))
+        return '<p class="pf-where">Where: ' + " › ".join(steps) + "</p>"
+
+    def files_line(self, uids: list[str]) -> str:
+        counts = docs.member_files(uids, {u: {"file": unit_path(u, self.plan.units[u])} for u in uids})
+        return f"<p>{inline(docs.files_line(counts, shown=FILES_SHOWN))}</p>" if counts else ""
+
+    def cited(self, sentence: dict, from_root: bool) -> str:
+        """A ``--groups files`` overview sentence, its cited units linked to their place on the site."""
+        refs = []
+        for cite in sentence.get("cite") or []:
+            target = cite.get("node") or self.owner.get(cite.get("unit") or "")
+            if target not in self.plan.nodes:
+                continue
+            if cite.get("unit"):
+                page = self.plan.page_of(target)
+                href = (("pages/" if from_root else "") + f"{page}.html" if page else
+                        ("" if from_root else "../") + "index.html") + f"#{docs.anchor(cite['unit'])}"
+                label = f"<code>{html.escape(self.name_of(cite['unit']))}</code>"
+                lines = f" L{cite['lines'][0]}–{cite['lines'][1]}" if cite.get("lines") else ""
+                ref = f'<a href="{href}">{label}</a>{lines}'
+            else:
+                ref = self.link(target, from_root, self.plan.title(target))
+            if ref not in refs:
+                refs.append(ref)
+        refs.sort(key=lambda ref: "</a> L" not in ref)
+        more = f"; +{len(refs) - 3} more" if len(refs) > 3 else ""
+        return inline(docs.literal_links(sentence["s"])) + (f" ({'; '.join(refs[:3])}{more})" if refs else "")
+
+    def files_prose(self, nid: str, from_root: bool, heading: int | None) -> str:
+        """What a ``--groups files`` node prints: its cited capability or file role, its overview
+        (two sentences a paragraph), and why it is one page or section."""
+        node, out, kind = self.plan.nodes[nid], [], self.plan.kind.get(nid)
+        if (node.get("capability") or "").strip():
+            out.append(f"<p>{self.cited({'s': node['capability'], 'cite': node.get('capability_cite') or []}, from_root)}</p>")
+        if node.get("role"):
+            out.append(f'<p class="pf-role">{self.cited(node["role"], from_root)}</p>')
+        rows = [self.cited(row, from_root) for row in node.get("overview") or []]
+        if rows:
+            out.append((f"<h{heading}>Overview</h{heading}>" if heading else "")
+                       + "".join(f"<p>{' '.join(rows[i:i + 2])}</p>" for i in range(0, len(rows), 2)))
+        if (node.get("why") or "").strip() and kind in ("page", "section"):
+            out.append(f'<p class="pf-num pf-why"><strong>Why this is one {kind}.</strong> '
+                       f'{inline(docs.literal_links(node["why"].strip()))}</p>')
+        return "".join(out)
+
+    def prose(self, nid: str, from_root: bool, brief_heading: int | None) -> str:
+        node, out = self.plan.nodes[nid], []
+        if node.get("fg"):
+            return self.files_prose(nid, from_root, brief_heading)
+        for key in ("capability", "summary"):
+            if (node.get(key) or "").strip():
+                out.append(f"<p>{inline(docs.literal_links(node[key].strip()), self.md_href(from_root))}</p>")
+        brief = self.text.briefs.get(nid)
+        if brief:
+            if brief_heading:
+                out.append(f"<h{brief_heading}>How it works</h{brief_heading}><p>{inline(brief)}</p>")
+            else:
+                out.append(f"<p><strong>How it works.</strong> {inline(brief)}</p>")
+        return "".join(out)
+
+    def unit(self, uid: str, level: int) -> str:
+        md = docs._build_unit_block(uid, self.plan.units, self.name_of)
+        body = md.split("\n", 1)[1] if md.startswith("### ") else md
+        unit = self.plan.units[uid]
+        where = unit.get("primary_range") or (unit.get("ranges") or [{}])[0]
+        lines = where.get("lines") or []
+        place = unit_path(uid, unit) + (f":{lines[0][0]}–{lines[-1][-1]}" if lines else "")
+        h = min(6, level)
+        return (f'<section class="pf-unit"><h{h} id="{docs.anchor(uid)}"><code>{html.escape(self.name_of(uid))}</code></h{h}>'
+                f'<p class="pf-num">{html.escape(place)}</p>{block(body)}</section>')
+
+    # ---- the pages ----
+    def entry(self) -> str:
+        plan, href = self.plan, self.md_href(True)
+        out = [f"<h1>{html.escape(self.text.project)}: code map</h1>", block(self.text.overview, href)]
+        if self.text.flows:
+            out.append("<h2>Main flows</h2><ul>")
+            for row in self.text.flows:
+                text = re.sub(r"\[\[([^\]]+)\]\]", lambda m: (
+                    f"[{docs.link_text(plan.title(m.group(1)))}]({plan.href(m.group(1), True)})"
+                    if m.group(1) in plan.nodes else m.group(1)), row.get("text") or "")
+                out.append(f"<li><strong>{html.escape(row.get('name') or '')}.</strong> {inline(text)}</li>")
+            out.append("</ul>")
+        out.append('<h2>Map</h2><p>Every page below is one click from here and from the sidebar. '
+                   'Numbers stay the same between renders of the same tree.</p>')
+        if plan.kind[plan.root] == "root":
+            out.append(self._map(plan.root, 3))
+        else:
+            out.append(self.prose(plan.root, True, 2))
+        out += [self.unit(u, 3) for u in plan.own_units(plan.root)]
+        if self.text.build:
+            out.append('<p>How to install, build, package and integrate: <a href="BUILD.html">BUILD</a></p>')
+        return self.shell("Code map", "".join(out), True, plan.root)
+
+    def _map(self, nid: str, level: int) -> str:
+        plan, out, items = self.plan, [], []
+        for kid in plan.children(nid):
+            if plan.kind[kid] == "heading":
+                if items:
+                    out.append("<ul>" + "".join(items) + "</ul>")
+                    items = []
+                h = min(6, level)
+                out.append(f'<h{h} id="{kid}">{html.escape(plan.title(kid))}</h{h}>' + self.prose(kid, True, None)
+                           + "".join(self.unit(u, h + 1) for u in plan.own_units(kid)) + self._map(kid, level + 1))
+                continue
+            row = f"<li><strong>{self.link(kid, True)}</strong>{self._cap(kid)}"
+            if plan.kind[kid] == "section":
+                row += "<ul>" + "".join(f"<li>{self.link(k, True)}{self._cap(k)}</li>" for k in plan.children(kid)) + "</ul>"
+            items.append(row + "</li>")
+        if items:
+            out.append("<ul>" + "".join(items) + "</ul>")
+        return "".join(out)
+
+    def _cap(self, nid: str) -> str:
+        cap = (self.plan.nodes[nid].get("capability") or "").strip()
+        return f" — {inline(docs.literal_links(cap))}" if cap else ""
+
+    def section(self, nid: str) -> str:
+        plan = self.plan
+        main = [f"<h1>{html.escape(plan.label(nid))}</h1>", self.where(nid), self.files_line(plan.units_of(nid)),
+                "<h2>Overview</h2>", self.prose(nid, False, None), "<h2>Pages in this section</h2><ul>"]
+        main += [f"<li>{self.link(k, False)}{self._cap(k)}</li>" for k in plan.children(nid)]
+        main.append("</ul>")
+        own = plan.own_units(nid)
+        if own:
+            main += ["<h2>Units of this section</h2>"] + [self.unit(u, 3) for u in own]
+        rail = ('<h2 class="pf-rail-title">In this section</h2><ul class="pf-rail">'
+                + "".join(f"<li>{self.link(k, False)}</li>" for k in plan.children(nid)) + "</ul>")
+        return self.shell(plan.title(nid), "".join(main), False, nid, rail)
+
+    def page(self, nid: str) -> str:
+        plan = self.plan
+        kids = plan.children(nid)
+        main = [f"<h1>{html.escape(plan.label(nid))}</h1>", self.where(nid), self.files_line(plan.units_of(nid)),
+                self.prose(nid, False, 2)]
+        if kids:
+            main.append("<p><strong>On this page.</strong> " + " · ".join(
+                f'<a href="#{k}">{html.escape(plan.title(k))}</a>' for k in kids) + "</p>")
+        main += [self.unit(u, 3) for u in plan.own_units(nid)]
+        main += [self._part(k, 2) for k in kids]
+        return self.shell(plan.title(nid), "".join(main), False, nid, self.related(nid))
+
+    def _part(self, nid: str, level: int) -> str:
+        plan, h = self.plan, min(6, level)
+        out = [f'<h{h} id="{nid}">{html.escape(plan.title(nid))}</h{h}>', self.prose(nid, False, None)]
+        out += [self.unit(u, max(3, level + 1)) for u in plan.own_units(nid)]
+        out += [self._part(k, level + 1) for k in plan.children(nid)]
+        return "".join(out)
+
+    def related(self, nid: str) -> str:
+        """Calls into and called from, counted per page from the catalog's node dependencies."""
+        plan = self.plan
+        inside = set(plan.subtree(nid))
+        into: dict[str, int] = {}
+        came: dict[str, int] = {}
+        for row in self.text.dependencies:
+            src, dst = row.get("from"), row.get("to")
+            if row.get("containment") or src not in plan.nodes or dst not in plan.nodes:
+                continue
+            count = int(row.get("count") or 1)
+            for a, b, bucket in ((src, dst, into), (dst, src, came)):
+                if a in inside and b not in inside:
+                    other = plan.page_of(b)
+                    if other and plan.kind[other] == "page":
+                        bucket[other] = bucket.get(other, 0) + count
+
+        def rows(counts: dict[str, int]) -> str:
+            top = sorted(counts.items(), key=lambda kv: (-kv[1], plan.label(kv[0])))[:RAIL_ROWS]
+            if not top:
+                return "<li>none found in the call graph</li>"
+            return "".join(f'<li>{self.link(p, False)} <span class="pf-num">{c} calls</span></li>' for p, c in top)
+
+        return (f'<h2 class="pf-rail-title">Calls into</h2><ul class="pf-rail">{rows(into)}</ul>'
+                f'<h2 class="pf-rail-title">Called from</h2><ul class="pf-rail">{rows(came)}</ul>')
+
+    def build_page(self) -> str:
+        first = self.text.build.split("\n", 1)[0].lstrip("# ").strip() or "Build facts"
+        return self.shell(first, block(self.text.build, self.md_href(True)), True, None)
+
+    def search_index(self) -> list[list[str]]:
+        """``[name, what (file path, "page" or "section"), href from the site root]`` rows:
+        pages and sections, then every unit, then catalog symbols not yet listed by name
+        (members folded into a unit), pointing at that unit."""
+        plan, rows = self.plan, []
+        for nid in plan.pages():
+            rows.append([plan.label(nid), "section" if plan.kind[nid] == "section" else "page",
+                         plan.href(nid, True)])
+        placed: dict[str, str] = {}
+        for nid in plan.subtree(plan.root):
+            page = plan.page_of(nid)
+            for uid in plan.own_units(nid):
+                placed[uid] = (f"pages/{page}.html" if page else "index.html") + f"#{docs.anchor(uid)}"
+                rows.append([self.name_of(uid), unit_path(uid, plan.units[uid]), placed[uid]])
+        seen = {(row[0], row[1]) for row in rows}
+        for sid, row in self.text.symbols.items():
+            name, path = sid.rsplit("::", 1)[-1], sid.split("::", 1)[0]
+            target = placed.get((row or {}).get("unit") or "")
+            if target and (name, path) not in seen:
+                seen.add((name, path))
+                rows.append([name, path, target])
+        return rows

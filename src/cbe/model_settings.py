@@ -61,11 +61,13 @@ JUDGEMENT_TASKS = ("layer", "overview")
 
 
 def task_kind(task: str) -> str:
-    """``layer``, ``overview`` or ``detail`` for a task id (``layer_2_1``, ``module_3``)."""
+    """``layer``, ``overview``, ``forms`` or ``detail`` for a task id (``layer_2_1``, ``forms_src-core``, ``module_3``)."""
     if task == "overview":
         return "overview"
     if task.startswith("layer_"):
         return "layer"
+    if task == "forms" or task.startswith("forms_"):
+        return "forms"
     return "detail"
 
 
@@ -97,6 +99,9 @@ def task_overrides(model: str, task: str, explicit: dict[str, Any] | None = None
         if chosen.get("reasoning_effort") is not None:
             chosen.setdefault("thinking", None)
         return chosen
+    if task_kind(task) == "forms":
+        # The overviews of --groups files think at the model's own default (the readings were taken that way).
+        return {"thinking": None} if "thinking" in model_defaults(model) else {}
     if task_kind(task) not in JUDGEMENT_TASKS:
         return {}
     if "thinking" not in model_defaults(model):
