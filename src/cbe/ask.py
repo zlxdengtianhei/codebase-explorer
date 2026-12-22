@@ -151,8 +151,11 @@ def find_report(run_dir: Path, term: str, repo: Path | None = None, limit: int =
 
 
 def ask_report(run_dir: Path, term: str, repo: Path | None = None, count: int = LIKELY,
-               slice_tokens: int = SLICE_TOKENS, *, slice_lines: int | None = None) -> str:
-    """The text of ``cbe ask``: the likely answer places, their numbered live code, and the next step."""
+               *, slice_tokens: int = SLICE_TOKENS, slice_lines: int | None = None) -> str:
+    """The text of ``cbe ask``: the likely answer places, their numbered live code, and the next step.
+
+    ``slice_lines`` (the CLI's ``--lines``), when given, is the only cap on each place's code;
+    otherwise ``slice_tokens`` is."""
     found = ranked(run_dir, term, 12)
     rows = found["results"]
     root = live_root(run_dir, repo)

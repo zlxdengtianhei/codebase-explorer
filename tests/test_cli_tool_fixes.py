@@ -27,6 +27,20 @@ def test_positional_matches_flag_bytes(run, capsys, command, flag, value, json_f
     assert capsys.readouterr().out == expected
 
 
+@pytest.mark.parametrize("options", [[], ["--json"], ["--limit", "1"]])
+def test_find_takes_several_words_as_one_term(run, capsys, options):
+    prefix = ["find", "--run-dir", str(run), *options]
+    assert cli.main([*prefix, "--term", "a limit"]) == 0
+    expected = capsys.readouterr().out
+    assert "grp:LIMIT" in expected
+    for words in (["a", "limit"], ["a limit"], ["a", "limit", "--term", "a limit"]):
+        assert cli.main([*prefix, *words]) == 0
+        assert capsys.readouterr().out == expected
+    with pytest.raises(SystemExit):
+        cli.main([*prefix, "a", "limit", "--term", "limit"])
+    assert "conflicts with --term" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("command,flag", [("find", "--term"), ("query", "--id")])
 @pytest.mark.parametrize("values", [[], ["first", "FLAG", "second"]])
 def test_missing_or_conflicting_argument_has_example(run, capsys, command, flag, values):

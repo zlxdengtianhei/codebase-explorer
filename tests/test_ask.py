@@ -163,6 +163,23 @@ def test_ask_prints_likely_places_with_code_tests_last(tmp_path, capsys):
     assert lines[-1].startswith("Next, only if needed")
 
 
+@pytest.mark.parametrize("options,shown", [([], 40), (["--lines", "5"], 5)])
+def test_ask_prints_up_to_lines_of_a_long_function(tmp_path, capsys, options, shown):
+    """--lines counts lines: 4.2.1 passed it as a token budget and printed two or three lines."""
+    run, ids, _, _, _ = _run(tmp_path)
+    jobs = tmp_path / "repo/pkg/jobs.py"
+    head, body = jobs.read_text().rsplit("def reserve(", 1)  # the implementation, after its overloads
+    signature, rest = body.split("\n", 1)
+    filler = "".join(f"    step_{n} = compute_next_value(previous_total, multiplier={n}, offset={n})\n" for n in range(60))
+    jobs.write_text(f"{head}def reserve({signature}\n{filler}{rest}")
+    assert cli.main(["ask", "--run-dir", str(run), "--repo", str(tmp_path / "repo"), "--count", "1", *options, "reserve"]) == 0
+    code = capsys.readouterr().out.split("--- 1. ", 1)[1].splitlines()[1:]
+    cut = next(n for n, line in enumerate(code) if line.startswith("… "))
+    assert cut == shown
+    assert f"step_{shown - 2} = " in code[cut - 1]
+    assert " more lines: cbe source --id " in code[cut]
+
+
 def test_source_and_query_print_no_third_party_line(tmp_path, capsys):
     run, ids, _, _, _ = _run(tmp_path)
     jobs = tmp_path / "repo/pkg/jobs.py"

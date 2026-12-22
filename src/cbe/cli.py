@@ -64,7 +64,8 @@ def _lookup_parsers(sub) -> None:
     find_p = sub.add_parser("find", help="Search the generated symbol catalogue")
     find_p.set_defaults(usage_parser=find_p)
     find_p.add_argument("--run-dir", type=_run_dir, required=True)
-    find_p.add_argument("term_pos", nargs="?", metavar="TERM")
+    find_p.add_argument("term_pos", nargs="*", metavar="TERM",
+                        help="text to find; several words are one term, quoted or not")
     find_p.add_argument("--term")
     find_p.add_argument("--limit", type=int, default=25)
     find_p.add_argument("--json", action="store_true", help="machine-readable locator fields")
@@ -535,7 +536,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {"find", "query", "ask"}:
         field = "id" if args.command == "query" else "term"
         positional, flagged = getattr(args, field + "_pos"), getattr(args, field)
-        if isinstance(positional, list):  # ask takes several words, quoted or not
+        if isinstance(positional, list):  # find and ask take several words, quoted or not
             positional = " ".join(positional) or None
         if positional is None and flagged is None:
             args.usage_parser.error(f"missing {field}")
@@ -678,7 +679,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "ask":
             from cbe import ask
             print(ask.find_report(args.run_dir, args.term, args.repo, max(args.limit, 1)) if args.list else
-                  ask.ask_report(args.run_dir, args.term, args.repo, max(args.count, 1), max(args.lines, 1)), end="")
+                  ask.ask_report(args.run_dir, args.term, args.repo, max(args.count, 1),
+                                 slice_lines=max(args.lines, 1)), end="")
             return 0
         if args.command == "find":
             results = find(args.run_dir, args.term, limit=args.limit)
