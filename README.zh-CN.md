@@ -10,7 +10,7 @@
 <!-- 3.0 的片子。发布本 README 时把文件 walkthrough-tsdown-3.0.mp4 传到该 release。 -->
 https://github.com/zlxdengtianhei/codebase-explorer/releases/download/walkthrough-3.0.0.dev0/walkthrough-tsdown-3.0.mp4
 
-<p align="center">2 分 25 秒、带配音，一条命令生成、不调模型：tsdown 的地图从它的讲解里长出来，六个系统，再挑一个模块讲到它的两个函数，最后是 <code>cbe find</code>、<code>cbe query</code> 和 <code>cbe source</code>。<br><a href="https://zlxdengtianhei.github.io/codebase-explorer/?data=flask">打开可交互的地图</a> · <a href="docs/videos.md">全部片子与各自的生成方法</a></p>
+<p align="center">2 分 25 秒、带配音，一条命令生成、不调模型：tsdown 的地图从它的讲解里长出来，六个系统，再挑一个模块讲到它的两个函数，最后是 <code>cbe find</code>、<code>cbe query</code> 和 <code>cbe source</code>。<br><a href="https://zlxdengtianhei.github.io/codebase-explorer/?data=flask">交互地图（v4.2.2）</a> · <a href="https://zlxdengtianhei.github.io/codebase-explorer/reader/flask/">两栏 Flask 阅读站</a> · <a href="https://zlxdengtianhei.github.io/codebase-explorer/reader/cjson/">cJSON 阅读站</a> · <a href="docs/videos.md">全部片子与各自的生成方法</a></p>
 
 文件树只告诉你文件在哪，不告诉你每一块是干什么的。CBE 把仓库读一遍，给每个函数、方法和类写一段短讲解，再只拿这些讲解、一层一层聚成树：整个仓是干什么的、有哪几个系统、每个系统里的模块、模块里的函数。页面上放的是文字；签名、调用边和源码行用三条命令查，所以页面短，事实准。人从顶往下读这张地图；编码 agent 从 `docs/INDEX.md` 起，按名字查。
 
@@ -308,7 +308,8 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 
 ## 示例与文档
 
-- 生成好的文档：[flask](examples/flask/docs/INDEX.md)、[cJSON](examples/cjson/)、[fmt](examples/fmt/)、[gson](examples/gson/)、[ruby_llm](examples/ruby_llm/)、[tsdown](examples/tsdown/)、[polyglot](examples/polyglot/)。每个示例的 README 写明由哪个 CBE 提交生成。它们都由更早的版本、用 4.0 已不再用的 Joern 图生成，所以它们的 `RUN.md` 和边 ID（`cpg:...`）与 4.0 的运行不同；`find` 与 `query` 照常能读。
+- 在线 v4.2.2 示例（`codegraph 1.6.7`，交互地图＋`cbe site` 两栏折叠阅读站）：[Flask 地图](https://zlxdengtianhei.github.io/codebase-explorer/?data=flask)／[Flask 阅读站](https://zlxdengtianhei.github.io/codebase-explorer/reader/flask/) · [cJSON 地图](https://zlxdengtianhei.github.io/codebase-explorer/?data=cjson)／[cJSON 阅读站](https://zlxdengtianhei.github.io/codebase-explorer/reader/cjson/)。
+- 仓内 `examples/` 下 7 份 v2.2 冻结回归归档：[flask](examples/flask/docs/INDEX.md)、[cJSON](examples/cjson/)、[fmt](examples/fmt/)、[gson](examples/gson/)、[ruby_llm](examples/ruby_llm/)、[tsdown](examples/tsdown/)、[polyglot](examples/polyglot/)。每个示例的 README 写明由哪个 CBE 提交生成。它们都由更早的版本、用 4.0 已不再用的 Joern 图生成，所以它们的 `RUN.md` 和边 ID（`cpg:...`）与 4.0 的运行不同；`find` 与 `query` 照常能读。
 - [docs/reference.md](docs/reference.md)：安装选项、语言、图后端、`find`、`query`、`source`、具名声明的覆盖。
 - [docs/running.md](docs/running.md)：宿主路与 API 路、运行目录、续跑与核验、成本细节、排查。
 - [docs/videos.md](docs/videos.md)：有哪些片子，`cbe video` 怎样做一支。

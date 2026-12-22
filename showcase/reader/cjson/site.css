@@ -1,0 +1,164 @@
+/* `cbe site` stylesheet. The values are the ones the page-form samples used (the same sheet
+   the reader compared options A, B and C on), so the shipped site looks like sample B.
+   Change a value in :root, not in the rules below. */
+:root {
+  --color-primary: #161b22;
+  --color-secondary: #5c6673;
+  --color-tertiary: #1c4e8f;
+  --color-neutral: #f6f8fb;
+  --color-error: #c0262d;
+  --color-rule: #c3cbd6;
+  --color-on-error: #ffffff;
+  --color-frame: #161b22;
+  --color-status-ok: #2f7a4d;
+  --color-status-ok-fill: #5ba370;
+  --color-status-part: #9a6200;
+  --color-status-part-fill: #e8b54a;
+  --spacing-cell-y: 4px;
+  --spacing-cell-x: 8px;
+  --spacing-zone-y: 12px;
+  --spacing-zone-x: 16px;
+  --spacing-sheet-margin: 20px;
+  --spacing-frame-line: 2px;
+  --spacing-rule-line: 1px;
+  --spacing-step-2: 2px;
+  --spacing-step-4: 4px;
+  --spacing-step-6: 6px;
+  --spacing-step-8: 8px;
+  --spacing-step-12: 12px;
+  --spacing-step-16: 16px;
+  --spacing-step-20: 20px;
+  --spacing-step-24: 24px;
+  --spacing-step-32: 32px;
+  --rounded-none: 0px;
+  --rounded-seal: 2px;
+
+  /* type */
+  --font-family-sans: system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --font-family-mono: ui-monospace, "SF Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace;
+
+  --typography-page-title-font-size: 19px;
+  --typography-page-title-font-weight: 700;
+  --typography-page-title-line-height: 24px;
+  --typography-page-title-narrow-font-size: 17px;
+  --typography-zone-title-font-size: 15px;
+  --typography-zone-title-font-weight: 700;
+  --typography-zone-title-line-height: 22px;
+  --typography-body-font-size: 14px;
+  --typography-body-font-weight: 400;
+  --typography-body-line-height: 1.55;
+  --typography-label-font-size: 13px;
+  --typography-label-font-weight: 400;
+  --typography-label-line-height: 18px;
+  --typography-seal-font-size: 13px;
+  --typography-seal-font-weight: 700;
+  --typography-seal-line-height: 18px;
+  --typography-data-font-size: 13px;
+  --typography-data-font-weight: 400;
+  --typography-data-line-height: 18px;
+  --typography-data-font-feature: "tnum";
+  --typography-figure-font-size: 19px;
+  --typography-figure-font-weight: 700;
+  --typography-figure-line-height: 24px;
+  --typography-prose-font-size: 16px;
+  --typography-prose-font-weight: 400;
+  --typography-prose-line-height: 1.75;
+  --typography-prose-heading-font-size: 17px;
+  --typography-prose-heading-font-weight: 700;
+  --typography-prose-heading-line-height: 26px;
+  --typography-prose-subheading-font-size: 16px;
+  --typography-prose-subheading-font-weight: 700;
+  --typography-prose-subheading-line-height: 26px;
+  --typography-code-font-size: 14px;
+  --typography-code-font-weight: 400;
+  --typography-code-line-height: 1.6;
+  --typography-reading-heading-font-size: 21px;
+  --typography-reading-heading-font-weight: 700;
+  --typography-reading-heading-line-height: 30px;
+
+  /* type shorthands */
+  --font-page-title: var(--typography-page-title-font-weight) var(--typography-page-title-font-size)/var(--typography-page-title-line-height) var(--font-family-sans);
+  --font-zone-title: var(--typography-zone-title-font-weight) var(--typography-zone-title-font-size)/var(--typography-zone-title-line-height) var(--font-family-sans);
+  --font-body: var(--typography-body-font-weight) var(--typography-body-font-size)/var(--typography-body-line-height) var(--font-family-sans);
+  --font-label: var(--typography-label-font-weight) var(--typography-label-font-size)/var(--typography-label-line-height) var(--font-family-sans);
+  --font-seal: var(--typography-seal-font-weight) var(--typography-seal-font-size)/var(--typography-seal-line-height) var(--font-family-sans);
+  --font-data: var(--typography-data-font-weight) var(--typography-data-font-size)/var(--typography-data-line-height) var(--font-family-mono);
+  --font-figure: var(--typography-figure-font-weight) var(--typography-figure-font-size)/var(--typography-figure-line-height) var(--font-family-mono);
+  --font-prose: var(--typography-prose-font-weight) var(--typography-prose-font-size)/var(--typography-prose-line-height) var(--font-family-sans);
+  --font-prose-heading: var(--typography-prose-heading-font-weight) var(--typography-prose-heading-font-size)/var(--typography-prose-heading-line-height) var(--font-family-sans);
+  --font-prose-subheading: var(--typography-prose-subheading-font-weight) var(--typography-prose-subheading-font-size)/var(--typography-prose-subheading-line-height) var(--font-family-sans);
+  --font-code: var(--typography-code-font-weight) var(--typography-code-font-size)/var(--typography-code-line-height) var(--font-family-mono);
+  --font-reading-heading: var(--typography-reading-heading-font-weight) var(--typography-reading-heading-font-size)/var(--typography-reading-heading-line-height) var(--font-family-sans);
+}
+/* layout: band, three columns (sidebar, page, rail), sidebar, search, rail */
+* { box-sizing: border-box; }
+body.pf-body { margin: 0; background: var(--color-neutral); color: var(--color-primary);
+  font-family: var(--font-family-sans); font-size: var(--typography-body-font-size); line-height: var(--typography-body-line-height); }
+a { color: var(--color-tertiary); }
+code { font-family: var(--font-family-mono); font-size: var(--typography-data-font-size); }
+.pf-band { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--spacing-step-8);
+  padding: var(--spacing-step-8) var(--spacing-step-16); border-bottom: var(--spacing-frame-line) solid var(--color-frame);
+  background: var(--color-neutral); font-size: var(--typography-label-font-size); }
+.pf-band-tag { font-weight: 700; }
+.pf-band-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-step-8); }
+.pf-toggle { font: inherit; padding: var(--spacing-step-2) var(--spacing-step-8); cursor: pointer;
+  border: var(--spacing-rule-line) solid var(--color-rule); border-radius: var(--rounded-seal);
+  background: var(--color-neutral); color: var(--color-primary); }
+.pf-toggle[aria-expanded="true"] { border-color: var(--color-frame); font-weight: 700; }
+.pf-grid { display: grid; gap: var(--spacing-step-24); padding: var(--spacing-step-16) var(--spacing-step-24); max-width: 1680px; margin: 0 auto; }
+.pf-three .pf-grid { grid-template-columns: 300px minmax(0, 860px) 240px; justify-content: center; }
+.pf-two .pf-grid { grid-template-columns: 300px minmax(0, 860px); justify-content: center; }
+.pf-left, .pf-right { font-size: var(--typography-label-font-size); line-height: var(--typography-label-line-height); }
+.pf-left { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; padding-right: var(--spacing-step-8);
+  border-right: var(--spacing-rule-line) solid var(--color-rule); }
+.pf-right { align-self: start; position: sticky; top: 0; }
+.pf-main { min-width: 0; }
+.pf-main h1 { font-size: var(--typography-page-title-font-size); line-height: var(--typography-page-title-line-height); margin: var(--spacing-step-8) 0 var(--spacing-step-12); }
+.pf-main h2 { font-size: var(--typography-zone-title-font-size); line-height: var(--typography-zone-title-line-height);
+  margin: var(--spacing-step-24) 0 var(--spacing-step-8); padding-top: var(--spacing-step-8); border-top: var(--spacing-rule-line) solid var(--color-rule); }
+.pf-main h3, .pf-main h4 { font-size: var(--typography-body-font-size); margin: var(--spacing-step-16) 0 var(--spacing-step-4); }
+.pf-main p, .pf-main li { max-width: 860px; }
+.pf-main table { border-collapse: collapse; }
+.pf-main td, .pf-main th { border: var(--spacing-rule-line) solid var(--color-rule); padding: var(--spacing-cell-y) var(--spacing-cell-x); }
+.pf-search label { display: block; color: var(--color-secondary); margin-bottom: var(--spacing-step-4); }
+.pf-search input { width: 100%; padding: var(--spacing-step-6) var(--spacing-step-8); border: var(--spacing-rule-line) solid var(--color-rule);
+  border-radius: var(--rounded-seal); font: inherit; background: var(--color-neutral); color: var(--color-primary); }
+.pf-hits { margin: var(--spacing-step-4) 0 var(--spacing-step-12); padding-left: var(--spacing-step-20); }
+.pf-num { color: var(--color-secondary); }
+.pf-nav-home { margin: var(--spacing-step-8) 0; font-weight: 700; }
+.pf-nav-l1 { margin: var(--spacing-step-12) 0; }
+.pf-nav-l1-title { margin: 0 0 var(--spacing-step-4); color: var(--color-secondary); font-weight: 700; }
+.pf-nav-l2 { margin: var(--spacing-step-6) 0 var(--spacing-step-2); font-weight: 700; }
+.pf-nav-l3, .pf-rail { margin: 0; padding-left: var(--spacing-step-16); }
+.pf-left a[aria-current] { color: var(--color-primary); font-weight: 700; text-decoration: none; border-left: var(--spacing-frame-line) solid var(--color-primary); padding-left: var(--spacing-step-4); }
+.pf-nav-tests summary { cursor: pointer; color: var(--color-secondary); margin: var(--spacing-step-6) 0; }
+.pf-rail-title { font-size: var(--typography-label-font-size); margin: var(--spacing-step-12) 0 var(--spacing-step-4); }
+.pf-where { color: var(--color-secondary); }
+.pf-nav-l1-title a { color: inherit; text-decoration: none; }
+.pf-unit h3, .pf-unit h4, .pf-unit h5, .pf-unit h6 { margin-bottom: 0; }
+.pf-unit > .pf-num { margin: 0 0 var(--spacing-step-4); font-size: var(--typography-label-font-size); }
+.pf-main pre { overflow-x: auto; padding: var(--spacing-step-8); border: var(--spacing-rule-line) solid var(--color-rule); }
+.pf-hits:empty { display: none; }
+.pf-main, .pf-left, .pf-right { overflow-wrap: anywhere; }
+@media (max-width: 1100px) {
+  .pf-three .pf-grid { grid-template-columns: 260px minmax(0, 1fr); }
+  .pf-three .pf-right { grid-column: 2; position: static; }
+}
+@media (max-width: 760px) {
+  .pf-grid, .pf-three .pf-grid, .pf-two .pf-grid { grid-template-columns: minmax(0, 1fr); padding: var(--spacing-step-12); }
+  .pf-left { position: static; max-height: 40vh; border-right: 0; border-bottom: var(--spacing-rule-line) solid var(--color-rule); }
+  .pf-right, .pf-three .pf-right { position: static; grid-column: auto; }
+}
+/* folded panels: classes on <html>, set by panels.js before the page paints */
+html.pf-left-closed .pf-left, html.pf-right-closed .pf-right { display: none; }
+html.pf-right-closed .pf-three .pf-grid { grid-template-columns: 300px minmax(0, 860px); }
+html.pf-left-closed .pf-three .pf-grid { grid-template-columns: minmax(0, 860px) 240px; }
+html.pf-left-closed.pf-right-closed .pf-three .pf-grid, html.pf-left-closed .pf-two .pf-grid { grid-template-columns: minmax(0, 860px); }
+@media (max-width: 1100px) {
+  html.pf-right-closed .pf-three .pf-grid { grid-template-columns: 260px minmax(0, 1fr); }
+  html.pf-left-closed .pf-three .pf-grid { grid-template-columns: minmax(0, 1fr); }
+  html.pf-left-closed .pf-three .pf-right { grid-column: auto; }
+}
+@media (max-width: 760px) {
+  html.pf-right-closed .pf-three .pf-grid, html.pf-left-closed .pf-three .pf-grid { grid-template-columns: minmax(0, 1fr); }
+}
