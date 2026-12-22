@@ -9,7 +9,7 @@ Provides:
   ``source_open_rate``, ``context_hit_rate``, and ``live_slice_hit_rate``.
 """
 
-from cbe.eval.contextbench import (
+from .contextbench import (
     ContextBenchAdapter,
     ContextBenchCase,
     ContextSpan,
@@ -19,13 +19,13 @@ from cbe.eval.contextbench import (
     predict_from_cbe_run,
     score_contextbench_case,
 )
-from cbe.eval.l0_runner import (
+from .l0_runner import (
     L0Case,
     L0Prediction,
     L0RegressionAdapter,
     evaluate_l0_file,
 )
-from cbe.eval.protocol import (
+from .protocol import (
     DEFAULT_BENCHMARK_REGISTRY,
     BenchmarkAdapter,
     BenchmarkRegistry,

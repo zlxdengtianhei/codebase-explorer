@@ -6,8 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from cbe import cli
-from cbe.eval import (
+from evaluation.adapters import (
     DEFAULT_BENCHMARK_REGISTRY,
     BenchmarkAdapter,
     ContextBenchAdapter,
@@ -18,6 +17,7 @@ from cbe.eval import (
     evaluate_contextbench_file,
     score_contextbench_case,
 )
+from evaluation.adapters.__main__ import main
 
 # A local file of real ContextBench Verified samples; the test returns early when it is not set.
 REAL_CONTEXTBENCH_SAMPLES = Path(os.environ.get("CBE_CONTEXTBENCH_SAMPLES", "contextbench_samples.json"))
@@ -75,7 +75,7 @@ def test_contextbench_loads_real_verified_samples_and_cli(capsys) -> None:
     assert summary.aggregate_metrics["line_f1"] == 1.0
 
     # CLI end-to-end smoke check
-    code = cli.main(["eval", "contextbench", "--dataset", str(REAL_CONTEXTBENCH_SAMPLES), "--oracle-check"])
+    code = main(["contextbench", "--dataset", str(REAL_CONTEXTBENCH_SAMPLES), "--oracle-check"])
     assert code == 0
     cli_payload = json.loads(capsys.readouterr().out)
     assert cli_payload["benchmark"] == "contextbench_verified"
@@ -121,7 +121,6 @@ def test_l0_runner_tracks_tool_calls_source_open_and_live_slice_hits(tmp_path: P
     assert summary.aggregate_metrics["context_hit_rate"] == 0.5
     assert summary.aggregate_metrics["live_slice_hit_rate"] == 0.5
 
-    # CLI check for `cbe eval list`
-    assert cli.main(["eval", "list"]) == 0
+    assert main(["list"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert any(a["name"] == "contextbench_verified" for a in listed["adapters"])

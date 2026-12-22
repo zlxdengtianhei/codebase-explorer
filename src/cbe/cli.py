@@ -340,21 +340,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     _lookup_parsers(sub)
 
-    eval_p = sub.add_parser("eval", help="Run L0 / L3 ContextBench Verified evaluation adapters")
-    eval_sub = eval_p.add_subparsers(dest="eval_command", required=True)
-    eval_cb = eval_sub.add_parser("contextbench", help="Evaluate ContextBench Verified File/AST-Block/Line F1 (zero LLM judge)")
-    eval_cb.add_argument("--dataset", type=_run_dir, required=True, help="ContextBench JSON/JSONL dataset file")
-    eval_cb.add_argument("--predictions", type=_run_dir, default=None, help="predictions JSON mapping instance_id -> spans")
-    eval_cb.add_argument("--oracle-check", action="store_true", help="self-verify evaluator using gold_context as predictions")
-    eval_cb.add_argument("--arm", default="cbe-closed-loop", help="experimental arm label")
-    eval_cb.add_argument("--limit", type=int, default=None, help="evaluate at most N cases")
-    eval_cb.add_argument("--iou", type=float, default=0.5, help="AST-Block IoU threshold (default: 0.5)")
-    eval_l0 = eval_sub.add_parser("l0", help="Evaluate L0 structured regression metrics")
-    eval_l0.add_argument("--dataset", type=_run_dir, required=True)
-    eval_l0.add_argument("--predictions", type=_run_dir, required=True)
-    eval_l0.add_argument("--arm", default="cbe-closed-loop")
-    eval_l0.add_argument("--limit", type=int, default=None)
-    eval_sub.add_parser("list", help="List registered benchmark adapters")
     from cbe.video import DEFAULT_MODULES as VIDEO_MODULES, DEFAULT_SECONDS as VIDEO_SECONDS
 
     video_p = sub.add_parser("video", help="Make a narrated short film from a completed run's map: "
@@ -647,30 +632,6 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else stale_text(report), end="")
             return 0 if report["fresh"] else 3
 
-        if args.command == "eval":
-            from cbe.eval import (
-                DEFAULT_BENCHMARK_REGISTRY,
-                evaluate_contextbench_file,
-                evaluate_l0_file,
-            )
-
-            if args.eval_command == "list":
-                print(json.dumps({"adapters": DEFAULT_BENCHMARK_REGISTRY.list_adapters()}, ensure_ascii=False, indent=2))
-                return 0
-            if args.eval_command == "contextbench":
-                summary = evaluate_contextbench_file(
-                    args.dataset,
-                    args.predictions,
-                    oracle_self_check=args.oracle_check,
-                    limit=args.limit,
-                    arm=args.arm,
-                    block_iou_threshold=args.iou,
-                )
-                print(summary.to_json(), end="")
-                return 0
-            summary = evaluate_l0_file(args.dataset, args.predictions, limit=args.limit, arm=args.arm)
-            print(summary.to_json(), end="")
-            return 0
         if args.command == "source":
             print(source(args.run_dir, args.id, context=args.context, repo=args.repo,
                          whole_file=args.whole_file), end="")

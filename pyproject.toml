@@ -93,8 +93,9 @@ only-include = ["src/cbe", "src/cbe_install", "plugin/skills/codebase-explorer",
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Several test modules import shared helpers from sibling test modules. Put
-# tests/ on sys.path so this also works with --import-mode=importlib (CI).
-pythonpath = ["tests"]
+# tests/ on sys.path so this also works with --import-mode=importlib (CI); the
+# repository root is there for evaluation.adapters.
+pythonpath = ["tests", "."]
 markers = [
     "failpoint: exercises environment-variable failpoints via subprocess",
 ]

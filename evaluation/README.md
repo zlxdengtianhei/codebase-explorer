@@ -417,6 +417,8 @@ Notes: Incomplete first passes came mostly from GLM-5.3-Flash producing malforme
 
 ## Reproduce
 
+The ContextBench Verified and L0 scoring adapters (`cbe eval` up to 4.2.1) are in [`adapters/`](adapters/): with CBE installed, run `python -m evaluation.adapters --help` from the repository root.
+
 Paths below are repository-relative. Each experiment directory holds a `scripts/` folder with the driver, reduce, judge and audit scripts used. The scripts are published as they ran; paths and gateway settings in them refer to the original machine and must be adapted.
 
 | What | Where | How to rerun |

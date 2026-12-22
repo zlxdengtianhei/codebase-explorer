@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from cbe.eval.protocol import DEFAULT_BENCHMARK_REGISTRY, EvalCaseResult, EvalRunSummary
+from .protocol import DEFAULT_BENCHMARK_REGISTRY, EvalCaseResult, EvalRunSummary
 from cbe.token_budget import count_text_tokens
 
 

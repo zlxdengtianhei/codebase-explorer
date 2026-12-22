@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from cbe.eval.protocol import DEFAULT_BENCHMARK_REGISTRY, EvalCaseResult, EvalRunSummary
+from .protocol import DEFAULT_BENCHMARK_REGISTRY, EvalCaseResult, EvalRunSummary
 
 
 def _norm_path(path: str) -> str:
