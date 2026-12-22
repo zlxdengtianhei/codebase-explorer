@@ -1,5 +1,35 @@
 # Changelog
 
+## 4.2.2 (2026-12-23)
+
+4.2.2 fixes a regression that 4.2.1 brought into `cbe ask`, makes the release chain test before it
+publishes, and corrects what both READMEs say about other tools. Generated documents do not change.
+
+### Fixed
+
+- **`cbe ask` prints up to `--lines` lines of code per place again.** 4.2.1 passed the line count
+  (default 40) as a token budget, so each place showed two or three lines. `--lines` is again the
+  only cap on the command line, as in 4.2.0.
+- **`cbe find` takes several words without quotes.** `cbe find --run-dir RUN request context` is
+  the same as `--term "request context"`; it used to stop with `unrecognized arguments`. The words
+  are matched as one term, as before; `cbe ask --list` matches them one by one.
+
+### Changed
+
+- **The benchmark adapters are no longer in the package.** `cbe eval` is now
+  `python -m evaluation.adapters` in a checkout, with the same subcommands and options. The wheel
+  and the source distribution no longer contain `cbe/eval`, and CI checks that.
+- **A release is tested before it is published.** Pushing a version tag runs the full test suite,
+  the size budget and the group-quality check, then builds, publishes to PyPI and creates the
+  GitHub Release with the wheel and the source distribution attached. `scripts/cut_release.sh`
+  checks a version and pushes its tag.
+- **Both READMEs report the 115-question comparison and RepoDoc.** On 11 repositories the scores
+  showed no difference, "no worse than CodeWiki 2.0" was not shown, and one of two readers read
+  1.22 times [1.10, 1.35] the input tokens with CBE. Generation on those repositories cost US$2.24
+  with CBE, US$2.52 with RepoDoc and US$22.09 with CodeWiki 2.0 (one assumed price table). They
+  also say which hosts and languages are not tested, and which score goes with which cost;
+  `docs/videos.md` now gives the README film's real length and size.
+
 ## 4.2.1 (2026-12-22)
 
 4.2.1 is a maintenance release cut directly from 4.2.0 (`956b244`): it unifies model-facing length
