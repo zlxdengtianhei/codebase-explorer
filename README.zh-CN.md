@@ -14,7 +14,7 @@ https://github.com/zlxdengtianhei/codebase-explorer/releases/download/walkthroug
 
 文件树只告诉你文件在哪，不告诉你每一块是干什么的。CBE 把仓库读一遍，给每个函数、方法和类写一段短讲解，再只拿这些讲解、一层一层聚成树：整个仓是干什么的、有哪几个系统、每个系统里的模块、模块里的函数。页面上放的是文字；签名、调用边和源码行用三条命令查，所以页面短，事实准。人从顶往下读这张地图；编码 agent 从 `docs/INDEX.md` 起，按名字查。
 
-**花多少、哪些没做得更好。** 和 CodeWiki 2.0 用同一个模型（DeepSeek V4.1 Flash）、在同样 12 个仓上各生成一次，CBE 的花费约为它的十二分之一（2.65 对 31.00 美元，两边按同一张假设价表折算，不是账单），每仓用时 4—25 分钟，CodeWiki 2.0 是 38 分钟到 4 小时 18 分。代码有了新提交后，`--update` 更新地图花的 token 中位数是全量重生成的 22%（8 个仓，上游真实提交）。CodeWiki 2.0 也有增量更新，占它自己全量的比例和 CBE 相近；CBE 赢在绝对量，因为它的全量本来就小（3 个仓上：42k 对 248k、33k 对 1.59M、81k 对 5.91M token）。没有证据表明地图让回答更好：读者答 87 道关于代码的题，给 CBE 的页、给 CodeWiki 2.0 的页、只给源码，三者的得分在起伏之内分不出；在 CodeWikiBench 上 CBE（没开 `--build-page`）比 CodeWiki 2.0 低 3.8 分（满分 100），缺的多是构建、打包和安装。每个数的条件见[效果怎样](#效果怎样)与[成本](#成本)。
+**花多少、哪些没做得更好。** 用同一个模型（DeepSeek V4.1 Flash）在同样 11 个仓上生成文档，CBE 花 2.24 美元，[RepoDoc](https://github.com/SYSUSELab/RepoDoc) 花 2.52 美元，CodeWiki 2.0 花 22.09 美元（同一张假设价表折算，不是账单）：和我们跑过的两个同类里较省的 RepoDoc 同价，约为 CodeWiki 2.0 的十分之一。每仓生成用时 4—25 分钟，CodeWiki 2.0 是 38 分钟到 4 小时 18 分（12 个仓）。代码有了新提交后，`--update` 更新地图花的 token 中位数是全量重生成的 22%（8 个仓，上游真实提交）；CodeWiki 2.0 也有增量更新，占它自己全量的比例和 CBE 相近。没有证据表明地图让回答更好：11 个仓 115 道题上，CBE、CodeWiki 2.0、RepoDoc、只给源码，分数未证明有差异，也没能证明 CBE 不比 CodeWiki 2.0 差；两家读者模型里有一家用 CBE 时比用 CodeWiki 2.0 多读 22% 的输入 token。在 CodeWikiBench 上 CBE 比 CodeWiki 2.0 低（满分 100）：不开 `--build-page` 低 3.8 分，开了低 2.65 分，缺的多是构建、打包和安装。每个数的条件见[效果怎样](#效果怎样)与[成本](#成本)。
 
 **想试一下：** `uv tool install codebase-explorer`（需要 Python 3.12 或 3.13）。然后二选一：在 Claude Code 里用你自己的订阅生成；或在命令行接任意 OpenAI 兼容的端点生成（模型用 `--model` 指定）。步骤见[快速上手](#快速上手)。
 
@@ -58,7 +58,7 @@ CBE 在 PyPI 上叫 `codebase-explorer`。CBE 需要 Python 3.12 或 3.13。有�
 6. 打开 `<run_dir>/docs/INDEX.md`。`run_dir` 由 agent 报出。
 7. agent 会问要不要往仓库的 `AGENTS.md` 或 `CLAUDE.md` 加三行（2.3.0 或更新）。加了以后，之后在这个仓里干活的 agent 会先读 `INDEX.md`（三个新开的 Claude Code 会话这样做过；见 [docs/running.md](docs/running.md#use-the-generated-docs-from-an-agent)）。
 
-别的 agent 装同一个 skill：`cbe-install install --host` 接受 `claude-code`、`opencode`、`pi`、`codex` 和 `dsh`。端到端跑过的：Claude Code（见[成本](#成本)）；OpenCode 和 Pi 各在一个 22 文件的样本仓上跑过一次（Pi 那次的任务由我们机器上的派发 skill 交给独立的 Pi 会话，Pi 自己没有子代理）；OpenCode 还跑了[效果怎样](#效果怎样)里的 3.0 对比。`codex` 和 `dsh` 能装 skill，我们没端到端跑过。细节见 [docs/running.md](docs/running.md#generate-through-a-host-agent)。
+别的 agent 装同一个 skill：`cbe-install install --host` 接受 `claude-code`、`opencode`、`pi`、`codex` 和 `dsh`。端到端跑过的：Claude Code（见[成本](#成本)）；OpenCode 和 Pi 各在一个 22 文件的样本仓上跑过一次（Pi 那次的任务由我们机器上的派发 skill 交给独立的 Pi 会话，Pi 自己没有子代理）；OpenCode 还跑了[效果怎样](#效果怎样)里的 3.0 对比。`codex` 和 `dsh` 只验过能装上 skill，没端到端跑过。Devin 没有对应的 `--host` 值，我们没端到端测过。细节见 [docs/running.md](docs/running.md#generate-through-a-host-agent)。
 
 **B. 给脚本和批量跑：在命令行接任意 OpenAI 兼容的端点。** 没有缺省模型：必须用 `--model` 指定。
 
@@ -138,7 +138,7 @@ cbe video --run-dir "$RUN" --out /abs/film [--modules 2] [--seconds 175] [--plan
 
 片子照地图的阅读顺序走：先整体用途，再逐个系统，再挑最多两个模块一路讲到函数，最后一页讲三条查代码的命令。它只读一次跑完的结果，讲稿从这次结果自己的文字拼出来，所以不调模型，同一份结果加同样的参数每次得到同一支片子。画面是一页 HTML 由无头 Chrome 逐条截图；声音是 Kokoro-82M；最后由 ffmpeg 编码。`--plan-only` 只写讲稿和画面，不截图、不配音。模型文件、浏览器、ffmpeg 的选项与每样产物：见 [docs/videos.md](docs/videos.md)。
 
-本页顶部那支是 tsdown 最终那次运行的：12 条讲稿、2 分 25 秒、2.98 MB，没调一次模型。
+本页顶部那支是 tsdown 最终那次 3.0 运行的：12 条讲稿、2 分 25 秒、2.98 MB，没调一次模型。
 
 ## 代码改了之后更新地图
 
@@ -150,7 +150,7 @@ cbe host plan . --update /abs/old-run            # 在编码 agent 里同样加�
 
 `cbe stale` 拿每个符号的签名、函数体（忽略注释与空白）和对外调用与那次运行比，所以一个函数里改了只标这个函数、不标整个文件，文件挪了报“挪了”。`--update RUN` 从旧运行出发做新计划：一段讲解覆盖的每个符号源码文字都没变，就一字不改地保留；一个读取批次全没变就不调模型，部分变了就只问改了的和新加的符号，只给它们的源码。旧的分组与总览也保留，只对单元变了的第 1 层组和它上面的各层重问。什么都没变的运行不调模型。
 
-在 8 个仓上量过（Python、TypeScript、Go、Rust；改到 3—19 个源码文件、16—1,114 行，都是上游接下来真实的 1—2 个提交），DeepSeek V4.1 Flash，同一个提交各做一次更新、一次全量重生成：更新用的 token 中位数是全量的 0.217（输入含缓存读取加输出；按仓自助法 95% 区间 0.115—0.335），墙钟是全量的 0.486（95% 区间 0.354—0.583）。更新后的运行全部过了 `cbe host verify`，diff 改到的单元全部重讲，96%—99.9% 的讲解原样带过来。同一提交全量生成两次，token 差 −8% 到 +13%，远小于省下的 78%。
+在 8 个仓上量过（Python、TypeScript、Go、Rust；改到 3—19 个源码文件、16—1,114 行，都是上游接下来真实的 1—2 个提交），DeepSeek V4.1 Flash，同一个提交各做一次更新、一次全量重生成：更新用的 token 中位数是全量的 0.217（输入含缓存读取加输出；按仓自助法 95% 区间 0.115—0.335），墙钟是全量的 0.486（95% 区间 0.354—0.583）。其中 3 个仓上，CodeWiki 2.0 也对同样的提交各更新了一次：CBE 用 42k、33k、81k token，CodeWiki 2.0 用 248k、1.59M、5.91M；三次单跑推不出普遍的倍数。更新后的运行全部过了 `cbe host verify`，diff 改到的单元全部重讲，96%—99.9% 的讲解原样带过来。同一提交全量生成两次，token 差 −8% 到 +13%，远小于省下的 78%。
 
 ## 可选：讲构建与接入的一页
 
@@ -196,9 +196,19 @@ cbe generate /abs/repo --model MODEL --groups files       # 页跟着目录与�
 | 仓 | CBE：输入／输出 token，美元 | CodeWiki 2.0：输入／输出 token，美元 | 每仓墙钟，CBE／CodeWiki 2.0 |
 |---|---|---|---|
 | 8 个（beszel、docker-py、jsonargparse、pint、sanic、tox、tsdown、walker） | 3.15 M／1.43 M，1.47 | 276 M／5.44 M，17.63 | 4—25 分钟／38 分钟—3 小时 45 分 |
-| 4 个（Chart.js、graphrag、marktext、FluentValidation） | 2.34 M／1.33 M，1.18 | 217 M／4.06 M，13.37 | 12—22 分钟／1 小时 47 分—4 小时 18 分 |
+| 4 个（Chart.js、graphrag、marktext、FluentValidation；CBE 开 `--build-page`） | 2.34 M／1.33 M，1.18 | 217 M／4.06 M，13.37 | 12—22 分钟／1 小时 47 分—4 小时 18 分 |
 
-CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大多是缓存读取，价表按十分之一计，所以美元之比约 1/12。jsonargparse 重生成一次，CBE 的 token 变了 5%，CodeWiki 2.0 变了 21%。CBE 把每个源码文件只发给模型一次，只补问漏掉的部分。在那 4 个仓上 CodeWiki 2.0 调了 3,931 次模型，CBE 是 164 次；CodeWiki 2.0 的输入 token 约 90% 是缓存读取。
+CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大多是缓存读取，价表按十分之一计，所以美元之比约 1/12。jsonargparse 重生成一次，CBE 的 token 变了 5%，CodeWiki 2.0 变了 21%。CBE 把每个源码文件只发给模型一次，只补问漏掉的部分。在那 4 个仓上 CodeWiki 2.0 调了 3,931 次模型，CBE 是 164 次；CodeWiki 2.0 的输入 token 约 90% 是缓存读取。1.18 美元含 `--build-page` 那一页（每仓调用 1 次，最多约占输出 token 的 2%）；与它对应的分数是比 CodeWiki 2.0 低 2.65 分，低 3.80 分的是同一次运行去掉那一页（见[效果怎样](#效果怎样)）。
+
+**加上 RepoDoc，11 个仓。** 上面那 8 个仓加 geopandas、glance、seaborn；同一模型、同一张价表，每个工具每仓生成一次。CBE 是 4.0 的缺省设置、带 codegraph 图、不开 `--build-page`：
+
+| 工具 | 模型调用数 | 输入／输出 token | 美元 |
+|---|---:|---:|---:|
+| CBE | 347 | 4.74 M／2.30 M | 2.24 |
+| RepoDoc | 510 | 4.24 M／3.28 M | 2.52 |
+| CodeWiki 2.0 | 7,493 | 344 M／7.02 M | 22.09 |
+
+各只跑一次，2.24 对 2.52 我们不当成差别。RepoDoc 用的是提交 `f2b1a7e`，输出 token 上限调得比它的缺省高，在 jsonargparse 上改用它的分层聚类，因为用缺省设置在这些地方跑不下去。
 
 **更早的读数（3.0）。** 下面是 API 路两次运行，`cbe generate` 配 DeepSeek V4.1 Flash，每仓各跑一次，不开复查：
 
@@ -228,12 +238,21 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 
 **4.0：对 CodeWiki 2.0、对不给地图。** 两边生成都用 DeepSeek V4.1 Flash、同一批仓；每个比较都逐题成对，95% 区间来自按仓分层的 10,000 次自助抽样。区间跨 0 的，我们就说分不出。
 
-- **读者答题：CBE、CodeWiki 2.0、只给源码，三者分不出。** 8 个仓 87 道题（SWE-QA-Pro 45 道、RepoProbe 26 道、为这次测试写的 16 道），每题在一个新会话里由两家读者模型（Mistral Large 4 与 Qwen3.8 Flash，最多 20 次工具调用）回答；读者都能读源码，按臂另给 CBE 的页与命令，或 CodeWiki 2.0 的页；两家判官模型（GLM 5.3 Flash 与 MiMo v2.6 Flash）对照要点打分。CBE 减 CodeWiki 2.0：+0.010 [−0.030, +0.053] 与 −0.002 [−0.037, +0.031]（分值 0—1）；CBE 减只给源码：+0.020 [−0.017, +0.060] 与 +0.008 [−0.031, +0.045]；只给页、不给命令，减 CodeWiki 2.0：+0.019 [−0.015, +0.057] 与 −0.023 [−0.056, +0.011]。读者读进的 token 也分不出（CBE ÷ CodeWiki 2.0：0.98 [0.85, 1.14] 与 1.10 [0.93, 1.32]）。一个可能的原因：不管给了什么，读者在 97%—100% 的会话里都打开了源码，页面只占它读进内容的一小块。第二轮把 `cbe find` 的输出缩短、在进门页写明“先用 `cbe` 定位、读切片”，结果同样分不出。
-- **CodeWikiBench：CBE 比 CodeWiki 2.0 低。** 在 Chart.js、graphrag、marktext、FluentValidation 上，两边输入都删掉 README 和 `docs/`，CBE 一边是没开 `--build-page` 的页，两位判官（GLM 5.3 Flash 与 Mistral Large 4），CBE 减 CodeWiki 2.0 为 −3.80 [−6.65, −1.37] 分（满分 100；两位判官各 −2.82 与 −4.78），大于判官重判的起伏（1.7）和重生成的起伏（0.75）。丢的 rubric 条目多是构建、打包、发布、安装和集成，其次是 graphrag 的几种检索策略与提示词、FluentValidation 的异步与本地化。判官判为讲到的 20 条 CBE 条目回源码核，17 条讲对。
-- **提交之后更新**花的 token 中位数是全量重生成的 0.217，见[代码改了之后更新地图](#代码改了之后更新地图)。
+- **读者答题：分数未证明差异，其中一个读者多读 22%。** 11 个仓 115 道题，每题由两家读者模型（Mistral Large 4 与 Qwen3.8 Flash，最多 20 次工具调用）各在新会话里答两遍；读者都能读源码，按臂另给 CBE 的页与命令、CodeWiki 2.0 的页，或 RepoDoc 的页；两家判官模型（GLM 5.3 Flash 与 MiMo v2.6 Flash）对照要点打分。
+
+  | CBE 对 | 分数差，分值 0—1（Mistral；Qwen） | 读者输入 token，CBE ÷ 对方（Mistral；Qwen） |
+  |---|---|---|
+  | CodeWiki 2.0 | −0.019 [−0.040, +0.003]；+0.002 [−0.017, +0.021] | 0.97 [0.83, 1.10]；**1.22 [1.10, 1.35]** |
+  | RepoDoc | +0.002 [−0.023, +0.028]；+0.007 [−0.014, +0.028] | 1.07 [0.96, 1.20]；**1.18 [1.08, 1.31]** |
+  | 只给源码 | −0.017 [−0.038, +0.003]；−0.013 [−0.033, +0.006] | 1.09 [0.95, 1.24]；1.04 [0.93, 1.19] |
+
+  未证明差异不等于“一样好”：跑前定的线是，两家读者的下界都高于 −0.03 才算“不比 CodeWiki 2.0 差”，旧 87 题与新 28 题各判一次，两组都没过。对 RepoDoc，87 题过了，28 题没过。
+- **第一轮，其中 8 个仓的 87 道题**（SWE-QA-Pro 45 道、RepoProbe 26 道、为这次测试写的 16 道）：分数与 token 都未显示差异。CBE 减 CodeWiki 2.0：+0.010 [−0.030, +0.053] 与 −0.002 [−0.037, +0.031]；CBE 减只给源码：+0.020 [−0.017, +0.060] 与 +0.008 [−0.031, +0.045]；只给页、不给命令，减 CodeWiki 2.0：+0.019 [−0.015, +0.057] 与 −0.023 [−0.056, +0.011]；读者输入 token，CBE ÷ CodeWiki 2.0：0.98 [0.85, 1.14] 与 1.10 [0.93, 1.32]。一个可能的原因：不管给了什么，读者在 97%—100% 的会话里都打开了源码，页面只占它读进内容的一小块。第二轮把 `cbe find` 的输出缩短、在进门页写明“先用 `cbe` 定位、读切片”，结果没有变化。
+- **CodeWikiBench：CBE 比 CodeWiki 2.0 低。** 在 Chart.js、graphrag、marktext、FluentValidation 上，两边输入都删掉 README 和 `docs/`，CBE 一边是没开 `--build-page` 的页，两位判官（GLM 5.3 Flash 与 Mistral Large 4），CBE 减 CodeWiki 2.0 为 −3.80 [−6.65, −1.37] 分（满分 100；两位判官各 −2.82 与 −4.78），大于判官重判的起伏（1.7）和重生成的起伏（0.75）。同一次运行带上 `--build-page` 那一页是 −2.65 [−5.23, −0.53]。丢的 rubric 条目多是构建、打包、发布、安装和集成，其次是 graphrag 的几种检索策略与提示词、FluentValidation 的异步与本地化。判官判为讲到的 20 条 CBE 条目回源码核，17 条讲对。
+- **提交之后更新**花的 token 中位数是全量重生成的 0.217，见[代码改了之后更新地图](#代码改了之后更新地图)。更新过的地图是否比过期的地图答得更好，没有显示出来：26 道关于改动代码的题上，各臂都在 0.94—0.99，过期的页也一样，这把尺子分不开它们。
 - **对 3.3.0：两个方向都量不出差别。** 同样 4 个 CodeWikiBench 仓（删掉 README 与 `docs/`；DeepSeek V4.1 Flash；判官 GLM 5.3 Flash 与 MiMo v2.6 Flash，0—100），4.0 减 3.3.0 两家判官平均 +2.23 [−0.80, +5.60]（GLM +2.11，MiMo +2.34）。3.3.0 用 Joern 建图（marktext 上 Joern 图失败，改为不带图），两边各生成一次。读者答题上，87 题 4.0 减 3.3.0 是 +0.016 [−0.022, +0.057]（Mistral Large 4）和 −0.005 [−0.043, +0.033]（Qwen 3.8 Flash）。
 
-4.0 的读数不支持“回答比 CodeWiki 好”或“读者更省 token”，这两句我们都不说。
+4.0 的读数不支持“回答比 CodeWiki 好”“不比 CodeWiki 差”或“读者更省 token”，这三句我们都不说。
 
 **3.0 及更早。** 这里的数都是本机量的；本轮的表在 3.0 那次任务的记录里，更早的在 [`evaluation/tree/results/`](evaluation/tree/results/)。
 
@@ -275,7 +294,8 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 
 ## 已知限制
 
-- **没有证据表明地图让回答更好或更省读取 token。** 对 CodeWiki 2.0、对只给源码，读者的得分和读进的 token 都分不出（见[效果怎样](#效果怎样)）。在 CodeWikiBench 上 CBE（没开 `--build-page`）比 CodeWiki 2.0 低 3.8 分，缺的多是构建、打包和安装。4.2.x 后续实测确认了这些边界：在 3 个大仓 45 题（django、matplotlib、logstash，严格祖先地图）定位对照中，结果判不了且未降低读取 token；在 11 仓 115 题 4k 定额对照中，85 道留出题判不了，扣缓存输入 token 为只读源码的 1.22 倍、中位墙钟时长增 +40.2%；在 8 仓 64 题逐字节同单元走树消融中，`w_dir=0` 对缺省 `w_dir=0.5` 为 4 胜 4 负（5 个留出仓 −1.67 个百分点，判不了），故保留缺省 `w_dir=0.5`。
+- **没有证据表明地图让回答更好或更省读取 token。** 对 CodeWiki 2.0、RepoDoc 和只给源码，115 道题未显示读者得分有差异；两家读者里有一家用 CBE 时比用 CodeWiki 2.0 多读 22% 的输入 token（见[效果怎样](#效果怎样)）。在 CodeWikiBench 上 CBE 比 CodeWiki 2.0 低 3.8 分（开 `--build-page` 低 2.65 分），缺的多是构建、打包和安装。4.2.x 后续实测确认了这些边界：在 3 个大仓 45 题（django、matplotlib、logstash，严格祖先地图）定位对照中，结果判不了且未降低读取 token；在 11 仓 115 题 4k 定额对照中，85 道留出题判不了，扣缓存输入 token 为只读源码的 1.22 倍、中位墙钟时长增 +40.2%；在 8 仓 64 题逐字节同单元走树消融中，`w_dir=0` 对缺省 `w_dir=0.5` 为 4 胜 4 负（5 个留出仓 −1.67 个百分点，判不了），故保留缺省 `w_dir=0.5`。
+- **没测过的。** Codex 与 dsh 只验过安装 skill；Devin 没端到端测过；C++、Java、Ruby、PHP、Kotlin、Swift 和 TSX 的代码图没在真实仓上系统核过。
 - **宿主路会把源码读两遍。** 在编码 agent 里，子代理为了写讲解自己读源码文件，CBE 只数自己发的提示词；上面 1.61 与 1.51 是 API 路的读数。3.0 的宿主运行因此没有 `source_read_tokens`。那边诚实的数是宿主记的提示词总量，它比 2.3.0 少一半。
 - **关掉思考对讲解质量的影响没测。** CBE 让子代理用宿主能开的最低思考强度写讲解，宿主允许就关掉思考；分层与总览两类任务给宿主的低档。开思考时讲解质量怎样，我们没有 A/B 读数。
 - **`cbe source` 与 `cbe query` 读的是工作区。** 它们打印文件此刻的内容，靠重新解析找到符号；代码在那次运行之后改过的话，讲解可能还在讲旧代码（`cbe stale` 列出哪些）。它们要仓库在磁盘上：发布的示例只有在你用 `--repo` 指向那个仓的 checkout 时才打印源码；`cbe query --docs-only` 只读目录。
