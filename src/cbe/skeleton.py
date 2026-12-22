@@ -17,11 +17,11 @@ How the tree is computed
    * wording: TF-IDF cosine over summary words and identifier words; each unit
      keeps its 5 best neighbours whose cosine is at least ``text_floor``;
      weight ``w_text * cosine``.
-2. Leaf modules: Louvain with a fixed seed; a community above ``grain[1]`` units
-   is split again inside its own subgraph; a leaf below ``MIN_LEAF`` units joins
-   the neighbour it is tied to most strongly.  Leaves that still miss the grain
-   carry a ``flag`` that says why.
-3. Upper levels: modules become points, anchors stay, Louvain runs again, repeat
+2. Leaf modules: Leiden (``cbe.cluster.leiden_communities``); a community above
+   ``grain[1]`` units is split again inside its own subgraph; a leaf below
+   ``MIN_LEAF`` units joins the neighbour it is tied to most strongly.  Leaves
+   that still miss the grain carry a ``flag`` that says why.
+3. Upper levels: modules become points, anchors stay, Leiden runs again, repeat
    until at most ``TOP_MAX`` nodes are left.  A group of one module is not a node.
 
 Same input and seed give byte-identical output.  Node ids are a hash of the
@@ -37,7 +37,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 import networkx as nx
-from networkx.algorithms.community import louvain_communities
+
+from cbe.cluster import leiden_communities
 
 GRAIN = (5, 30)       # units per leaf module
 MIN_LEAF = 3          # a leaf with fewer units always tries to join a neighbour
@@ -215,8 +216,8 @@ def _build_graph(units: dict, edges: list[dict], w: Weights):
 
 # ------------------------------------------------------------ community ----
 
-def _louvain(G: nx.Graph, resolution: float, seed: int) -> list[list[str]]:
-    comms = louvain_communities(G, weight="weight", resolution=resolution, seed=seed)
+def _leiden(G: nx.Graph, resolution: float) -> list[list[str]]:
+    comms = leiden_communities(G, resolution=resolution)
     return sorted((sorted(c) for c in comms), key=lambda c: c[0])
 
 
@@ -228,8 +229,7 @@ def _subgraph(G: nx.Graph, members: list[str], anchors_of: dict) -> nx.Graph:
     names = set(members)
     for uid in members:
         names.update(anchors_of.get(uid, ()))
-    # Not G.subgraph(names): a view of a small node set iterates that set, in hash order, and
-    # Louvain's result depends on node order.
+    # Not G.subgraph(names): build a deterministic node order for community detection.
     H = nx.Graph()
     H.add_nodes_from(n for n in G if n in names)
     for u in H:
@@ -246,12 +246,12 @@ def _split(G, members: list[str], anchors_of, grain, seed) -> list[tuple[list[st
     sub = _subgraph(G, members, anchors_of)
     parts: list[list[str]] = []
     for r in RESOLUTIONS_UP:
-        parts = [[n for n in c if not _is_anchor(n)] for c in _louvain(sub, r, seed)]
+        parts = [[n for n in c if not _is_anchor(n)] for c in _leiden(sub, r)]
         parts = [p for p in parts if p]
         if len(parts) >= 2:
             break
     if len(parts) < 2:
-        return [(members, f"Louvain does not split these units at resolution up to {RESOLUTIONS_UP[-1]:g}")]
+        return [(members, f"Leiden does not split these units at resolution up to {RESOLUTIONS_UP[-1]:g}")]
     out: list[tuple[list[str], str | None]] = []
     for part in parts:
         out.extend(_split(G, part, anchors_of, grain, seed))
@@ -381,7 +381,7 @@ def _coarsen(C: nx.Graph, mods: list[str], seed: int) -> list[list[str]]:
     limit = max(2, math.ceil(COARSEN_SHRINK * len(mods)))
     best = None
     for r in COARSEN_LADDER:
-        gs = [[n for n in c if not _is_anchor(n)] for c in _louvain(C, r, seed)]
+        gs = [[n for n in c if not _is_anchor(n)] for c in _leiden(C, r)]
         gs = [g for g in gs if g]
         if 2 <= len(gs) <= limit:
             return gs

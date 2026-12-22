@@ -177,3 +177,24 @@ def test_real_catalog_ruby_llm():
     res = build(units, unit_edges(units, cat["edges"]))
     check_invariants(res, units)
     assert len(res["nodes"]) > 10
+
+
+def test_skeleton_uses_leiden_with_default_weights_and_connectivity(monkeypatch):
+    from cbe import skeleton
+
+    assert skeleton.Weights() == skeleton.Weights(w_file=1.0, w_dir=0.5, w_text=0.5, text_floor=0.25)
+    assert skeleton.GRAIN == (5, 30)
+    calls = []
+    real_leiden = skeleton.leiden_communities
+
+    def spy(graph, *, resolution=1.0, **kwargs):
+        calls.append(resolution)
+        return real_leiden(graph, resolution=resolution, **kwargs)
+
+    monkeypatch.setattr(skeleton, "leiden_communities", spy)
+    units, edges = clustered(4, 12)
+    first = build(units, edges)
+    second = build(units, edges)
+    assert calls, "expected skeleton.build to delegate to leiden_communities"
+    assert first == second
+    check_invariants(first, units)

@@ -19,10 +19,11 @@ from typing import Any
 from cbe import third_party
 from cbe.catalog_query import (TEST_PATH, _resolve_live_repo, _short_location, find_ranked, query,
                                query_catalog, snapshot_metadata)
+from cbe.limits import ASK_SLICE_MAX_TOKENS, slice_lines_by_tokens
 from cbe.live_slice import SourceUnavailableError
 
 LIKELY = 3
-SLICE_LINES = 40
+SLICE_TOKENS = ASK_SLICE_MAX_TOKENS
 TEXT_HITS = 8
 TEXT_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".go", ".rs", ".java",
                  ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".kt", ".swift", ".vue", ".md",
@@ -150,7 +151,7 @@ def find_report(run_dir: Path, term: str, repo: Path | None = None, limit: int =
 
 
 def ask_report(run_dir: Path, term: str, repo: Path | None = None, count: int = LIKELY,
-               slice_lines: int = SLICE_LINES) -> str:
+               slice_tokens: int = SLICE_TOKENS, *, slice_lines: int | None = None) -> str:
     """The text of ``cbe ask``: the likely answer places, their numbered live code, and the next step."""
     found = ranked(run_dir, term, 12)
     rows = found["results"]
@@ -180,9 +181,13 @@ def ask_report(run_dir: Path, term: str, repo: Path | None = None, count: int = 
         if not body:
             lines.append(f"(code not readable here; print it with sed -n '{start},{end}p' {path})")
             continue
-        lines += body[:slice_lines]
-        if len(body) > slice_lines:
-            lines.append(f"… {len(body) - slice_lines} more lines: cbe source --id {row['id']}")
+        if slice_lines is not None:
+            kept, more = body[:slice_lines], max(0, len(body) - slice_lines)
+        else:
+            kept, more = slice_lines_by_tokens(body, slice_tokens)
+        lines += kept
+        if more > 0:
+            lines.append(f"… {more} more lines: cbe source --id {row['id']}")
     rest = [r for r in rows if r not in picks][:5]
     if rest:
         lines.append("Also matching: " + " · ".join(f"{r['id']} | {_short_location(r)}" for r in rest))

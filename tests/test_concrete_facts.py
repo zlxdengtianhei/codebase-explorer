@@ -121,13 +121,18 @@ def test_noise_stays_out_rebinding_sets_and_nonliteral_raises():
     assert not [row for row in facts["symbols"]["check"] if row["kind"] == "raise"]
 
 
-def test_text_is_capped_at_one_hundred_sixty_chars():
-    source = f"LONG_DEFAULT = '{'a' * 200}'\n" + (
+def test_text_is_capped_at_max_text_tokens():
+    from cbe import concrete_facts
+    from cbe.token_budget import count_text_tokens
+
+    long_val = " ".join(f"item_{i:03d}" for i in range(40))
+    source = f"LONG_DEFAULT = '{long_val}'\n" + (
         "def wait(timeout='%s'):\n    pass\n")
     facts = file_facts("long.py", source)
     constant = next(row for row in facts["rows"] if row["symbol"] == "LONG_DEFAULT")
-    assert len(constant["text"]) == 160 and constant["truncated"] is True
-    assert all(len(row["text"]) <= 160 for row in facts["rows"])
+    assert count_text_tokens(constant["text"]) <= concrete_facts.MAX_TEXT_TOKENS
+    assert constant["text"].endswith("…") and constant["truncated"] is True
+    assert all(count_text_tokens(row["text"]) <= concrete_facts.MAX_TEXT_TOKENS for row in facts["rows"])
     template = next(row for row in facts["rows"] if row["kind"] == "template")
     assert template["symbol"] == "timeout" and template["placeholders"] == ["%s"]
 

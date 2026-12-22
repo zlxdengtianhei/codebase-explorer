@@ -246,8 +246,8 @@ def leiden_communities(
 
     for _level in range(max_levels):
         total_w2 = sum(
-            float(d.get("weight", 1.0)) * (2.0 if u != v else 1.0)
-            for u, v, d in current_graph.edges(data=True)
+            float(d.get("weight", 1.0)) * 2.0
+            for _u, _v, d in current_graph.edges(data=True)
         )
         if total_w2 <= 0.0:
             break

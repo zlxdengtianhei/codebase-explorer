@@ -22,15 +22,28 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable
 
+from cbe.limits import (
+    DEEPEN_BATCH_MAX_TOKENS,
+    DEEPEN_EXPLAIN_MAX_TOKENS,
+    DEEPEN_EXPLAIN_MIN_TOKENS,
+    DEEPEN_SUMMARY_MAX_TOKENS,
+    DEEPEN_UNIT_MAX_TOKENS,
+    cut_sentence_tokens,
+    numbered_by_tokens,
+    truncate_tokens,
+)
+from cbe.token_budget import count_text_tokens
+
 SCHEMA = "cbe-deepen/1"
 DEFAULT_SHARE = 0.10
 MAX_SHARE = 0.15
 #: Per-unit source shown to the model, and one batch's cap: a batch is one page's key units.
-MAX_UNIT_LINES = 160
-MAX_BATCH_LINES = 600
+MAX_UNIT_TOKENS = DEEPEN_UNIT_MAX_TOKENS
+MAX_BATCH_TOKENS = DEEPEN_BATCH_MAX_TOKENS
 MAX_BATCH_UNITS = 6
 MAX_NEIGHBORS = 6
-MAX_EXPLAIN_CHARS = 2400
+MAX_EXPLAIN_TOKENS = DEEPEN_EXPLAIN_MAX_TOKENS
+MIN_EXPLAIN_TOKENS = DEEPEN_EXPLAIN_MIN_TOKENS
 ATTEMPTS = 2
 LIMIT_PAUSE_SECONDS = 30.0
 LIMIT_TRIES = 6
@@ -136,27 +149,14 @@ def select(catalog: dict, share: float = DEFAULT_SHARE) -> list[dict]:
 
 
 def _numbered(source: str, pairs: list[list[int]], cap: int) -> tuple[str, int, list[list[int]]]:
-    rows = source.splitlines()
-    out: list[str] = []
-    shown: list[list[int]] = []
-    for a, b in pairs:
-        if cap <= 0:
-            break
-        end = min(b, a + cap - 1, len(rows))
-        if end < a:
-            continue
-        out += [f"{n:>5}  {rows[n - 1]}" for n in range(a, end + 1)]
-        shown.append([a, end])
-        cap -= end - a + 1
-        if end < b:
-            out.append(f"  ... (lines {end + 1}-{b} not shown)")
-    return "\n".join(out), sum(b - a + 1 for a, b in shown), shown
+    return numbered_by_tokens(source, pairs, cap)
 
 
 def _summary(catalog: dict, uid: str) -> str:
     unit = (catalog.get("units") or {}).get(uid) or {}
     text = " ".join(str(unit.get("summary") or unit.get("explain") or "").split())
-    return text[:220]
+    capped, _ = truncate_tokens(text, DEEPEN_SUMMARY_MAX_TOKENS)
+    return capped
 
 
 def _neighbors(catalog: dict, uid: str) -> tuple[list[str], list[str]]:
@@ -188,25 +188,28 @@ def unit_brief(catalog: dict, sources: dict[str, str], uid: str) -> dict[str, An
     """What the model sees for one key unit, and the line ranges it may cite."""
     unit = catalog["units"][uid]
     names = catalog.get("short_names") or {}
-    blocks, shown_ranges, total = [], [], 0
+    blocks, shown_ranges, total_tokens = [], [], 0
     for row in unit.get("ranges") or []:
-        text, used, shown = _numbered(sources.get(row["path"], ""), row.get("lines") or [], MAX_UNIT_LINES - total)
+        text, used, shown = _numbered(
+            sources.get(row["path"], ""), row.get("lines") or [], MAX_UNIT_TOKENS - total_tokens
+        )
         if text:
             blocks.append(f"--- {row['path']}\n{text}")
             shown_ranges += [(row["path"], a, b) for a, b in shown]
-            total += used
+            total_tokens += used
     facts = []
     for sid, sym in (catalog.get("symbols") or {}).items():
         if sym.get("unit") == uid or sid == uid:
             facts += [f"- L{f['line']} {f['kind']}: {f['text']}" for f in sym.get("facts") or []]
     callers, callees = _neighbors(catalog, uid)
+    shown_lines = sum(b - a + 1 for _, a, b in shown_ranges)
     return {"id": uid, "name": names.get(uid, uid), "explain": unit.get("explain") or "",
-            "source": "\n".join(blocks), "lines": total, "shown": shown_ranges,
-            "facts": facts[:12], "callers": callers, "callees": callees}
+            "source": "\n".join(blocks), "tokens": total_tokens, "lines": shown_lines,
+            "shown": shown_ranges, "facts": facts[:12], "callers": callers, "callees": callees}
 
 
 def batches(catalog: dict, selected: list[dict], sources: dict[str, str]) -> list[dict]:
-    """Key units packed page by page into calls, cut by unit and line caps.
+    """Key units packed page by page into calls, cut by unit and token caps.
 
     Units of one page go into the same call where they fit, so one answer can tell
     how they work together; small pages share a call with the next page."""
@@ -226,7 +229,7 @@ def batches(catalog: dict, selected: list[dict], sources: dict[str, str]) -> lis
     current: list[dict] = []
     for brief in briefs:
         if current and (len(current) >= MAX_BATCH_UNITS
-                        or sum(b["lines"] for b in current) + brief["lines"] > MAX_BATCH_LINES):
+                        or sum(b["tokens"] for b in current) + brief["tokens"] > MAX_BATCH_TOKENS):
             out.append({"units": current})
             current = []
         current.append(brief)
@@ -290,7 +293,7 @@ def check(value: Any, batch: dict) -> tuple[dict[str, dict], list[str]]:
         if not isinstance(row, dict) or row.get("id") not in asked or row["id"] in got:
             continue
         text = " ".join(str(row.get("explain") or "").split())
-        if len(text) < 40:
+        if count_text_tokens(text) < MIN_EXPLAIN_TOKENS:
             continue
         shown = asked[row["id"]]["shown"]
         dropped = 0
@@ -304,9 +307,7 @@ def check(value: Any, batch: dict) -> tuple[dict[str, dict], list[str]]:
             dropped += 1
             return ""
         text = _CITE.sub(keep, text)
-        if len(text) > MAX_EXPLAIN_CHARS:
-            cut = text[:MAX_EXPLAIN_CHARS]
-            text = cut[: cut.rfind(". ") + 1] or cut
+        text = cut_sentence_tokens(text, MAX_EXPLAIN_TOKENS)
         got[row["id"]] = {"explain": text, "dropped_cites": dropped}
     return got, [uid for uid in asked if uid not in got]
 

@@ -100,3 +100,17 @@ def test_batching_plan_with_graph_delegates_to_cluster() -> None:
     assert len(modules) == len(plan.batches)
     assert all(m.tokens >= 4_000 for m in modules)
     assert plan.balance.balance_ratio <= 1.8
+
+
+def test_leiden_self_loop_normalization_keeps_total_w2_consistent() -> None:
+    # Each node has a self-loop of weight 10 and each pair shares an edge of weight 10:
+    # deg[u] = 2*10 + 10 = 30. With total_w2 counting self-loops as 2*w (120),
+    # null penalty 30*30/120 = 7.5 < 10 so each pair merges. If self-loops were
+    # counted as 1*w (total_w2 = 80), penalty 900/80 = 11.25 > 10 splits them.
+    g = nx.Graph()
+    for n in ("a", "b", "c", "d"):
+        g.add_edge(n, n, weight=10.0)
+    g.add_edge("a", "b", weight=10.0)
+    g.add_edge("c", "d", weight=10.0)
+    comms = sorted(sorted(c) for c in cluster.leiden_communities(g, resolution=1.0))
+    assert comms == [["a", "b"], ["c", "d"]]

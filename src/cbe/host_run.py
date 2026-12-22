@@ -1223,13 +1223,25 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     if not (run_dir / "docs" / "INDEX.md").is_file() or not (run_dir / "catalog.json").is_file():
         check("semantic_rendered", False, "docs/INDEX.md or catalog.json is missing")
         return {"ok": False, "checks": checks}
+    top_pm: list[dict[str, Any]] = []
     try:
         units, dispositions = semantic_units(run_dir, state)
         tree = semantic_tree(run_dir, state)
+        top_pm = docs.program_made_top_level(tree)
         checks += docs.verify(run_dir, state.get("inventory") or {}, units, dispositions, tree)
     except (symbols.SemanticError, OSError, ValueError) as exc:
         check("semantic_checks", False, str(exc)[:300])
-    return {"ok": all(row["ok"] for row in checks), "checks": checks}
+    result: dict[str, Any] = {
+        "ok": all(row["ok"] for row in checks),
+        "checks": checks,
+        "program_made_top_level": top_pm,
+    }
+    if top_pm:
+        result["warnings"] = [
+            f"{len(top_pm)} top-level group(s) fell back to program-made descriptions: "
+            + ", ".join(str(item["id"]) for item in top_pm[:12])
+        ]
+    return result
 
 
 def verify(run_dir: Path) -> dict[str, Any]:

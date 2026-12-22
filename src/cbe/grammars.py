@@ -8,12 +8,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 
+from cbe.limits import DEFAULT_MAX_SEGMENT_TOKENS
+
 SCHEMA_CONTEXT = "cbe-context/1"
 SCHEMA_GRAPH = "cbe-graph/1"
-
-#: Default target for a single chunk segment.  A segment never exceeds this
-#: value unless one indivisible grammar token is larger.
-DEFAULT_MAX_SEGMENT_BYTES = 32 * 1024
 
 #: Files larger than this are skipped during discovery (not during an explicit
 #: ``paths`` request) and reported with ``file_too_large``.

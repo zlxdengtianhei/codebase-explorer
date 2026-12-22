@@ -25,12 +25,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from cbe import mustlink, skeleton, treename
+from cbe.limits import CAPABILITY_MAX_TOKENS, TITLE_MAX_TOKENS
 from cbe.records import summary_sentence
 from cbe.treename import normalize_title
 from cbe.token_budget import count_text_tokens
@@ -44,8 +46,6 @@ TOP_MAX = 8
 #: Summary caps by the layer above the leaves (design 2.3: 150 / 300 / 500 tokens).
 SUMMARY_CAPS = {1: 150, 2: 300}
 SUMMARY_CAP_TOP = 500
-CAPABILITY_WORDS = 45
-TITLE_WORDS = 9
 #: Design 2.3: a chunk of N members is expected to become about N/8 groups.
 MEMBERS_PER_GROUP = 8
 
@@ -429,11 +429,6 @@ def group_blocks(groups: list[dict], labels: dict[str, str], edges: list[dict],
     return blocks
 
 
-def _trim_words(text: str, limit: int) -> str:
-    words = text.split()
-    return " ".join(words[:limit])
-
-
 def _trim_tokens(text: str, cap: int) -> str:
     from cbe.checks import cut_to_tokens
     return cut_to_tokens(text, cap)
@@ -456,18 +451,18 @@ def _record(
     title = " ".join(str(row.get("title") or "").split())
     capability = " ".join(str(row.get("capability") or "").split())
     summary = " ".join(str(row.get("summary") or "").split())
-    title_words = len(title.split())
-    if title_words > TITLE_WORDS:
-        msg = f"length_signal: title has {title_words} words (soft signal {TITLE_WORDS}); preserved without truncation"
+    title_tokens = count_text_tokens(title)
+    if title_tokens > TITLE_MAX_TOKENS:
+        msg = f"length_signal: title has {title_tokens} tokens (soft signal {TITLE_MAX_TOKENS}); preserved without truncation"
         flags.append(msg)
         if signals_out is not None:
-            signals_out.append(LayerQualitySignal("title_length_signal", level, title, title_words, TITLE_WORDS, msg))
-    cap_words = len(capability.split())
-    if cap_words > CAPABILITY_WORDS:
-        msg = f"length_signal: capability has {cap_words} words (soft signal {CAPABILITY_WORDS}); preserved without truncation"
+            signals_out.append(LayerQualitySignal("title_length_signal", level, title, title_tokens, TITLE_MAX_TOKENS, msg))
+    cap_tokens_used = count_text_tokens(capability)
+    if cap_tokens_used > CAPABILITY_MAX_TOKENS:
+        msg = f"length_signal: capability has {cap_tokens_used} tokens (soft signal {CAPABILITY_MAX_TOKENS}); preserved without truncation"
         flags.append(msg)
         if signals_out is not None:
-            signals_out.append(LayerQualitySignal("capability_length_signal", level, title, cap_words, CAPABILITY_WORDS, msg))
+            signals_out.append(LayerQualitySignal("capability_length_signal", level, title, cap_tokens_used, CAPABILITY_MAX_TOKENS, msg))
     sum_tokens = count_text_tokens(summary)
     cap_tokens = summary_cap(level)
     if sum_tokens > cap_tokens:
@@ -480,6 +475,45 @@ def _record(
     if isinstance(row.get("why"), str) and row["why"].strip():
         group["why"] = " ".join(row["why"].split())
     return group, flags
+
+
+_SINGLE_PREFIX_RE = re.compile(r"^([A-Za-z])(\d+)$")
+
+
+def _unique_label_prefix(by_label: dict[str, str]) -> str | None:
+    """Return the shared single-letter prefix when every key in ``by_label`` has the same one."""
+    prefix: str | None = None
+    for key in by_label:
+        match = _SINGLE_PREFIX_RE.fullmatch(key)
+        if not match:
+            return None
+        if prefix is None:
+            prefix = match.group(1)
+        elif prefix != match.group(1):
+            return None
+    return prefix
+
+
+def _resolve_member_label(
+    label: Any,
+    by_label: dict[str, str],
+    prefix: str | None,
+) -> tuple[str | None, str | None]:
+    """Resolve a member label, safely restoring a dropped unique single-letter prefix."""
+    if isinstance(label, str) and label in by_label:
+        return by_label[label], None
+    if prefix is None:
+        return None, None
+    digits: str | None = None
+    if isinstance(label, int) and not isinstance(label, bool) and label >= 0:
+        digits = str(label)
+    elif isinstance(label, str) and label.isascii() and label.isdigit():
+        digits = label
+    if digits is not None:
+        candidate = f"{prefix}{digits}"
+        if candidate in by_label:
+            return by_label[candidate], candidate
+    return None, None
 
 
 def decode(answer: dict, chunk: dict, labels: dict[str, str], level: int,
@@ -499,6 +533,7 @@ def decode(answer: dict, chunk: dict, labels: dict[str, str], level: int,
     if not isinstance(rows, list):
         raise LayerError('answer needs {"groups": [...]}')
     by_label = {label: member for member, label in labels.items()}
+    shared_prefix = _unique_label_prefix(by_label)
     unit_layer = level == 1
     seen: Counter = Counter()
     groups: list[dict] = []
@@ -512,11 +547,14 @@ def decode(answer: dict, chunk: dict, labels: dict[str, str], level: int,
         listed = row.get("members")
         members = []
         for label in listed if isinstance(listed, list) else []:
-            member = by_label.get(label) if isinstance(label, str) else None
+            member, normalized = _resolve_member_label(label, by_label, shared_prefix)
             if member is None:
                 problems.append(f"group {index + 1} names an unknown member {label!r}")
-            elif member not in members:
-                members.append(member)
+            else:
+                if normalized is not None:
+                    flags.append(f"group {index + 1}: normalized member label {label!r} to {normalized!r}")
+                if member not in members:
+                    members.append(member)
         if not members:
             problems.append(f"group {index + 1} has no member of this chunk")
             continue
@@ -547,6 +585,24 @@ def decode(answer: dict, chunk: dict, labels: dict[str, str], level: int,
             raise LayerError("modules without a group: "
                              + ", ".join(labels[uid] for uid in still[:20]))
     minimum = MIN_GROUP if len(labels) >= MIN_GROUP else 1
+    flags.extend(_emit_group_signals(groups, chunk, labels, level, minimum, collected_signals))
+    if force_shape:
+        groups, shaped = _shape_groups(groups, minimum, level, subtrees,
+                                       list(chunk.get("candidates") or []), names or {}, edges)
+        flags += shaped
+    return groups, flags
+
+
+def _emit_group_signals(
+    groups: list[dict],
+    chunk: dict,
+    labels: dict[str, str],
+    level: int,
+    minimum: int,
+    collected_signals: list[LayerQualitySignal],
+) -> list[str]:
+    """Emit soft structural warnings for split linked sets and out-of-range group sizes."""
+    flags: list[str] = []
     split = _split_links(groups, list(chunk.get("linked") or []))
     if split:
         listed = ", ".join(
@@ -595,11 +651,7 @@ def decode(answer: dict, chunk: dict, labels: dict[str, str], level: int,
             message=msg,
         ))
         flags.append(msg)
-    if force_shape:
-        groups, shaped = _shape_groups(groups, minimum, level, subtrees,
-                                       list(chunk.get("candidates") or []), names or {}, edges)
-        flags += shaped
-    return groups, flags
+    return flags
 
 
 def decode_with_signals(
@@ -719,18 +771,6 @@ def _hold_note(held: list[str], shown: int) -> str:
     return f"Also holds {listed}."
 
 
-def _clause_cut(text: str, words: int) -> str:
-    """Trim to ``words`` but end a sentence, or the previous comma, never mid-clause."""
-    pieces = _trim_words(text, words).split()
-    if len(pieces) >= len(text.split()):
-        return text
-    for mark in (".", ";", ","):
-        for index in range(len(pieces) - 1, 2, -1):
-            if pieces[index].endswith(mark):
-                return " ".join(pieces[:index + 1]).rstrip(",;")
-    return " ".join(pieces).rstrip(",;") + "."
-
-
 def _add_holds(group: dict, labels: list[str], level: int) -> None:
     """Say in the group's own sentence what the program also put in it (design 2.3).
 
@@ -748,13 +788,15 @@ def _add_holds(group: dict, labels: list[str], level: int) -> None:
             held.append(label)
     shown = 5
     note = _hold_note(held, shown)
-    while shown > 1 and len(note.split()) > CAPABILITY_WORDS - 12:
+    while shown > 1 and count_text_tokens(" " + note) > CAPABILITY_MAX_TOKENS - 16:
         shown -= 1
         note = _hold_note(held, shown)
-    capability = _clause_cut(group["_capability_base"], max(8, CAPABILITY_WORDS - len(note.split())))
+    reserve = count_text_tokens(" " + note)
+    capability = group["_capability_base"]
+    if count_text_tokens(capability) + reserve > CAPABILITY_MAX_TOKENS:
+        capability = _trim_tokens(capability, max(12, CAPABILITY_MAX_TOKENS - reserve))
     group["capability"] = f"{capability} {note}"
     summary = group["_summary_base"]
-    reserve = count_text_tokens(" " + note)
     cap = summary_cap(level)
     if count_text_tokens(summary) + reserve > cap:
         summary = _trim_tokens(summary, max(1, cap - reserve))

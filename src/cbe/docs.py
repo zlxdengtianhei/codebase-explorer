@@ -1343,6 +1343,29 @@ def _verify_files(checks: list[dict], run_dir: Path) -> None:
     _add_check(checks, "files_overview_cites_resolve", not bad, bad[:12])
 
 
+def program_made_top_level(tree: dict) -> list[dict]:
+    """Return top-level groups (direct children of a root) that fell back to program-made text."""
+    nodes = {node["id"]: node for node in tree.get("nodes") or []}
+    roots = {nid for nid, node in nodes.items() if not node.get("parent")}
+    found: list[dict] = []
+    for nid, node in nodes.items():
+        if node.get("parent") not in roots:
+            continue
+        note = str(node.get("note") or "")
+        is_pm = (
+            node.get("program_made") is True
+            or (note.startswith("program-made") and not note.startswith("program-made part"))
+            or "(program-made description)" in str(node.get("capability") or "")
+        )
+        if is_pm:
+            found.append({
+                "id": nid,
+                "title": node.get("title"),
+                "note": note or "program-made description",
+            })
+    return found
+
+
 def verify(run_dir: Path, inventory: dict, units: dict, dispositions: dict,
            tree: dict) -> list[dict]:
     """Deterministic structural/coverage checks for the semantic artifact.
@@ -1468,5 +1491,8 @@ def verify(run_dir: Path, inventory: dict, units: dict, dispositions: dict,
                {"source_tokens": source_tokens, "page_tokens": pages_tokens,
                 "ratio": round(page_ratio, 3) if page_ratio is not None else None,
                 "target": 0.6, "hard_max": 0.7})
+    top_pm = program_made_top_level(tree)
+    _add_check(checks, "top_level_program_made_groups_reported", True,
+               {"warning": bool(top_pm), "count": len(top_pm), "nodes": top_pm[:20]})
     _add_check(checks, "semantic_rendered", (docs / "INDEX.md").is_file() and (run_dir / "catalog.json").is_file())
     return checks

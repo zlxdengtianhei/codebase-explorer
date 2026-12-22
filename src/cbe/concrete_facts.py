@@ -12,8 +12,10 @@ import ast
 import re
 from typing import Any, Iterator
 
+from cbe.limits import CONCRETE_FACT_MAX_TOKENS, truncate_tokens
 
-MAX_TEXT_CHARS = 160
+
+MAX_TEXT_TOKENS = CONCRETE_FACT_MAX_TOKENS
 MAX_CONSTANT_ITEMS = 12
 MAX_TABLE_DEPTH = 6
 
@@ -27,9 +29,7 @@ _PERCENT_BARE = re.compile(r"(?<!%)%[A-Za-z]")
 
 
 def _capped(text: str) -> tuple[str, bool]:
-    if len(text) <= MAX_TEXT_CHARS:
-        return text, False
-    return text[: MAX_TEXT_CHARS - 1] + "…", True
+    return truncate_tokens(text, MAX_TEXT_TOKENS, ellipsis="…")
 
 
 def _fact(kind: str, symbol: str, text: str, line: int,

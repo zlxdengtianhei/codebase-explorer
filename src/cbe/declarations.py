@@ -13,6 +13,7 @@ from cbe.grammars import (
     _make_parser,
     canonical_symbol_id,
 )
+from cbe.limits import SIGNATURE_MAX_TOKENS, truncate_tokens
 
 
 _IDENTIFIER_TYPES = frozenset(
@@ -32,7 +33,7 @@ _IDENTIFIER_TYPES = frozenset(
     }
 )
 
-_SIGNATURE_LIMIT = 400
+_SIGNATURE_MAX_TOKENS = SIGNATURE_MAX_TOKENS
 
 
 @dataclass
@@ -657,8 +658,8 @@ def _make_declaration(
     if body_start < 0:
         body_start = start_byte
     signature = offsets.raw[start_byte:body_start].decode("utf-8", errors="replace").strip()
-    if len(signature) > _SIGNATURE_LIMIT:
-        signature = signature[:_SIGNATURE_LIMIT]
+    if len(signature.encode("utf-8")) > _SIGNATURE_MAX_TOKENS:
+        signature, _ = truncate_tokens(signature, _SIGNATURE_MAX_TOKENS)
     return _Declaration(
         node=node,
         kind=kind,

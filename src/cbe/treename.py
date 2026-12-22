@@ -16,8 +16,8 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from cbe import skeleton
+from cbe.limits import TITLE_MAX_TOKENS
 
-TITLE_WORDS = 9
 _STOP_PATH = {"lib", "src", "main", "java", "com", "test", "tests", "include", "rb", "py", "js", "ts", "org"}
 
 

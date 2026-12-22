@@ -33,18 +33,30 @@ from pathlib import Path
 from typing import Any, Callable
 
 from cbe.deepen import _numbered
+from cbe.limits import (
+    LABEL_MAX_TOKENS,
+    OVERVIEW_CAPABILITY_MAX_TOKENS,
+    OVERVIEW_ENTRY_MAX_TOKENS,
+    OVERVIEW_EXPLAIN_MAX_TOKENS,
+    OVERVIEW_MAX_TOKENS,
+    OVERVIEW_SOURCE_MAX_TOKENS,
+    REPO_OVERVIEW_MAX_TOKENS,
+    SECTION_OVERVIEW_MAX_TOKENS,
+    TITLE_MAX_TOKENS,
+    truncate_tokens,
+)
 from cbe.page_briefs import _is_test, call_edges, entries
 from cbe.records import summary_and_remainder
 
 SCHEMA = "cbe-forms/1"
-MAX_EXPLAIN_CHARS = 600
+MAX_EXPLAIN_TOKENS = OVERVIEW_EXPLAIN_MAX_TOKENS
 MAX_CROSS_ROWS = 30
 MAX_INNER_ROWS = 60
 MAX_IMPORT_ROWS = 40
-MAX_ENTRY_LINES = 80
-MAX_SOURCE_LINES = 200
+MAX_ENTRY_TOKENS = OVERVIEW_ENTRY_MAX_TOKENS
+MAX_SOURCE_TOKENS = OVERVIEW_SOURCE_MAX_TOKENS
 MAX_SENTENCES = 8
-MAX_WORDS = 200
+MAX_TOKENS = OVERVIEW_MAX_TOKENS
 ATTEMPTS = 2
 LIMIT_PAUSE_SECONDS = 30.0
 LIMIT_TRIES = 6
@@ -56,11 +68,11 @@ calls into and out of the page from the code graph, the calls among its units, t
 its files, and the numbered source of its entry units.
 
 Write for an engineer who has not opened this folder:
-1. "name": a plain name for what this folder or file is, 2 to 6 words, the way its engineers would
+1. "name": a plain name for what this folder or file is (at most {title_tokens} tokens), the way its engineers would
    say it (do not repeat the path; no "module", "utilities" alone).
-2. "capability": one sentence, at most 30 words: what this folder or file does for the rest of the
+2. "capability": one sentence, at most {capability_tokens} tokens: what this folder or file does for the rest of the
    repository.
-3. "overview": 3 to {max_sentences} sentences, at most {max_words} words in all: what the part is for,
+3. "overview": 3 to {max_sentences} sentences, at most {max_tokens} tokens in all: what the part is for,
    how its files divide the work, the main flow (where calls enter from other pages, what is called
    next, where control leaves), and the key values and conditions (defaults, limits, errors) taken
    from the numbered source.
@@ -83,7 +95,7 @@ repository {repo}. The folder was too big for one page, so its subfolders and fi
 pages listed below (handles p1, p2, ...), each with what its overview already says and the files it
 holds. Calls between the pages come from the code graph.
 
-Write "overview": 2 to 5 sentences, at most 120 words: what this folder does for the repository,
+Write "overview": 2 to 5 sentences, at most {section_tokens} tokens: what this folder does for the repository,
 how its pages divide the work, and which page a reader should open first for the main flow. Each
 sentence carries "cite": the page handles it rests on. Name only pages, files and identifiers that
 appear below; keep identifiers in backticks.
@@ -96,7 +108,7 @@ the repository {repo}. The documentation follows the repository's own folders; i
 (handles s1, s2, ...) are listed below, each with its folder overview or, for a section of one
 page, that page's name and what it does. Calls between the sections come from the code graph.
 
-Write "overview": 3 to 6 sentences, at most 150 words: what the repository does, how its top
+Write "overview": 3 to 6 sentences, at most {repo_tokens} tokens: what the repository does, how its top
 folders divide the work, the main path through it (where a caller enters, which sections the work
 passes through), and where a reader should start. Each sentence carries "cite": the section
 handles it rests on. Name only sections, folders and identifiers that appear below; keep
@@ -208,9 +220,7 @@ class PageInput:
                 if u not in units:
                     continue
                 summary, rest = summary_and_remainder(units[u])
-                text = " ".join(f"{summary} {rest}".split())
-                if len(text) > MAX_EXPLAIN_CHARS:
-                    text = text[: MAX_EXPLAIN_CHARS - 1] + "…"
+                text, _ = truncate_tokens(" ".join(f"{summary} {rest}".split()), MAX_EXPLAIN_TOKENS, ellipsis="…")
                 rows.append(f"[{self.handle[u]}] `{name(u)}` ({units[u].get('kind')}, {_place(units[u])}): {text}")
         self.rows = rows
         self.far: dict[str, str] = {}
@@ -235,9 +245,11 @@ class PageInput:
         picked = entries(graph.catalog, self.uids, graph.page_of, graph.edges)
         blocks, total = [], 0
         for u in picked:
+            if total >= MAX_SOURCE_TOKENS:
+                break
             for row in units[u].get("ranges") or []:
                 text, got, _ = _numbered(graph.sources.get(row["path"], ""), row.get("lines") or [],
-                                         min(MAX_ENTRY_LINES, MAX_SOURCE_LINES - total))
+                                         min(MAX_ENTRY_TOKENS, MAX_SOURCE_TOKENS - total))
                 if text:
                     blocks.append(f"--- {self.handle[u]} `{name(u)}` in {row['path']}\n{text}")
                     total += got
@@ -264,7 +276,9 @@ class PageInput:
         return self.far[uid]
 
     def prompt(self) -> str:
-        parts = [INSTRUCTIONS.format(repo=self.repo, path=self.path, max_sentences=MAX_SENTENCES, max_words=MAX_WORDS),
+        parts = [INSTRUCTIONS.format(repo=self.repo, path=self.path, max_sentences=MAX_SENTENCES,
+                                     max_tokens=MAX_TOKENS, title_tokens=TITLE_MAX_TOKENS,
+                                     capability_tokens=OVERVIEW_CAPABILITY_MAX_TOKENS),
                  f"PAGE: {self.path}", "FILES:", *(f"- {f}" for f in self.heads),
                  "UNITS (handle, name, kind, file and lines: explanation):", *self.rows]
         for label, rows, more in (("CALLS INTO THIS PAGE (caller on another page -> unit here):", self.came, self.more[0]),
@@ -346,7 +360,8 @@ def check(answer: Any, item: PageInput) -> dict:
         report["kept"] += 1
         return {"s": text, "cite": good}
 
-    out: dict[str, Any] = {"name": " ".join(str(answer.get("name") or "").split())[:80]}
+    name_text, _ = truncate_tokens(" ".join(str(answer.get("name") or "").split()), LABEL_MAX_TOKENS)
+    out: dict[str, Any] = {"name": name_text.strip()}
     out["capability"] = one(answer.get("capability"), answer.get("capability_cite") or [])
     out["overview"] = [s for s in (one(r.get("s"), r.get("cite")) for r in (answer.get("overview") or [])[:MAX_SENTENCES]
                                    if isinstance(r, dict)) if s]
@@ -401,7 +416,7 @@ def _page_row(nodes: dict, pid: str, got: dict) -> dict:
 
 
 def section_prompt(repo: str, path: str, pages: list[dict], links: list[str]) -> str:
-    parts = [SECTION_INSTRUCTIONS.format(repo=repo, path=path), "PAGES:"]
+    parts = [SECTION_INSTRUCTIONS.format(repo=repo, path=path, section_tokens=SECTION_OVERVIEW_MAX_TOKENS), "PAGES:"]
     for i, p in enumerate(pages, 1):
         parts.append(f"[p{i}] {p['title']}: {p['capability']}")
         parts += [f"    - {f}: {r}" for f, r in p["roles"]]
@@ -411,7 +426,7 @@ def section_prompt(repo: str, path: str, pages: list[dict], links: list[str]) ->
 
 
 def repo_prompt(repo: str, sections: list[dict], links: list[str]) -> str:
-    parts = [REPO_INSTRUCTIONS.format(repo=repo), "SECTIONS:"]
+    parts = [REPO_INSTRUCTIONS.format(repo=repo, repo_tokens=REPO_OVERVIEW_MAX_TOKENS), "SECTIONS:"]
     for i, s in enumerate(sections, 1):
         parts.append(f"[s{i}] {s['title']}: {s['text']}")
     if links:

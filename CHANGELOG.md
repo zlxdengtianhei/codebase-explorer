@@ -1,5 +1,81 @@
 # Changelog
 
+## 4.2.1 (2026-12-22)
+
+4.2.1 is a maintenance release cut directly from 4.2.0 (`956b244`): it unifies model-facing length
+limits on `o200k_base` tokens, fixes a self-loop weight bug in Leiden and unifies `cbe.skeleton` on
+Leiden while keeping `w_dir=0.5`, normalizes a single-character dropped prefix in layer decoding
+while surfacing top-level `program-made` fallbacks during verification, and updates both READMEs
+with measured follow-up limits. No fresh 4-repository B1 LLM generation was re-run for 4.2.1, and
+nothing here is claimed to answer better or run faster than 4.2.0.
+
+### Changed
+
+- **Unified model-read and model-write length limits to `o200k_base` tokens.** Model-facing limits
+  now live in `src/cbe/limits.py`, calibrated on 11 repositories with `o200k_base`. Default byte,
+  character, word, and numbered-line limits were replaced across `source_context`, `grammars`,
+  `declarations`, `concrete_facts`, `layers`, `treename`, `group_overview`, `page_briefs`,
+  `deepen`, and `ask` (for example `DEFAULT_MAX_SEGMENT_TOKENS = 8_000` in place of 32 KiB,
+  `SIGNATURE_MAX_TOKENS = 100` in place of 400 characters, and `TITLE_MAX_TOKENS = 12`). Pre-decode
+  and wire safety gates (`MAX_FILE_BYTES`, `MAX_RESPONSE_BYTES`, `third_party.MAX_BYTES`,
+  `video.MAX_BYTES`), diagnostic HTTP log slices, narration speech-rate constants, and structural
+  item counts keep their native units. Legacy `max_segment_bytes` and `slice_lines` keyword
+  arguments remain accepted. On 11 frozen repositories (1,283 files), total chunks moved from
+  39,014 to 39,018 (+4 chunks); only 5 files changed split points (dense lookup tables, embedded
+  JSON migrations, and a long CSS test), and 1 file (`sanic/app.py`) changed overload signature
+  fingerprints without moving byte boundaries.
+- **Documentation synced with measured limits (`README.md`, `README.zh-CN.md`).** Both READMEs now
+  report the follow-up evaluation boundaries: `--groups files` stays off by default because its
+  unsupported-claim rate difference vs. baseline had a 95% upper bound of +5.625 percentage points
+  (3.75% vs. 1.875%, above the +3 pp gate); 45 large-repository localization tasks and 115
+  questions across 11 repositories at a 4k-token budget were both inconclusive and did not show
+  token or wall-clock savings (1.22x non-cached input tokens, +40.2% median wall-clock time on the
+  4k check); and the 8-repository, 64-question byte-identical-unit tree-walk ablation comparing
+  `w_dir=0` against `w_dir=0.5` finished 4 wins and 4 losses (held-out 5 repositories: −1.67 pp,
+  inconclusive), so default `w_dir=0.5` stays in place.
+
+### Fixed
+
+- **Leiden self-loop total weight and `cbe.skeleton` algorithm unification.** In
+  `cbe.cluster.leiden_communities`, `total_w2` now counts self-loops as `2 * weight` so that
+  `total_w2 == sum(deg.values())` (previously self-loops were counted once, inflating the null
+  penalty after coarsening). `cbe.skeleton` now delegates community detection to
+  `cbe.cluster.leiden_communities` instead of NetworkX Louvain, keeping default
+  `Weights(w_file=1.0, w_dir=0.5, w_text=0.5, text_floor=0.25)` and `GRAIN=(5, 30)` unchanged. In
+  11-repository offline checks, self-loop-fixed Leiden passed 5/5 parity checks against Louvain;
+  across 8 repositories in 19/19 live default runs (`--groups layers`), `cbe host verify` exited 0
+  with byte-identical unit explanations across arms.
+- **Dropped unique single-letter member prefix recovery and fallback reporting.** When every member
+  label in a layer task shares a single-letter prefix (for example `g1`..`g32`) and the model emits
+  the bare digits (for example `"30"` or `30`) whose prefixed form uniquely exists, `layers.decode`
+  now normalizes it to `"g30"` and records a flag instead of discarding the entire layer. Unknown
+  IDs, booleans, mixed prefixes, cross-group duplicates, and missing members still raise
+  `LayerError`. `docs.verify` and `host_run.verify_state` now explicitly report top-level
+  `program-made` fallback groups via `program_made_top_level`, `warnings`, and the
+  `top_level_program_made_groups_reported` check detail while keeping `ok=True` for backward
+  compatibility.
+
+### Verification notes
+
+- **Re-checked against 4.2.0 (`956b244`) without model calls.** On B1 4-repository re-renders
+  (default, `--pages wide`, `--pages group`), all `docs/*.md` pages matched 4.2.0 with zero
+  differences (`RUN.md` and `--pages wide` wall-clock `updated_at` stamps behave identically to
+  4.2.0 against itself); only `graphrag`'s `catalog.json` differed (114 hunks, solely
+  `concrete_facts` `text`/`truncated`/`line` fields from `CONCRETE_FACT_MAX_TOKENS = 48` replacing
+  160 characters). `summary.json` and `calls.csv` are not part of that render comparison. All
+  50/50 sampled `::sN` `cbe source` lookups (26,444 bytes total) and 930/930 replayed CLI
+  invocations (3,376,646 bytes total, 0 unequal) matched 4.2.0 byte for byte. On 12 frozen
+  real-repository `skeleton.build()` runs (`q14` 8 + `B1` 4), 4.2.1 gave 12/12 exact cover and
+  determinism, mean `modularity_dep_text` 0.5627 vs 0.5594 in 4.2.0, mean `in_grain_5_30_frac`
+  0.8892 vs 0.8941, 4 disconnected leaves with anchors in both 4.2.0 and 4.2.1 (`1` `tox`, `1`
+  `tsdown`, `2` `marktext`), and 178 vs 180 unit-only disconnected leaves. Both pytest entry points
+  (1,002 passed), local CI, and `evaluation/size_budget.py --check` passed.
+- **Not re-run.** Fresh B1 4-repository LLM generation was not re-run for 4.2.1.
+- **Size budget.** `total_lines` is pinned at 28,909 (+374 over 4.2.0's 28,535): +279 for unified
+  token limits (`src/cbe/limits.py` and module wiring), +0 net for Leiden unification, and +95 for
+  prefix normalization and top-level fallback reporting (`_emit_group_signals` was extracted from
+  `layers.decode` so `long_function_count` stays at 12). File and function limits are unchanged.
+
 ## 4.2.0 (2026-12-14)
 
 4.2.0 adds two things, both off unless you ask for them: `cbe site`, a static HTML site for people

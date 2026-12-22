@@ -27,24 +27,44 @@ from pathlib import Path
 from typing import Any, Callable
 
 from cbe.deepen import _CITE, USE_KINDS, _numbered, is_test_path
+from cbe.limits import (
+    BRIEF_CALL_MAX_TOKENS,
+    BRIEF_ENTRY_MAX_TOKENS,
+    BRIEF_FIELD_LINE_MAX_TOKENS,
+    BRIEF_FIELD_MAX_TOKENS,
+    BRIEF_MAX_TOKENS,
+    BRIEF_MIN_TOKENS,
+    BRIEF_PAGE_SOURCE_MAX_TOKENS,
+    BRIEF_SUMMARY_MAX_TOKENS,
+    FLOW_ITEM_MAX_TOKENS,
+    FLOW_ITEM_MIN_TOKENS,
+    FLOWS_MAX_TOKENS,
+    FLOWS_OVERVIEW_MAX_TOKENS,
+    FLOWS_SNIPPET_MAX_TOKENS,
+    LABEL_MAX_TOKENS,
+    TOKENS_PER_NUMBERED_LINE,
+    cut_sentence_tokens,
+    truncate_tokens,
+)
+from cbe.token_budget import count_text_tokens
 
 SCHEMA = "cbe-briefs/1"
-#: What one page shows the model; one call packs small pages up to MAX_CALL_CHARS.
+#: What one page shows the model; one call packs small pages up to MAX_CALL_TOKENS.
 MAX_ENTRIES = 3
-MAX_ENTRY_LINES = 80
-MAX_PAGE_SOURCE_LINES = 170
+MAX_ENTRY_TOKENS = BRIEF_ENTRY_MAX_TOKENS
+MAX_PAGE_SOURCE_TOKENS = BRIEF_PAGE_SOURCE_MAX_TOKENS
 MAX_UNIT_ROWS = 36
-MAX_SUMMARY_CHARS = 140
+MAX_SUMMARY_TOKENS = BRIEF_SUMMARY_MAX_TOKENS
 MAX_CROSS = 5
 MAX_CHAINS = 5
 CHAIN_DEPTH = 4
 MAX_CALL_PAGES = 3
-MAX_CALL_CHARS = 16000
+MAX_CALL_TOKENS = BRIEF_CALL_MAX_TOKENS
 MIN_UNITS = 2
-MAX_BRIEF_CHARS = 1100
-MIN_BRIEF_CHARS = 80
+MAX_BRIEF_TOKENS = BRIEF_MAX_TOKENS
+MIN_BRIEF_TOKENS = BRIEF_MIN_TOKENS
 MAX_FLOW_PAGES = 120
-MAX_FLOWS_CHARS = 2200
+MAX_FLOWS_TOKENS = FLOWS_MAX_TOKENS
 ATTEMPTS = 2
 LIMIT_PAUSE_SECONDS = 30.0
 LIMIT_TRIES = 6
@@ -58,7 +78,7 @@ _CONFIG_NAME = re.compile(r"(config|configuration|settings|options|defaults|mana
 #: A configuration-like type shows its field and constant lines (name, type, default), not its first lines.
 _FIELD_LINE = re.compile(r"^\s{2,12}(?:(?:public|private|protected|internal|readonly|static|const|final|export|"
                          r"declare|override|required|virtual)\s+)*[A-Za-z_$][\w$<>\[\],? ]*\s*(?::|=|\{\s*get)")
-MAX_FIELD_LINES = 70
+MAX_FIELD_TOKENS = BRIEF_FIELD_MAX_TOKENS
 _LINK = re.compile(r"\[\[([^\]\s]+)\]\]")
 
 
@@ -178,10 +198,13 @@ def entries(catalog: dict, uids: list[str], page_of: dict[str, str],
     chosen: list[str] = []
     total = 0
     for _, uid in ranked:
-        size = min(_lines(units[uid]), MAX_FIELD_LINES if _is_config(units[uid], names.get(uid, uid)) else MAX_ENTRY_LINES)
+        unit = units[uid]
+        est_tokens = int(unit.get("tokens") or 0) or (_lines(unit) * TOKENS_PER_NUMBERED_LINE)
+        cap = MAX_FIELD_TOKENS if _is_config(unit, names.get(uid, uid)) else MAX_ENTRY_TOKENS
+        size = min(est_tokens, cap)
         if len(chosen) >= MAX_ENTRIES:
             break
-        if chosen and total + size > MAX_PAGE_SOURCE_LINES:
+        if chosen and total + size > MAX_PAGE_SOURCE_TOKENS:
             continue
         chosen.append(uid)
         total += size
@@ -223,27 +246,33 @@ def _summary(unit: dict) -> str:
     from cbe.records import summary_sentence
 
     text = " ".join(summary_sentence(unit).split())
-    return text if len(text) <= MAX_SUMMARY_CHARS else text[: MAX_SUMMARY_CHARS - 1] + "…"
+    capped, _ = truncate_tokens(text, MAX_SUMMARY_TOKENS, ellipsis="…")
+    return capped
 
 
 def _is_config(unit: dict, name: str) -> bool:
     return bool(_CONFIG_NAME.search(_short(name).split("-")[0])) and unit.get("kind") in CLASS_KINDS
 
 
-def _fields(source: str, pairs: list[list[int]]) -> tuple[str, int, list[list[int]]]:
-    """The field, property and constant lines of a configuration-like type, numbered."""
+def _fields(source: str, pairs: list[list[int]], cap: int = MAX_FIELD_TOKENS) -> tuple[str, int, list[list[int]]]:
+    """The field, property and constant lines of a configuration-like type, numbered within ``cap`` tokens."""
     rows = source.splitlines()
     out: list[str] = []
     shown: list[list[int]] = []
+    used = 0
     for a, b in pairs:
         for n in range(a, min(b, len(rows)) + 1):
             line = rows[n - 1]
             if n == a or _FIELD_LINE.match(line):
-                out.append(f"{n:>5}  {line[:160]}")
+                clipped, _ = truncate_tokens(line, BRIEF_FIELD_LINE_MAX_TOKENS)
+                formatted = f"{n:>5}  {clipped}"
+                cost = count_text_tokens(formatted) + (1 if out else 0)
+                if out and used + cost > cap:
+                    return "\n".join(out), used, shown
+                out.append(formatted)
+                used += cost
                 shown.append([n, n])
-                if len(out) >= MAX_FIELD_LINES:
-                    return "\n".join(out), len(out), shown
-    return "\n".join(out), len(out), shown
+    return "\n".join(out), used, shown
 
 
 def page_brief_input(catalog: dict, root: str, uids: list[str], page_of: dict[str, str],
@@ -281,15 +310,21 @@ def page_brief_input(catalog: dict, root: str, uids: list[str], page_of: dict[st
     def cross(found: dict[str, list[str]]) -> list[str]:
         best = sorted(found.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:MAX_CROSS]
         return [f"- {titles.get(p, p)}: " + ", ".join(sorted(set(v))[:3]) for p, v in best]
-    blocks, shown = [], []
+    blocks, shown, used_source = [], [], 0
     for uid in picked:
+        remaining = MAX_PAGE_SOURCE_TOKENS - used_source
+        if remaining <= 0:
+            break
         config = _is_config(units[uid], names.get(uid, uid))
         for row in units[uid].get("ranges") or []:
-            text, _, got = (_fields(sources.get(row["path"], ""), row.get("lines") or []) if config else
-                            _numbered(sources.get(row["path"], ""), row.get("lines") or [], MAX_ENTRY_LINES))
+            text, used, got = (_fields(sources.get(row["path"], ""), row.get("lines") or [],
+                                       min(MAX_FIELD_TOKENS, remaining)) if config else
+                               _numbered(sources.get(row["path"], ""), row.get("lines") or [],
+                                         min(MAX_ENTRY_TOKENS, remaining)))
             if text:
                 blocks.append(f"--- `{_short(names.get(uid, uid))}` in {row['path']}\n{text}")
                 shown += [(row["path"], a, b) for a, b in got]
+                used_source += used
             break
     return {"page": root, "title": (nodes.get(root) or {}).get("title") or root, "groups": groups,
             "units": rows, "came": cross(came), "went": cross(went),
@@ -315,7 +350,7 @@ source can rely on:
    config keys and fields, fallbacks, the errors raised. Take them from the numbered source and
    cite each with its line number as (L123).
 
-Rules: 3 to 6 sentences, at most 120 words, plain prose; no lists, headings or code blocks. Keep
+Rules: 3 to 6 sentences, at most {brief_tokens} tokens, plain prose; no lists, headings or code blocks. Keep
 identifiers in backticks. Name only units, files and values that appear in what is shown for that
 page. Do not invent line numbers.
 
@@ -339,20 +374,20 @@ def _page_prompt(item: dict) -> list[str]:
 
 
 def prompt(repo: str, batch: dict) -> str:
-    parts = [INSTRUCTIONS.format(repo=repo)]
+    parts = [INSTRUCTIONS.format(repo=repo, brief_tokens=MAX_BRIEF_TOKENS)]
     for item in batch["pages"]:
         parts += _page_prompt(item)
     return "\n".join(parts)
 
 
 def batches(items: list[dict]) -> list[dict]:
-    """Pages packed into calls in page-plan order, at most MAX_CALL_PAGES and MAX_CALL_CHARS a call."""
+    """Pages packed into calls in page-plan order, at most MAX_CALL_PAGES and MAX_CALL_TOKENS a call."""
     out: list[dict] = []
     current: list[dict] = []
     size = 0
     for item in items:
-        n = len("\n".join(_page_prompt(item)))
-        if current and (len(current) >= MAX_CALL_PAGES or size + n > MAX_CALL_CHARS):
+        n = count_text_tokens("\n".join(_page_prompt(item)))
+        if current and (len(current) >= MAX_CALL_PAGES or size + n > MAX_CALL_TOKENS):
             out.append({"pages": current})
             current, size = [], 0
         current.append(item)
@@ -377,10 +412,7 @@ def _clean_cites(text: str, shown: list[tuple[str, int, int]]) -> tuple[str, int
 
 
 def _cut(text: str, cap: int) -> str:
-    if len(text) <= cap:
-        return text
-    head = text[:cap]
-    return head[: head.rfind(". ") + 1] or head
+    return cut_sentence_tokens(text, cap)
 
 
 def unknown_names(text: str, known: list[str]) -> list[str]:
@@ -404,11 +436,11 @@ def check(value: Any, batch: dict) -> tuple[dict[str, dict], list[str]]:
         if not isinstance(row, dict) or row.get("page") not in asked or row["page"] in got:
             continue
         text = " ".join(str(row.get("brief") or "").split())
-        if len(text) < MIN_BRIEF_CHARS:
+        if count_text_tokens(text) < MIN_BRIEF_TOKENS:
             continue
         item = asked[row["page"]]
         text, dropped = _clean_cites(text, item["shown"])
-        text = _cut(text, MAX_BRIEF_CHARS)
+        text = _cut(text, MAX_BRIEF_TOKENS)
         got[row["page"]] = {"brief": text, "dropped_cites": dropped,
                             "unknown_names": unknown_names(text, item["known"]), "entries": item["entries"]}
     return got, [p for p in asked if p not in got]
@@ -420,7 +452,7 @@ section, and the pages that call each other most. Write 3 to 6 main flows of the
 a short name and 1 to 3 sentences that follow the flow from page to page (for example: a command
 enters on one page, the pipeline runs on the next, results are stored by a third). Refer to a page
 only as [[page-id]] with an id exactly as given; name the approach the way engineers usually call
-it when the briefs support it. At most 70 words per flow; use only what is shown.
+it when the briefs support it. At most {flow_tokens} tokens per flow; use only what is shown.
 
 Answer with one JSON object only:
 {{"flows": [{{"name": "...", "text": "..."}}]}}
@@ -430,14 +462,16 @@ Answer with one JSON object only:
 def flows_prompt(repo: str, catalog: dict, briefs: dict[str, dict], page_of: dict[str, str],
                  edges: set[tuple[str, str]], overview: str) -> str:
     nodes = catalog.get("nodes") or {}
-    parts = [FLOWS_INSTRUCTIONS.format(repo=repo)]
+    parts = [FLOWS_INSTRUCTIONS.format(repo=repo, flow_tokens=FLOW_ITEM_MAX_TOKENS)]
     if overview:
-        parts += ["repository overview:", " ".join(overview.split())[:1500], ""]
+        ov_text, _ = truncate_tokens(" ".join(overview.split()), FLOWS_OVERVIEW_MAX_TOKENS)
+        parts += ["repository overview:", ov_text, ""]
     parts.append("pages (id: title: how it works, first sentences):")
     for root, row in list(briefs.items())[:MAX_FLOW_PAGES]:
         text = row["brief"]
         first = text[: text.find(". ", text.find(". ") + 2) + 1] or text
-        parts.append(f"- {root}: {(nodes.get(root) or {}).get('title') or root}: {first[:320]}")
+        snippet, _ = truncate_tokens(first, FLOWS_SNIPPET_MAX_TOKENS)
+        parts.append(f"- {root}: {(nodes.get(root) or {}).get('title') or root}: {snippet}")
     counts: dict[tuple[str, str], int] = {}
     for source, target in edges:
         a, b = page_of.get(source), page_of.get(target)
@@ -459,7 +493,8 @@ def check_flows(value: Any, pages: set[str]) -> tuple[list[dict], int]:
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
-        name = " ".join(str(row.get("name") or "").split())[:80]
+        name, _ = truncate_tokens(" ".join(str(row.get("name") or "").split()), LABEL_MAX_TOKENS)
+        name = name.strip()
         text = " ".join(str(row.get("text") or "").split())
 
         def keep(match: re.Match) -> str:
@@ -469,12 +504,13 @@ def check_flows(value: Any, pages: set[str]) -> tuple[list[dict], int]:
             bad += 1
             return ""
         text = _LINK.sub(keep, text)
-        if not name or len(text) < 40:
+        if not name or count_text_tokens(text) < FLOW_ITEM_MIN_TOKENS:
             continue
-        text = _cut(text, 600)
-        if total + len(text) > MAX_FLOWS_CHARS:
+        text = _cut(text, FLOW_ITEM_MAX_TOKENS)
+        t_len = count_text_tokens(text)
+        if total + t_len > MAX_FLOWS_TOKENS:
             break
-        total += len(text)
+        total += t_len
         out.append({"name": name, "text": text})
     return out[:6], bad
 

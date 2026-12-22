@@ -38,7 +38,7 @@ from typing import Any
 
 from cbe.grammars import (
     AMBIGUOUS_SUFFIXES,
-    DEFAULT_MAX_SEGMENT_BYTES,
+    DEFAULT_MAX_SEGMENT_TOKENS,
     MAX_FILE_BYTES,
     SCHEMA_CONTEXT,
     SCHEMA_GRAPH,
@@ -57,6 +57,7 @@ from cbe.grammars import (
 )
 from cbe.declarations import _Declaration, _body_start, _extract_declarations
 from cbe.graph import _prune_graph, check_graph_source
+from cbe.token_budget import count_text_tokens
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +189,71 @@ def _split_byte_span(
     return segments, oversized
 
 
+def _split_token_span(
+    start: int,
+    end: int,
+    raw: bytes,
+    all_boundaries: list[int],
+    statement_boundaries: list[int],
+    max_tokens: int,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int, int]]]:
+    """Split a byte span at grammar boundaries so each segment fits ``max_tokens`` tokens.
+
+    Returns ``(segments, oversized)`` where ``oversized`` holds ``(start, end, tokens)``
+    for any segment that had to exceed ``max_tokens`` because one indivisible grammar
+    token does not fit.
+    """
+    if max_tokens <= 0 or end - start <= max_tokens:
+        return [(start, end)], []
+    if count_text_tokens(raw[start:end].decode("utf-8")) <= max_tokens:
+        return [(start, end)], []
+
+    segments: list[tuple[int, int]] = []
+    oversized: list[tuple[int, int, int]] = []
+    current = start
+
+    def choose(boundaries: list[int], cur: int) -> int | None:
+        lo = bisect.bisect_right(boundaries, cur)
+        hi = bisect.bisect_right(boundaries, end)
+        window = boundaries[lo:hi]
+        if not window:
+            return None
+        left, right, best_idx = 0, len(window) - 1, -1
+        while left <= right:
+            mid = (left + right) // 2
+            cand = window[mid]
+            if cand - cur <= max_tokens or count_text_tokens(raw[cur:cand].decode("utf-8")) <= max_tokens:
+                best_idx = mid
+                left = mid + 1
+            else:
+                right = mid - 1
+        if best_idx >= 0 and best_idx + 1 < len(window):
+            nxt_cand = window[best_idx + 1]
+            if count_text_tokens(raw[cur:nxt_cand].decode("utf-8")) <= max_tokens:
+                best_idx += 1
+        return window[best_idx] if best_idx >= 0 else None
+
+    while current < end:
+        if end - current <= max_tokens or count_text_tokens(raw[current:end].decode("utf-8")) <= max_tokens:
+            segments.append((current, end))
+            break
+        nxt = choose(statement_boundaries, current)
+        if nxt is None:
+            nxt = choose(all_boundaries, current)
+        if nxt is None:
+            after = bisect.bisect_right(all_boundaries, current)
+            nxt = all_boundaries[after] if after < len(all_boundaries) else end
+        seg_end = min(nxt, end)
+        seg_tokens = count_text_tokens(raw[current:seg_end].decode("utf-8"))
+        if seg_tokens > max_tokens:
+            oversized.append((current, seg_end, seg_tokens))
+        segments.append((current, seg_end))
+        if seg_end >= end:
+            break
+        current = seg_end
+    return segments, oversized
+
+
 def _line_of(starts: tuple[int, ...], char_index: int) -> int:
     return bisect.bisect_right(starts, char_index)
 
@@ -238,7 +304,9 @@ def _plan_chunks(
     root: Any,
     path: str,
     language: str,
-    max_segment_bytes: int,
+    max_segment_tokens: int,
+    *,
+    max_segment_bytes: int | None = None,
 ) -> tuple[list[_ChunkPlan], list[dict[str, Any]]]:
     total_bytes = len(offsets.raw)
     by_parent: dict[str | None, list[_Declaration]] = {}
@@ -259,19 +327,27 @@ def _plan_chunks(
     residual = _leftover_ranges(total_bytes, covered)
 
     boundaries, statement_boundaries = _collect_named_boundaries(root)
-    max_bytes = max(1, int(max_segment_bytes))
+    use_bytes = max_segment_bytes is not None
+    limit_val = max(1, int(max_segment_bytes)) if use_bytes else max(1, int(max_segment_tokens))
     plans: list[_ChunkPlan] = []
     diagnostics: list[dict[str, Any]] = []
 
-    def record_oversized(ranges: list[tuple[int, int]]) -> None:
-        for seg_start, seg_end in ranges:
+    def split_span(rng_start: int, rng_end: int) -> tuple[list[tuple[int, int]], list[tuple[int, int, int]]]:
+        if use_bytes:
+            parts, over = _split_byte_span(rng_start, rng_end, boundaries, statement_boundaries, limit_val)
+            return parts, [(a, b, b - a) for a, b in over]
+        return _split_token_span(rng_start, rng_end, offsets.raw, boundaries, statement_boundaries, limit_val)
+
+    def record_oversized(ranges: list[tuple[int, int, int]]) -> None:
+        unit = "byte" if use_bytes else "token"
+        for seg_start, seg_end, size in ranges:
             diagnostics.append(
                 {
                     "path": path,
                     "code": "oversized_token",
                     "message": (
-                        f"segment [{seg_start},{seg_end}) is {seg_end - seg_start} bytes, above the "
-                        f"{max_bytes}-byte target: one grammar token does not fit and no safe boundary exists"
+                        f"segment [{seg_start},{seg_end}) is {size} {unit}s, above the "
+                        f"{limit_val}-{unit} target: one grammar token does not fit and no safe boundary exists"
                     ),
                 }
             )
@@ -300,9 +376,9 @@ def _plan_chunks(
 
     for decl in declarations:
         segments: list[tuple[int, int]] = []
-        oversized: list[tuple[int, int]] = []
+        oversized: list[tuple[int, int, int]] = []
         for rng_start, rng_end in exclusive.get(decl.symbol_id, []):
-            part, over = _split_byte_span(rng_start, rng_end, boundaries, statement_boundaries, max_bytes)
+            part, over = split_span(rng_start, rng_end)
             segments.extend(part)
             oversized.extend(over)
         record_oversized(oversized)
@@ -312,7 +388,7 @@ def _plan_chunks(
 
     used_residual_ids: set[str] = set()
     for rng_start, rng_end in residual:
-        segments, oversized = _split_byte_span(rng_start, rng_end, boundaries, statement_boundaries, max_bytes)
+        segments, oversized = split_span(rng_start, rng_end)
         record_oversized(oversized)
         count = len(segments)
         residual_id = (canonical_symbol_id(path, "module_residual", "residual") if len(residual) == 1
@@ -503,7 +579,9 @@ def _process_source_file(
     files: list[dict[str, Any]],
     chunks: list[dict[str, Any]],
     diagnostics: list[dict[str, Any]],
-    max_segment_bytes: int,
+    max_segment_tokens: int,
+    *,
+    max_segment_bytes: int | None = None,
 ) -> None:
     spec = _grammar_for_suffix(PurePosixPath(relative).suffix)
     language = language_name(relative)
@@ -593,7 +671,8 @@ def _process_source_file(
 
     declarations = _extract_declarations(spec, offsets, root, relative)
     plans, plan_diagnostics = _plan_chunks(
-        offsets, declarations, root, relative, spec.name, max_segment_bytes
+        offsets, declarations, root, relative, spec.name, max_segment_tokens,
+        max_segment_bytes=max_segment_bytes,
     )
     diagnostics.extend(plan_diagnostics)
     starts = line_starts(offsets.text)
@@ -605,7 +684,8 @@ def build_context(
     paths: list[str] | None = None,
     *,
     graph_path: Path | str | None = None,
-    max_segment_bytes: int = DEFAULT_MAX_SEGMENT_BYTES,
+    max_segment_tokens: int = DEFAULT_MAX_SEGMENT_TOKENS,
+    max_segment_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Freeze one source snapshot and (optionally) a matching standard graph.
 
@@ -638,7 +718,8 @@ def build_context(
         raw_sources[relative] = raw
         source_hashes[relative] = digest
         _process_source_file(
-            relative, raw, digest, files, chunks, diagnostics, max_segment_bytes
+            relative, raw, digest, files, chunks, diagnostics, max_segment_tokens,
+            max_segment_bytes=max_segment_bytes,
         )
 
     by_path: dict[str, list[dict[str, Any]]] = {}
