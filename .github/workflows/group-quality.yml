@@ -1,6 +1,6 @@
 name: Group quality (frozen example answers)
 # Reads examples/*/catalog.json.gz and summary.json only: no model call, no network, no key.
-on: [push, pull_request]
+on: [push, pull_request, workflow_call]
 permissions:
   contents: read
 jobs:

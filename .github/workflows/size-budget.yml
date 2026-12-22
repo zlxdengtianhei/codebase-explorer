@@ -1,7 +1,7 @@
 name: Size budget
 # The file and function limits are the 3.3.0 budget again after host_run.py was split;
-# total_lines pins the measured 4.2.0 size (reasons in evaluation/size_budget_limits.json).
-on: [push, pull_request]
+# total_lines pins the measured size (reasons in evaluation/size_budget_limits.json).
+on: [push, pull_request, workflow_call]
 permissions:
   contents: read
 jobs:

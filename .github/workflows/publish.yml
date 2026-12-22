@@ -1,6 +1,8 @@
 name: Publish to PyPI
-# Runs when a version tag (v2.2.0) is pushed. Builds once, checks the build, then publishes
-# with PyPI Trusted Publishing (OpenID Connect): no API token is stored in this repository.
+# Runs when a version tag (v2.2.0) is pushed (scripts/cut_release.sh checks and pushes it).
+# Tests first, then builds once and checks the build, publishes with PyPI Trusted Publishing
+# (OpenID Connect: no API token is stored in this repository), then creates the GitHub Release
+# from the version's CHANGELOG.md section with the same two files attached.
 # One-time setup on pypi.org: add a trusted publisher for this repository with
 # workflow "publish.yml" and environment "pypi".
 on:
@@ -9,7 +11,14 @@ on:
 permissions:
   contents: read
 jobs:
+  test: # the full pytest suite on 3.12 and 3.13, the skill metadata, the installed wheel
+    uses: ./.github/workflows/wheel-install.yml
+  size-budget:
+    uses: ./.github/workflows/size-budget.yml
+  group-quality:
+    uses: ./.github/workflows/group-quality.yml
   build:
+    needs: [test, size-budget, group-quality]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -19,10 +28,14 @@ jobs:
           version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
           test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
           case "$version" in *dev*) echo "refusing to publish a development version: $version"; exit 1;; esac
+      - name: CHANGELOG.md must have a section for the version
+        run: scripts/release_notes.sh "${GITHUB_REF_NAME#v}"
       - name: Build the source distribution and the wheel
         run: uv build --sdist --wheel --out-dir dist
       - name: Check the metadata and the long description
         run: uvx twine check --strict dist/*
+      - name: Check the contents of the wheel and the source distribution
+        run: python3 scripts/check_dist.py dist
       - name: Check that the long description has no repository-relative link or image left
         run: |
           unzip -p dist/*.whl '*/METADATA' > "$RUNNER_TEMP/METADATA"
@@ -36,6 +49,8 @@ jobs:
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/venv/bin/cbe" --version
           "$RUNNER_TEMP/venv/bin/cbe" languages > /dev/null
+          "$RUNNER_TEMP/venv/bin/cbe" ask --help > /dev/null
+          "$RUNNER_TEMP/venv/bin/cbe" find --help > /dev/null
           mkdir project
           "$RUNNER_TEMP/venv/bin/cbe-install" install --host claude-code --scope project --project project
           "$RUNNER_TEMP/venv/bin/cbe-install" doctor --host claude-code --scope project --project project
@@ -45,7 +60,7 @@ jobs:
           path: dist/
           if-no-files-found: error
   publish:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -58,3 +73,25 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Create the GitHub Release with the published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          scripts/release_notes.sh "$version" > "$RUNNER_TEMP/notes.md"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$version" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

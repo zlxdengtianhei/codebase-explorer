@@ -2,6 +2,7 @@ name: Wheel installation
 on:
   push:
   pull_request:
+  workflow_call: # publish.yml runs this before it builds a release
 permissions:
   contents: read
 jobs:
@@ -34,29 +35,8 @@ jobs:
         run: |
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" skills-ref==0.1.1
           "$RUNNER_TEMP/venv/bin/agentskills" validate plugin/skills/codebase-explorer
-      - name: Check public wheel contents
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import tarfile
-          from zipfile import ZipFile
-          wheel = next((Path(__import__("os").environ["RUNNER_TEMP"]) / "dist").glob("*.whl"))
-          with ZipFile(wheel) as archive:
-              names = archive.namelist()
-              assert all(name.startswith(("cbe/", "cbe_install/", "codebase_explorer-")) for name in names), names
-              assert any("LICENSE" in name for name in names)
-              assert not any("__pycache__" in name for name in names)
-              assert not any(b"/Users/" in archive.read(name) or b"/home/" in archive.read(name) for name in names if not name.endswith("/"))
-          sdist = next((Path(__import__("os").environ["RUNNER_TEMP"]) / "dist").glob("*.tar.gz"))
-          with tarfile.open(sdist) as archive:
-              for member in archive:
-                  if not member.isfile():
-                      continue
-                  relative = "/".join(member.name.split("/")[1:])
-                  assert relative in ("README.md", "LICENSE", "pyproject.toml", "PKG-INFO", ".gitignore") or relative.startswith(("src/cbe/", "src/cbe_install/", "plugin/skills/codebase-explorer/", "plugin/agents/")), relative
-                  payload = archive.extractfile(member).read()
-                  assert b"/Users/" not in payload and b"/home/" not in payload, relative
-          PY
+      - name: Check the contents of the wheel and the source distribution
+        run: python scripts/check_dist.py "$RUNNER_TEMP/dist"
       - name: Test installed wheel outside checkout
         run: |
           cd "$RUNNER_TEMP"
