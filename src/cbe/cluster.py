@@ -19,6 +19,7 @@ Follows R-16, R-21, and ``SKILL_FINAL.md``:
 
 from __future__ import annotations
 
+import functools
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -143,9 +144,12 @@ def effective_min_floor(min_batch_tokens: int, target_tokens: int) -> int:
     return max(1, min(int(min_batch_tokens), cap))
 
 
-def _common_dir_depth(path_a: str, path_b: str) -> int:
-    parts_a = PurePosixPath(path_a).parent.parts
-    parts_b = PurePosixPath(path_b).parent.parts
+@functools.cache
+def _folders(path: str) -> tuple[str, ...]:
+    return PurePosixPath(path).parent.parts
+
+
+def _common_dir_depth(parts_a: tuple[str, ...], parts_b: tuple[str, ...]) -> int:
     depth = 0
     for a, b in zip(parts_a, parts_b):
         if a != b:
@@ -394,13 +398,8 @@ def _group_edge_weights(graph: nx.Graph, group: list[str]) -> tuple[float, float
 
 
 def _dir_affinity(group_a: list[str], group_b: list[str]) -> int:
-    best = 0
-    for a in group_a[:12]:
-        for b in group_b[:12]:
-            d = _common_dir_depth(a, b)
-            if d > best:
-                best = d
-    return best
+    folders_b = {_folders(path) for path in group_b[:12]}
+    return max((_common_dir_depth(a, b) for a in {_folders(path) for path in group_a[:12]} for b in folders_b), default=0)
 
 
 def _split_oversized_community(
