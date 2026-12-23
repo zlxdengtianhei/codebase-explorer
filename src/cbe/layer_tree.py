@@ -2,9 +2,8 @@
 
 Which layer tasks exist and in what order; each layer's groups (a failed chunk is grouped by
 the program); the prompt bodies of the layer and overview tasks; decoding a layer answer; and
-what a detail change asks again: only the layer-1 chunks whose units changed, and the layers
-above only when the layer below came back with a different semantic summary (two-level early
-stop).
+when a detail change reaches the layers: a finished grouping is changed in place
+(``group_update``), group by group and only as far up as a text really changed.
 """
 
 from __future__ import annotations
@@ -16,9 +15,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-from cbe import aggregation, layers, prompts, skeleton, treename
+from cbe import aggregation, group_update, layers, prompts, skeleton, treename
 from cbe.run_records import (RunState, done_modules, log_event, new_task, partial_path, read_accepted, semantic_units,
-                             settled, state_dir, verified_context)
+                             settled, state_dir, verified_context, write_json)
 
 
 def semantic_tree(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
@@ -32,7 +31,18 @@ def semantic_tree(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     if task is not None and task["status"] == "done":
         overview = read_accepted(run_dir, "overview")
     _, edges = aggregation_inputs(run_dir, state)
-    return layers.assemble(levels, overview, Path(state["repo"]).name, edges)
+    return layers.assemble(levels, overview, Path(state["repo"]).name, edges,
+                           (state.get("clustering") or {}).get("addresses"))
+
+
+def addresses(run_dir: Path, state: dict[str, Any]) -> dict[str, str]:
+    """``{group id: page address}`` of a finished run, for an update to publish the same groups
+    at the same addresses whatever their titles become."""
+    layer_tasks = [task for task in state["tasks"].values() if task["kind"] == "layer"]
+    if not layer_tasks or any(task["status"] != "done" for task in layer_tasks):
+        return {}
+    known = (state.get("clustering") or {}).get("addresses")
+    return layers.assemble(layer_levels(run_dir, state), None, Path(state["repo"]).name, [], known)["addresses"]
 
 
 def task_ids(state: dict[str, Any], level: int) -> list[str]:
@@ -57,6 +67,10 @@ def _layer_groups(run_dir: Path, state: dict[str, Any], level: int,
             if isinstance(accepted.get("groups"), list):
                 groups += accepted["groups"]
                 continue
+        held = group_update.waiting(run_dir, task)
+        if held is not None:
+            groups += held["groups"]
+            continue
         if task["status"] == "failed":
             records, _ = aggregation_inputs(run_dir, state) if level == 1 else ({}, None)
             groups += layers.fallback_groups({"members": task.get("members") or []}, level, records,
@@ -145,144 +159,75 @@ def aggregation_inputs(run_dir: Path, state: dict[str, Any]) -> tuple[dict, list
     return payload
 
 
-def _unit_record_hashes(records: dict[str, dict]) -> dict[str, str]:
-    """Stable per-unit digest used for localized incremental layer reconciliation."""
-    return {
-        uid: hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
-        for uid, record in records.items()
-    }
-
-
 def new_clustering(records: dict[str, dict], fingerprint: str) -> dict[str, Any]:
     """The run state's record of the first grouping: what each unit was when layer 1 was asked."""
-    return {"input": fingerprint, "unit_hashes": _unit_record_hashes(records),
-            "contract_hashes": {uid: layers.unit_contract_fingerprint(rec) for uid, rec in records.items()},
-            "layer_fingerprints": {}}
-
-
-def _forget(run_dir: Path, tasks: dict[str, dict], tid: str, *, drop: bool) -> None:
-    """Throw away a layer task's answer: ``drop`` removes the task, otherwise it is asked again from the start."""
-    if drop:
-        del tasks[tid]
-    else:
-        tasks[tid].update(status="pending", attempts=0, round_attempts=0, output=None)
-    (state_dir(run_dir) / "accepted" / f"{tid}.json").unlink(missing_ok=True)
-    partial_path(run_dir, tid).unlink(missing_ok=True)
+    return {"input": fingerprint,
+            "contract_hashes": {uid: layers.unit_contract_fingerprint(rec) for uid, rec in records.items()}}
 
 
 def _drop_layers_above(run_dir: Path, state: dict[str, Any], level: int) -> None:
     """Remove the layer tasks above ``level`` and the overview; the next pass plans them again."""
     tasks, clustering = state["tasks"], state["clustering"]
     for tid, task in list(tasks.items()):
-        if (task["kind"] == "layer" and int(task.get("level") or 1) > level) or task["kind"] == "overview":
-            _forget(run_dir, tasks, tid, drop=True)
+        if (task["kind"] == "layer" and int(task.get("level") or 1) > level) or task["kind"] in {"route", "overview"}:
+            del tasks[tid]
+            (state_dir(run_dir) / "accepted" / f"{tid}.json").unlink(missing_ok=True)
+            partial_path(run_dir, tid).unlink(missing_ok=True)
     clustering["chunks"] = {k: v for k, v in (clustering.get("chunks") or {}).items() if int(k) <= level}
-    clustering["layer_fingerprints"] = {k: v for k, v in (clustering.get("layer_fingerprints") or {}).items()
-                                        if int(k) <= level}
+    clustering.pop("read", None)
 
 
-def _has_layers_above(state: dict[str, Any], level: int) -> bool:
-    return any((task["kind"] == "layer" and int(task.get("level") or 1) > level) or task["kind"] == "overview"
-               for task in state["tasks"].values())
+def reconcile(run_dir: Path, state: dict[str, Any], records: dict[str, dict], edges: list[dict]) -> None:
+    """Bring layer 1 to the changed detail; ``queue_next`` then carries it up.
+
+    A unit whose explanation reads the same (``layers.unit_contract_fingerprint``) changes
+    nothing here. The others touch only the groups that hold them (``group_update``); when so
+    many units came or went that the grouping no longer fits the code, all of it is asked again."""
+    clustering = state["clustering"]
+    before: dict[str, str] = clustering.get("contract_hashes") or {}
+    now = {uid: layers.unit_contract_fingerprint(rec) for uid, rec in records.items()}
+    changed = {uid for uid, digest in now.items() if before.get(uid) != digest}
+    clustering["contract_hashes"] = now
+    if not changed and before.keys() == now.keys():
+        clustering["last_update"] = {"reason": "explanations_unchanged"}
+        return
+    level = 2
+    while ids := task_ids(state, level):
+        group_update.remember(run_dir, state, ids, groups_at(run_dir, state, level - 1))
+        level += 1
+    _remember_top(run_dir, state, groups_at(run_dir, state, level - 1))
+    done = group_update.update_units(run_dir, state, task_ids(state, 1), records, edges, changed)
+    if done is None:
+        _drop_layers_above(run_dir, state, 0)
+        done = {"reason": "regrouped"}
+    else:
+        done = {"reason": "groups_updated", **done}
+    rewritten = len(changed & before.keys())
+    clustering["last_update"] = {"changed_units": rewritten, **done}
+    log_event(run_dir, "delta", f"{done['reason']}: {rewritten} changed, {len(done.get('placed') or {})} new, "
+              f"{len(done.get('gone') or [])} deleted unit(s); asked again: {', '.join(done.get('asked') or []) or 'none'}",
+              **clustering["last_update"])
 
 
-def _stop(clustering: dict[str, Any], stats: layers.EarlyStopStats) -> layers.EarlyStopStats:
-    clustering["early_stop"] = stats.to_dict()
-    return stats
+def _remember_top(run_dir: Path, state: dict[str, Any], top: list[dict]) -> bool:
+    """Whether the overview was written from the top groups as they are (noted the first time)."""
+    task = state["tasks"].get("overview")
+    if task is None or task["status"] != "done":
+        return True
+    now = {group["id"]: layers.group_text_fingerprint(group) for group in top}
+    return state["clustering"].setdefault("read", {}).setdefault("overview", now) == now
 
 
-def _reask_chunks(run_dir: Path, state: dict[str, Any], changed: set[str], current: set[str],
-                  added: set[str]) -> list[str]:
-    """Ask again each layer-1 chunk that holds a changed unit, without its deleted units (a chunk left
-    empty is removed), and add the new units to the first such chunk (or to the last chunk)."""
-    tasks = state["tasks"]
-    affected: list[str] = []
-    for tid in task_ids(state, 1):
-        task = tasks[tid]
-        members = list(task.get("members") or [])
-        if not set(members) & changed:
-            continue
-        kept = [m for m in members if m in current]
-        if kept:
-            task["members"] = kept
-            task["candidates"] = [group for group in ([u for u in grp if u in current]
-                                                      for grp in task.get("candidates") or []) if group] or [kept]
-            task["linked"] = [[u for u in grp if u in current] for grp in (task.get("linked") or [])
-                              if all(u in current for u in grp)]
-        _forget(run_dir, tasks, tid, drop=not kept)
-        affected.append(tid)
-    l1_ids = task_ids(state, 1) if added else []
-    if l1_ids:
-        target = affected[0] if affected and affected[0] in tasks else l1_ids[-1]
-        existing = list(tasks[target].get("members") or [])
-        new_list = sorted(added - set(existing))
-        if new_list:
-            tasks[target]["members"] = existing + new_list
-            tasks[target]["candidates"] = list(tasks[target].get("candidates") or []) + [new_list]
-            _forget(run_dir, tasks, target, drop=False)
-            if target not in affected:
-                affected.append(target)
-    return affected
-
-
-def reconcile(run_dir: Path, state: dict[str, Any], records: dict[str, dict]) -> layers.EarlyStopStats:
-    """Incrementally dirty ONLY affected layer-1 chunks with two-level semantic early stop.
-
-    Level 1: units whose semantic contract fingerprint (``layers.unit_contract_fingerprint``)
-    stayed unchanged stop here without dirtying layer 1 or upper layers. (The git-delta rule
-    ``layers.classify_level1_delta`` serves the standalone ``layers.evaluate_early_stop``; in a
-    run the unit records themselves are compared.)
-    Level 2: when layer-1 chunks ARE dirtied, existing upper layers (level >= 2 and overview)
-    are held pending a semantic fingerprint comparison once layer 1 settles; if layer 1's
-    recomputed semantic summary fingerprint is unchanged, upper layers are NOT recomputed
-    (``_record_layer``).
-    """
-    tasks = state["tasks"]
-    clustering = state.setdefault("clustering", {})
-    prev_hashes: dict[str, str] = dict(clustering.get("unit_hashes") or {})
-    prev_contracts: dict[str, str] = dict(clustering.get("contract_hashes") or {})
-    curr_hashes = _unit_record_hashes(records)
-    curr_contracts = {uid: layers.unit_contract_fingerprint(rec) for uid, rec in records.items()}
-    raw_changed = {uid for uid in prev_hashes.keys() | curr_hashes.keys() if prev_hashes.get(uid) != curr_hashes.get(uid)}
-    clustering["unit_hashes"] = curr_hashes
-    clustering["contract_hashes"] = curr_contracts
-    if not prev_hashes or not raw_changed:
-        return _stop(clustering, layers.EarlyStopStats(skipped_upper_layers=True, reason="no_unit_changes"))
-    added_units = set(curr_hashes) - set(prev_hashes)
-    removed_units = set(prev_hashes) - set(curr_hashes)
-    level1_stopped = [uid for uid in sorted(raw_changed - added_units - removed_units)
-                      if prev_contracts.get(uid) == curr_contracts.get(uid)]
-    changed_units = raw_changed - set(level1_stopped)
-    if not changed_units:
-        log_event(run_dir, "delta",
-                  f"level-1 early stop: {len(level1_stopped)} modified unit(s) kept identical semantic contract",
-                  level1_stopped=level1_stopped)
-        return _stop(clustering, layers.EarlyStopStats(
-            level1_stopped_units=level1_stopped, propagated_l1_tasks=[], propagated_upper_layers=False,
-            skipped_upper_layers=True, reason="level1_contract_unchanged"))
-    # Snapshot current L1 semantic fingerprint before dirtying so Level-2 early stop can compare
-    l1_ids_before = task_ids(state, 1)
-    if l1_ids_before and all(settled(state, tasks[tid]) for tid in l1_ids_before):
-        prev_l1_groups = _layer_groups(run_dir, state, 1, None)
-        if prev_l1_groups:
-            clustering.setdefault("layer_fingerprints", {})["1"] = layers.layer_semantic_fingerprint(prev_l1_groups)
-            clustering["pending_upper_check"] = {"level": 1, "prev_fp": clustering["layer_fingerprints"]["1"]}
-    affected_l1 = _reask_chunks(run_dir, state, changed_units, set(curr_hashes), added_units)
-    propagated_upper = False
-    if affected_l1 or removed_units or added_units:
-        # Hold upper layers for Level-2 semantic early-stop ONLY when unit membership didn't structurally change
-        # and a previous L1 semantic fingerprint exists; otherwise invalidate upper layers immediately.
-        if not clustering.get("pending_upper_check") or added_units or removed_units:
-            clustering.pop("pending_upper_check", None)
-            _drop_layers_above(run_dir, state, 1)
-            propagated_upper = True
-        log_event(run_dir, "delta", f"incremental layer reconcile: {len(changed_units)} changed unit(s), "
-                  f"{len(affected_l1)} affected L1 chunk(s), {len(level1_stopped)} L1-early-stopped",
-                  changed_units=len(changed_units), affected_l1=affected_l1, level1_stopped=level1_stopped)
-    return _stop(clustering, layers.EarlyStopStats(
-        level1_stopped_units=level1_stopped, level2_stopped_nodes=[], propagated_l1_tasks=affected_l1,
-        propagated_upper_layers=propagated_upper, skipped_upper_layers=not propagated_upper,
-        reason="pending_level2_semantic_check" if not propagated_upper else "propagated_to_upper_layers"))
+def _refresh_overview(run_dir: Path, state: dict[str, Any], top: list[dict]) -> None:
+    """Ask for the overview again, with the text it has and the groups that changed under it."""
+    if _remember_top(run_dir, state, top):
+        return
+    read, earlier = state["clustering"]["read"], read_accepted(run_dir, "overview") or {}
+    before = read.pop("overview")
+    write_json(partial_path(run_dir, "overview"), {"overview": earlier.get("overview") or "", "changed": [
+        group["id"] for group in top if before.get(group["id"]) != layers.group_text_fingerprint(group)]})
+    (state_dir(run_dir) / "accepted" / "overview.json").unlink(missing_ok=True)
+    state["tasks"]["overview"].update(status="pending", attempts=0, round_attempts=0, output=None)
 
 
 def detail_changed(run_dir: Path, state: dict[str, Any], detail_settled: bool) -> None:
@@ -294,46 +239,10 @@ def detail_changed(run_dir: Path, state: dict[str, Any], detail_settled: bool) -
         return
     clustering["input"] = ""
     if done_modules(state) and detail_settled:
-        records, _ = aggregation_inputs(run_dir, state)
+        records, edges = aggregation_inputs(run_dir, state)
         if records:
-            reconcile(run_dir, state, records)
+            reconcile(run_dir, state, records, edges)
             clustering["input"] = detail_fingerprint(run_dir, state)
-
-
-def _record_layer(run_dir: Path, state: dict[str, Any], level: int, groups: list[dict]) -> None:
-    """Keep a settled layer's semantic fingerprint. When an update held the layers above it
-    (``reconcile``), keep them if the fingerprint is unchanged (level-2 early stop), else drop them."""
-    clustering = state["clustering"]
-    new_fp = layers.layer_semantic_fingerprint(groups)
-    pending_check = clustering.get("pending_upper_check")
-    if not (isinstance(pending_check, dict) and int(pending_check.get("level") or 0) == level):
-        fingerprints = clustering.setdefault("layer_fingerprints", {})
-        built_on = fingerprints.get(str(level))
-        fingerprints[str(level)] = new_fp
-        if built_on and built_on != new_fp and _has_layers_above(state, level):
-            # The layers above were planned on other groups of this layer (a failed task the
-            # program grouped, answered on resume): their members name groups that are gone.
-            log_event(run_dir, "delta", f"layer {level} changed under the layers above "
-                      f"({built_on} -> {new_fp}); they and the overview are asked again",
-                      level=level, fingerprint=new_fp)
-            _drop_layers_above(run_dir, state, level)
-        return
-    prev_fp = str(pending_check.get("prev_fp") or "")
-    clustering.pop("pending_upper_check", None)
-    clustering.setdefault("layer_fingerprints", {})[str(level)] = new_fp
-    kept = bool(prev_fp) and new_fp == prev_fp
-    if kept:
-        log_event(run_dir, "delta", f"level-2 early stop at layer {level}: semantic summary fingerprint unchanged "
-                  f"({new_fp}); upper layers preserved", level=level, fingerprint=new_fp)
-    else:
-        _drop_layers_above(run_dir, state, level)
-    earlier = clustering.get("early_stop") or {}
-    clustering["early_stop"] = layers.EarlyStopStats(
-        level1_stopped_units=list(earlier.get("level1_stopped_units") or []),
-        level2_stopped_nodes=[str(g.get("id") or g.get("title") or "") for g in groups] if kept else [],
-        propagated_l1_tasks=list(earlier.get("propagated_l1_tasks") or []),
-        propagated_upper_layers=not kept, skipped_upper_layers=kept,
-        reason="level2_semantic_summary_unchanged" if kept else "level2_semantic_summary_changed").to_dict()
 
 
 def queue_next(run_dir: Path, state: dict[str, Any]) -> None:
@@ -341,7 +250,8 @@ def queue_next(run_dir: Path, state: dict[str, Any]) -> None:
 
     Layer 1 tasks group units. A layer whose groups number at most ``layers.TOP_MAX``
     is the top and gets one ``overview`` task. The layer count follows from the
-    answers; nothing is fixed in advance. Changed detail drops the grouping."""
+    answers; nothing is fixed in advance. A layer that already exists is brought to the one
+    below it; the top of a finished map stays the top up to ``layers.MAX_GROUP`` groups."""
     tasks = state["tasks"]
     fingerprint = detail_fingerprint(run_dir, state)
     records, edges = aggregation_inputs(run_dir, state)
@@ -351,7 +261,7 @@ def queue_next(run_dir: Path, state: dict[str, Any]) -> None:
     if not clustering:
         clustering = state["clustering"] = new_clustering(records, fingerprint)
     elif clustering.get("input") != fingerprint:
-        reconcile(run_dir, state, records)
+        reconcile(run_dir, state, records, edges)
         clustering["input"] = fingerprint
     if not task_ids(state, 1):
         planned = layers.leaf_plan(records, edges)
@@ -374,15 +284,24 @@ def queue_next(run_dir: Path, state: dict[str, Any]) -> None:
         if not ids or not all(settled(state, tasks[tid]) for tid in ids):
             return
         groups = _layer_groups(run_dir, state, level, below)
-        _record_layer(run_dir, state, level, groups)
-        if len(groups) <= layers.TOP_MAX:
-            if "overview" not in tasks:
+        next_ids = task_ids(state, level + 1)
+        if level == 1 and next_ids and group_update.queue_route(run_dir, state, next_ids, groups, records, edges):
+            return
+        if next_ids and not group_update.update_parents(run_dir, state, next_ids, groups, edges):
+            log_event(run_dir, "delta", f"layer {level} was grouped anew under the layers above; "
+                      "they and the overview are asked again", level=level)
+            _drop_layers_above(run_dir, state, level)
+        next_ids = task_ids(state, level + 1)
+        if not next_ids and len(groups) <= (layers.MAX_GROUP if "overview" in tasks else layers.TOP_MAX):
+            if "overview" in tasks:
+                _refresh_overview(run_dir, state, groups)
+            else:
                 tasks["overview"] = new_task("overview", "overview")
                 log_event(run_dir, "queue", f"top layer is {level} with {len(groups)} group(s); "
                           "the overview is next", level=level, groups=len(groups))
             return
-        next_ids = task_ids(state, level + 1)
         if not next_ids:
+            _drop_layers_above(run_dir, state, level)
             chunks = layers.group_chunks(groups)
             for number, chunk in enumerate(chunks, 1):
                 tid = f"layer_{level + 1}_{number}"
@@ -397,8 +316,12 @@ def queue_next(run_dir: Path, state: dict[str, Any]) -> None:
 
 
 def layer_body(run_dir: Path, state: dict[str, Any], task: dict[str, Any]) -> str:
+    if task["kind"] == "route":
+        return group_update.route_body(task, groups_at(run_dir, state, 1), groups_at(run_dir, state, 2))
     records, edges = aggregation_inputs(run_dir, state)
     level = task.get("level") or 1
+    if task.get("refresh"):
+        return group_update.body(run_dir, task, records, groups_at(run_dir, state, level - 1) if level > 1 else None)
     members = list(task.get("members") or [])
     if level == 1:
         chunk = {"members": members, "candidates": task.get("candidates") or [members],
@@ -419,13 +342,23 @@ def layer_body(run_dir: Path, state: dict[str, Any], task: dict[str, Any]) -> st
 def overview_body(run_dir: Path, state: dict[str, Any]) -> str:
     levels = layer_levels(run_dir, state)
     top = levels[-1] if levels else []
+    held = partial_path(run_dir, "overview")
+    earlier = json.loads(held.read_text(encoding="utf-8")) if held.is_file() else {}
     blocks = []
     for group in top:
-        lines = [f"## {group.get('title') or group['id']}",
+        lines = [f"## {group.get('title') or group['id']}" + (" [changed]" if group["id"] in earlier.get("changed", []) else ""),
                  f"capability: {' '.join((group.get('capability') or '').split())}",
                  f"summary: {' '.join((group.get('summary') or '').split())}"]
         blocks.append("\n".join(lines))
-    return prompts.overview_prompt(Path(state["repo"]).name, blocks)
+    return prompts.overview_prompt(Path(state["repo"]).name, blocks, earlier.get("overview"))
+
+
+def overview_answer(run_dir: Path, value: dict[str, Any]) -> dict[str, Any]:
+    """The answer, or the earlier overview when the answer says it still holds."""
+    held = partial_path(run_dir, "overview")
+    if value.get("unchanged") is True and held.is_file():
+        return {"overview": json.loads(held.read_text(encoding="utf-8"))["overview"]}
+    return value
 
 
 def _layer_names(run_dir: Path, state: dict[str, Any], task: dict[str, Any],
@@ -456,6 +389,8 @@ def settle_layer(run_dir: Path, state: dict[str, Any], task: dict[str, Any], val
     answer the groups it placed are kept and its leftovers join their candidate group. A
     chunk with no such home is grouped by the program's candidates and marked, so the run
     always ends with a usable layer."""
+    if task["kind"] == "route":
+        return group_update.settle_route(task, value, error, final)
     if value is None and not (error or "").startswith("schema_error"):
         return error, None, []  # a provider-side failure: no answer to decode
     level = task.get("level") or 1
@@ -463,6 +398,8 @@ def settle_layer(run_dir: Path, state: dict[str, Any], task: dict[str, Any], val
     labels = layers.labels_for(members, unit_layer=level == 1)
     below = groups_at(run_dir, state, level - 1) if level > 1 else None
     subtrees = _subtrees(below)
+    if task.get("refresh"):
+        return group_update.settle(run_dir, state, task, value, error, final, subtrees)
     chunk = {"members": members, "candidates": task.get("candidates") or [members],
              "linked": task.get("linked") or []}
     shape_retry = bool(task.get("shape_retry"))

@@ -250,6 +250,40 @@ def layer_prompt(level: int, blocks: list[str], member_noun: str,
             + "\n\n".join(blocks))
 
 
+GROUP_UPDATE_INSTRUCTIONS = """BRING THESE GROUPS UP TO DATE. The code changed under a finished code map. Each group below has the text it was published with, and what changed in it: members marked [new], [changed] or [gone]. You see no source code.
+
+For each group, decide whether its text is still true and still covers what the group does.
+- It is: answer {"group": "G1", "unchanged": true}. Most small code changes end here.
+- It is not: change only the sentences the change made wrong or incomplete, and keep the rest word for word. Keep the title unless it no longer names the work.
+- It has no text yet (a new group): write all three.
+- A group marked "may be divided" holds more members than one page should. If its members do two or three different jobs, answer with one object per job, each with "members": every member (m1, m2 ...) in exactly one of them, at least two in each; the part that continues the old group keeps its title. If the members do one job, answer with one object and no "members".
+
+Text: title 2 to 6 words; capability one sentence (about 25 words); summary 2 or 3 sentences. Prose, not a listing: no call counts, symbols, file paths or labels in the sentences. Do not say that something was added or changed; describe what the group does now.
+
+Answer with one JSON object and nothing else, every group exactly once unless you divide it:
+{"groups": [{"group": "G1", "unchanged": true}, {"group": "G2", "title": "...", "capability": "...", "summary": "..."}]}
+"""
+
+
+def group_update_prompt(level: int, blocks: list[str]) -> str:
+    noun = "functions, methods and classes" if level == 1 else "groups from the layer below"
+    return (GROUP_UPDATE_INSTRUCTIONS + f"\nThis is layer {level}; the members are {noun}.\n\nGROUPS:\n\n"
+            + "\n\n".join(blocks))
+
+
+ROUTE_INSTRUCTIONS = """CHOOSE THE PART OF THE MAP EACH NEW FILE BELONGS TO. A finished code map got new source files, and the calls it knows do not say where they belong. Below, each new file (F1, F2 ...) has a title and one sentence for each group made of it; each part of the map (P1, P2 ...) has its title and one sentence. You see no source code.
+
+For each file, choose the one part whose job is closest to what the file does. Judge by the work described, not by shared words or folders. A file goes to one part as a whole.
+
+Answer with one JSON object and nothing else, every file exactly once:
+{"files": [{"file": "F1", "part": "P2"}]}
+"""
+
+
+def route_prompt(files: list[str], parts: list[str]) -> str:
+    return ROUTE_INSTRUCTIONS + "\nNEW FILES:\n\n" + "\n".join(files) + "\n\nPARTS OF THE MAP:\n\n" + "\n".join(parts)
+
+
 OVERVIEW_INSTRUCTIONS = """You write the whole-repository page of a code map. You see no source code: you see the top-level groups of the map, each with one sentence and a short summary.
 
 Write 3 to 6 sentences, about 300 to 500 tokens, that answer:
@@ -264,8 +298,12 @@ Answer with one JSON object and nothing else:
 """
 
 
-def overview_prompt(repo: str, blocks: list[str]) -> str:
-    return (OVERVIEW_INSTRUCTIONS + f'\nThe repository is "{repo}".\n\nTOP-LEVEL GROUPS:\n\n'
+def overview_prompt(repo: str, blocks: list[str], earlier: str | None = None) -> str:
+    """``earlier`` is the overview the map has, when groups under it changed since."""
+    again = ("" if not earlier else "\nThe map already has the overview below; the groups marked [changed] are new or "
+             'changed since it was written. If it is still true and complete, answer {"unchanged": true}. '
+             "Otherwise change only what they made wrong or incomplete.\n\nOVERVIEW NOW:\n\n" + earlier + "\n")
+    return (OVERVIEW_INSTRUCTIONS + f'\nThe repository is "{repo}".\n{again}\nTOP-LEVEL GROUPS:\n\n'
             + "\n\n".join(blocks))
 
 

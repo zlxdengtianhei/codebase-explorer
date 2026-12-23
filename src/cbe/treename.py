@@ -127,14 +127,17 @@ def dependencies(tree: Tree, edges: list[dict]) -> list[dict]:
             for (a, b), n in sorted(counts.items())]
 
 
-def slugs(tree: Tree, titles: dict[str, str]) -> dict[str, str]:
+def slugs(tree: Tree, titles: dict[str, str], known: dict[str, str] | None = None) -> dict[str, str]:
     """Node ids people can read and type: the title as lower-case ASCII words joined by hyphens.
 
     The first node to use a slug keeps it; a later node, or one whose title has no ASCII letter, gets a
-    short hash of its node id (the same input always gives the same ids)."""
-    out: dict[str, str] = {}
-    taken: set[str] = set()
+    short hash of its node id (the same input always gives the same ids). A node in ``known`` keeps
+    the address it was published at, whatever its title is now."""
+    out = {node: known[node] for node in tree.order if node in known} if known else {}
+    taken = set(out.values())
     for node in tree.order:
+        if node in out:
+            continue
         ascii_title = unicodedata.normalize("NFKD", titles[node]).encode("ascii", "ignore").decode()
         base = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")[:48].strip("-")
         slug, extra = base, 0

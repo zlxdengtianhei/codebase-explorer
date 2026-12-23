@@ -137,6 +137,8 @@ def task_order(task: dict[str, Any]) -> tuple:
         return (1 if kind == "module" else 2, task["module"] or 0)
     if kind == "layer":
         return (3, task.get("level") or 0, task.get("chunk") or 0)
+    if kind == "route":
+        return (3, 1.5, 0)   # between the leaves and the layer that takes them
     if kind == "review":
         return (4, task["module"] or 0)
     if kind == "overview":

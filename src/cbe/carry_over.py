@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from cbe import checks, symbols
+from cbe import checks, layer_tree, symbols
 from cbe.run_records import HostRunError, partial_path, read_accepted, state_dir, write_json
 
 
@@ -52,11 +52,11 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
     snapshots (symbol ids carry no byte offset, so a line added above does not change them)
     and all of them fall in one reading batch of the new plan. A batch whose units are all
     kept needs no subagent; a batch with some kept asks only for its changed and new symbols,
-    with only their source. The earlier grouping layers and overview are kept too: once the
-    detail is settled, the in-run delta (``layer_tree.reconcile``) re-asks only the
-    layer-1 chunks whose units changed and the layers above them. Kept units keep their
-    text; pages are packed again at render time, so a page can change when a layer above it
-    is re-asked."""
+    with only their source. A file read in parts is compared the same way; only the pieces of a
+    unit cut for length are read again, because where it is cut moves with its text. The earlier
+    grouping layers and overview are kept too: once the detail is settled, only the groups the
+    change touches are asked again (``layer_tree.reconcile``), and every group keeps its page
+    address."""
     previous = Path(previous).resolve()
     try:
         before = json.loads((state_dir(previous) / "state.json").read_text(encoding="utf-8"))
@@ -69,12 +69,12 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
         raise HostRunError("--update needs a run made by this CBE version; start a fresh plan")
     new_ids = _id_index(state, _symbol_digests(context))
     old_ids = _id_index(before, _symbol_digests(before_context))
+    pieces = {sid for chunk in context.get("chunks") or [] if chunk.get("piece")
+              for sid in (chunk["id"], chunk.get("symbol_id"))}
     explained_regions: set[tuple[str, str]] = set()  # (path, kind) of module code the earlier run explained
     units_before = 0
     kept: dict[int, list[dict]] = {}
     for row in before["modules"]:
-        if row.get("part"):
-            continue  # a long file cut into parts is read again whole: its unit pieces are not stable
         number = row["number"] + 1
         tid = f"repair_{number}" if before["tasks"].get(f"repair_{number}", {}).get("status") == "done" \
             else f"module_{number}"
@@ -84,6 +84,8 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
         for unit in output.get("units") or []:
             units_before += 1
             covered = checks._covered_ids(unit)
+            if unit.get("piece") or any(sid in pieces for sid in covered):
+                continue
             if unit.get("kind") not in checks.GAP_KINDS and covered and covered[0] in old_ids:
                 explained_regions.add((old_ids[covered[0]]["path"], unit.get("kind")))
             homes = {new_ids.get(sid, {}).get("module") for sid in covered}
@@ -95,11 +97,11 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
     done = gap_only = 0
     for module in state["modules"]:
         units = kept.get(module["number"])
-        if not units or module.get("part"):
+        if not units:
             continue
         tid = f"module_{module['number'] + 1}"
         task = state["tasks"][tid]
-        table = symbols.batch_table(module["files"], state["inventory"])
+        table = symbols.batch_table(module["files"], state["inventory"], only=(module.get("part") or {}).get("ids"))
         covered = checks.covered_ids(units, table)
         # Module code is asked again where the earlier run explained that kind in that file, and
         # everywhere in a file the earlier run did not have: a full run asks for a new file's
@@ -135,7 +137,8 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
             layer_kept += 1
         if layer_kept:
             state["clustering"] = {key: value for key, value in before["clustering"].items()
-                                   if key in {"input", "unit_hashes", "contract_hashes", "layer_fingerprints", "chunks"}}
+                                   if key in {"input", "contract_hashes", "read", "chunks"}}
+            state["clustering"]["addresses"] = layer_tree.addresses(previous, before)
     state["update_from"] = {"run_dir": str(previous), "run_tag": before["run_tag"]}
     return {"from_run_tag": before["run_tag"], "units_before": units_before,
             "units_kept": sum(len(units) for units in kept.values()),

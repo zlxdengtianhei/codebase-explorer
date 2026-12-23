@@ -59,6 +59,8 @@ def _group_first(value: dict, title: str, count: int = 2) -> dict:
 
 def _layer_from_prompt(prompt: str) -> dict:
     """Play the grouper: every member above the blocks goes into a group of two or three."""
+    if "BRING THESE GROUPS UP TO DATE" in prompt:
+        return {"groups": [{"group": label, "unchanged": True} for label in re.findall(r"(?m)^## (G\d+) —", prompt)]}
     members = re.findall(r"(?m)^[ \t]+(u\d+):", prompt)
     if not members:
         members = re.findall(r"(?m)^## (g\d+) —", prompt)

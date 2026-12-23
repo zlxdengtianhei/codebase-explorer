@@ -135,6 +135,11 @@ def layer_semantic_fingerprint(groups: list[dict[str, Any]]) -> str:
     return hashlib.sha256(json.dumps(canonical, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
+def group_text_fingerprint(group: dict[str, Any]) -> str:
+    """What a parent reads of a group: its title, capability and summary, not its members."""
+    return layer_semantic_fingerprint([{key: group.get(key) for key in ("title", "capability", "summary")}])
+
+
 def classify_level1_delta(
     delta_report: Any,
     *,
@@ -1058,12 +1063,14 @@ def fallback_groups(chunk: dict, level: int, units: dict, subtrees: dict[str, li
     return groups
 
 
-def assemble(levels: list[list[dict]], overview: dict | None, repo: str, edges: list[dict]) -> dict:
+def assemble(levels: list[list[dict]], overview: dict | None, repo: str, edges: list[dict],
+             addresses: dict[str, str] | None = None) -> dict:
     """The layers into the published tree: readable ids, parents, and the root page text.
 
     ``levels[0]`` is the leaf layer (its groups hold units). The top layer's
     groups hang under one root: the repository itself, whose page is the
-    overview. A top layer with a single group becomes that root."""
+    overview. A top layer with a single group becomes that root. ``addresses`` are the
+    page addresses groups were published at before; a group listed there keeps its own."""
     if not levels or not levels[0]:
         return treename.empty_tree()
     levels = [list(groups) for groups in levels]
@@ -1169,8 +1176,8 @@ def assemble(levels: list[list[dict]], overview: dict | None, repo: str, edges: 
         nodes.append(row)
     tree = treename.Tree(nodes)
     dependencies = treename.dependencies(tree, edges)
-    ids = treename.slugs(tree, {node: records[node]["title"] for node in tree.order})
+    ids = treename.slugs(tree, {node: records[node]["title"] for node in tree.order}, addresses)
     for node in nodes:
         node["id"], node["parent"] = ids[node["id"]], ids[node["parent"]] if node["parent"] else None
-    return {"nodes": nodes, "depends_on": [{**dep, "from": ids[dep["from"]], "to": ids[dep["to"]]}
+    return {"nodes": nodes, "addresses": ids, "depends_on": [{**dep, "from": ids[dep["from"]], "to": ids[dep["to"]]}
                                            for dep in dependencies]}

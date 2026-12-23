@@ -64,7 +64,7 @@ DETAIL_MAX_ATTEMPTS = 3
 REVIEW_MODES = ("none", "sample", "all")
 # Design 2.2: a separate reviewer and a rewriter are off by default; --review opens them.
 DEFAULT_REVIEW = "none"
-LAYER_KINDS = {"layer", "overview"}
+LAYER_KINDS = {"layer", "route", "overview"}
 
 
 def context_digest(context: dict[str, Any]) -> str:
@@ -582,7 +582,7 @@ def _ready(state: dict[str, Any]) -> list[str]:
         kind = task["kind"]
         if kind in {"module", "repair"}:
             ok = True
-        elif kind in {"layer", "overview", "build", "whole"}:
+        elif kind in LAYER_KINDS | {"build", "whole"}:
             ok = True
         elif kind == "review":
             ok = module_task(state, task["module"])["status"] == "done"
@@ -658,7 +658,7 @@ def _body(run_dir: Path, state: dict[str, Any], task: dict[str, Any], *,
         return (reading, _detail_task(run_dir, state, task, embed=embed, gaps=gaps,
                                       issues=task.get("issues") if kind == "repair" else None),
                 _detail_source_tokens(run_dir, state, task, embed=embed, gaps=gaps))
-    if kind == "layer":
+    if kind in {"layer", "route"}:
         return no_source, layer_tree.layer_body(run_dir, state, task), 0
     if kind == "overview":
         return no_source, layer_tree.overview_body(run_dir, state), 0
@@ -803,6 +803,7 @@ def _settle_overview(run_dir: Path, state: dict[str, Any], task: dict[str, Any],
     """Check (or, on the last answer, repair) the whole-repository overview text."""
     limit = checks.overview_limit()
     if value is not None:
+        value = layer_tree.overview_answer(run_dir, value)
         try:
             sig_flags = checks.check_overview(value, limit) or []
             return None, {"overview": value["overview"].strip()}, sig_flags
@@ -848,7 +849,7 @@ def _apply_submit(run_dir: Path, state: dict[str, Any], task: dict[str, Any], re
     value: dict[str, Any] | None = None
     flags: list[str] = []
     detail = task["kind"] in DETAIL_KINDS
-    naming = task["kind"] == "layer"
+    naming = task["kind"] in {"layer", "route"}
     if not (detail or naming or task["kind"] == "overview"):
         strict, normalize = _checks(run_dir, state, task)
     if error is None:

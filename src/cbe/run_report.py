@@ -333,7 +333,7 @@ def _open_work(run_dir: Path, state: dict[str, Any]) -> tuple[list[str], list[st
     pending = [f"module_{row['number'] + 1}" for row in state["modules"]
                if module_output(run_dir, state, row["number"]) is None]
     open_layers = [tid for tid, task in state["tasks"].items()
-                   if task["kind"] in {"layer", "overview"} and task["status"] not in {"done", "failed"}]
+                   if task["kind"] in {"layer", "route", "overview"} and task["status"] not in {"done", "failed"}]
     return pending, open_layers
 
 

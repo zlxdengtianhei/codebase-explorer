@@ -288,10 +288,7 @@ def test_an_oversized_group_is_asked_back_once_then_cut_by_the_candidates(tmp_pa
     assert "No graph was provided to this run" in run_md
 
 
-def test_changed_detail_drops_the_layers_and_the_overview(tmp_path):
-    # Wave 2 (Two-level early stop): changing a unit's explain dirties ONLY its L1 chunk and holds
-    # upper layers (overview) pending Level-2 semantic fingerprint check; if L1 summary is unchanged,
-    # overview is NOT recomputed!
+def test_changed_detail_asks_its_group_again_and_nothing_above_while_the_text_holds(tmp_path):
     run = Path(host_run.plan(_repo(tmp_path), tmp_path / "run", review="none", jobs=8)["run_dir"])
     _drive(run)
     path = run / "host/accepted/module_1.json"
@@ -299,10 +296,11 @@ def test_changed_detail_drops_the_layers_and_the_overview(tmp_path):
     value["units"][0]["explain"] = "A changed explanation of the first unit."
     path.write_text(json.dumps(value))
     again = host_run.next_tasks(run)["tasks"]
-    state = json.loads((run / "host/state.json").read_text())
     assert [item["kind"] for item in again] == ["layer"]
-    assert state["clustering"]["pending_upper_check"]["level"] == 1
-    assert state["clustering"]["early_stop"]["reason"] == "pending_level2_semantic_check"
+    prompt = Path(again[0]["prompt_file"]).read_text()
+    assert prompt.count("[changed]") == 2 and "A changed explanation of the first unit." in prompt  # the rule and the member
+    host_run.release(run)
+    assert _drive(run) == [again[0]["task"]]
 
 
 def test_pages_hold_prose_only_and_index_writes_the_commands_once(tmp_path):
