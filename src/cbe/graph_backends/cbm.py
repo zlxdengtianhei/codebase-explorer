@@ -19,12 +19,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .canonical_key import (
-    RawSymbol,
-    assign_canonical_keys,
-    normalize_edge_kind,
-    normalize_rel_path,
-)
+from .canonical_key import RawSymbol, assign_canonical_keys, normalize_edge_kind, normalize_rel_path
 from .schema import GraphBackendError, GraphEdge, GraphNode, GraphSnapshot
 
 REQUIRED_TABLES = frozenset({"nodes", "edges", "projects"})
@@ -348,7 +343,7 @@ class CbmBackend:
                                 confidence = float(parsed["confidence"])
                     except json.JSONDecodeError:
                         pass
-                src_node = nodes_by_key[src_key]
+                line = meta.get("line")  # CBM has no line column: the line of a call is in the properties only
                 edges.append(
                     GraphEdge(
                         source_key=src_key,
@@ -356,7 +351,8 @@ class CbmBackend:
                         kind=norm_ekind,
                         confidence=confidence,
                         provenance="extracted",
-                        rel_path=src_node.rel_path,
+                        rel_path=nodes_by_key[src_key].rel_path,
+                        line=line if type(line) is int and line > 0 else None,
                         metadata=meta,
                     )
                 )
