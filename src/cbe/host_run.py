@@ -360,7 +360,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
          graph_path: Path | None = None, batch_target_tokens: int = batching.TARGET_TOKENS,
          batch_max_tokens: int = batching.MAX_TOKENS, build_tokens: int | None = None,
          update_from: Path | None = None, build_facts_page: bool = False,
-         groups: str | None = None, explain_tests: bool = False, exclude: list[str] | None = None,
+         groups: str | None = None, explain_tests: bool | None = None, exclude: list[str] | None = None,
          say: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Freeze the source and plan the tasks. ``build_tokens`` (off when None) also freezes the
     README, docs and build manifests within that many tokens and queues the ``build`` task.
@@ -369,8 +369,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     not touch is kept from it (see ``carry_over.from_previous_run``), so only changed code is read again.
 
     Test code (``cbe.tested``) is indexed and linked to the code it reaches, not read by a model.
-    ``explain_tests`` reads and explains it like other code; so does an update of a run that did,
-    and a repository that is all tests. ``say`` is told what is left out before a model is paid.
+    ``explain_tests`` reads and explains it like other code; ``None`` does so for an update of a run that did.
+    A repository that is all tests is always explained. ``say`` is told what is left out before a model is paid.
     ``exclude`` holds glob patterns of files to leave out; ``None`` takes those of the run an update starts from."""
     repo = repo.resolve()
     if not repo.is_dir():
@@ -389,7 +389,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     if isinstance(context.get("graph"), dict):
         from cbe.graph_backends.schema import GraphSnapshot
         graph_snapshot = GraphSnapshot.from_dict(context["graph"])
-    left_out = None if explain_tests or _explained_tests(update_from) else tested.leave_out(context)
+    left_out = None if (_explained_tests(update_from) if explain_tests is None else explain_tests) else tested.leave_out(context)
     test_files, test_tokens = left_out or (set(), {})
     read = [replace(item, tokens=item.tokens - test_tokens.get(item.path, 0)) for item in files if item.path not in test_files]
     total_source_tokens = sum(item.tokens for item in read)

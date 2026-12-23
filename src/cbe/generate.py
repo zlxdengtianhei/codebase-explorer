@@ -303,7 +303,7 @@ def _write_summary(run_dir: Path, result: dict[str, Any], *, stopped: str | None
 def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
                graph_path: Path | None, build_tokens: int | None, build_facts: bool,
                update_from: Path | None, groups: str | None = None,
-               explain_tests: bool = False, exclude: list[str] | None = None) -> tuple[str, bool]:
+               explain_tests: bool | None = None, exclude: list[str] | None = None) -> tuple[str, bool]:
     """Plan a new run, or resume one (re-reading the build page's or the build facts' inputs first
     when asked). Returns the run's review mode and whether it groups by folders and files.
 
@@ -321,7 +321,7 @@ def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: b
 
 def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
                     graph_path: Path | None, build_tokens: int | None, build_facts: bool,
-                    update_from: Path | None, groups: str | None, explain_tests: bool, exclude: list[str] | None) -> None:
+                    update_from: Path | None, groups: str | None, explain_tests: bool | None, exclude: list[str] | None) -> None:
     from cbe import host_run
 
     if resume:
@@ -382,7 +382,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
              api_key_env: str | None = None, default_timeout: int = 360,
              build_tokens: int | None = None, update_from: Path | None = None,
              explain_depth: float | None = None, build_facts: bool = False,
-             groups: str | None = None, explain_tests: bool = False) -> dict[str, Any]:
+             groups: str | None = None, explain_tests: bool | None = None) -> dict[str, Any]:
     """Script driver: the shared run state, with each task as one tool-free completion.
 
     ``build_tokens`` (or the config key ``build_page``: true or a token count) adds the
@@ -408,7 +408,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     if jobs < 1 or default_timeout < 1 or review not in host_run.REVIEW_MODES or (timeout is not None and timeout < 1):
         raise GenerateError("jobs and timeout must be positive; review must be none, sample, or all")
     _check_run_request(run_dir, model=model, resume=resume, update_from=update_from, explain_depth=explain_depth,
-                       groups=(groups := groups or _groups_of(update_from)), at_start=explain_tests or bool(exclude))
+                       groups=(groups := groups or _groups_of(update_from)), at_start=explain_tests is not None or bool(exclude))
     config = _run_config(run_dir, config)
     settings = load_config(config, model)
     # The Python default (360) and the CLI default (420) stand behind an explicit --timeout or a config one.

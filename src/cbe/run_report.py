@@ -435,7 +435,7 @@ def plan_notices(state: dict[str, Any], context: dict[str, Any]) -> list[str]:
     elif told["explain_tests"] and "update_from" in state:
         if tests := tested.test_paths(row["path"] for row in state["files"]):
             notices.append(f"{len(tests)} test file(s) are explained too, as in the earlier run "
-                           f"{state['update_from']['run_tag']}")
+                           f"{state['update_from']['run_tag']} (--no-explain-tests leaves them out)")
     no_parser = {row["path"] for row in context.get("diagnostics") or [] if row.get("code") == "grammar_unavailable"}
     unread = Counter(row["language"] for row in context["files"] if row["path"] in no_parser)
     notices += [f"no parser for {language}: {count} file(s) are read whole, without their functions and types, and "

@@ -27,10 +27,11 @@ def _build_page_option(parser: argparse.ArgumentParser, *, on_resume: bool = Fal
 
 
 def _explain_tests_option(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--explain-tests", action="store_true",
+    parser.add_argument("--explain-tests", action=argparse.BooleanOptionalAction, default=None,
                         help="explain test code like the rest of the repository; by default a test file is indexed "
                              "(find, source) and linked to the code it reaches (`tested_by` in query), with no model "
-                             "call and no page; --update keeps what the earlier run did")
+                             "call and no page; --update keeps what the earlier run did, and --update RUN "
+                             "--no-explain-tests drops the explained tests and keeps the rest")
 
 
 def _exclude_option(parser: argparse.ArgumentParser) -> None:
