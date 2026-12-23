@@ -15,6 +15,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 from cbe import grammars
 
@@ -42,9 +43,10 @@ _NAMED = frozenset({"function_definition", "class_definition", "keyword_argument
 #: directory that holds an empty ``builtins.py``. For each name that resolves into a stub, pyright
 #: looks for the source behind the stub; without one for ``builtins`` it searches again every time,
 #: and installed packages with large stubs (numpy) took most of the run. No edge leads there.
+#: Both paths are put in quoted for the shell.
 _INTERPRETER = """#!/bin/sh
 while [ $# -gt 0 ] && [ "$1" != -c ]; do shift; done
-exec "{python}" -I -S -c 'import sys; sys.path.append(sys.argv[2]); exec(sys.argv[1])' "$2" "{site}"
+exec {python} -I -S -c 'import sys; sys.path.append(sys.argv[2]); exec(sys.argv[1])' "$2" {site}
 """
 
 
@@ -120,7 +122,8 @@ class _Server:
         (scratch / "site").mkdir()
         (scratch / "site" / "builtins.py").touch()
         interpreter = scratch / "python"
-        interpreter.write_text(_INTERPRETER.format(python=sys.executable, site=scratch / "site"), encoding="utf-8")
+        interpreter.write_text(_INTERPRETER.format(python=shlex.quote(sys.executable), site=shlex.quote(str(scratch / "site"))),
+                               encoding="utf-8")
         interpreter.chmod(0o755)
         self._settings = {"python": {"pythonPath": str(interpreter)},
                           "python.analysis": {"typeCheckingMode": "off", "diagnosticMode": "openFilesOnly"}}
@@ -225,7 +228,8 @@ class _Symbols:
 
     def place(self, location: dict) -> tuple[str, int, str, str] | None:
         """A location the server gave, if it is in the graph's files: file, line, what precedes the name, the rest."""
-        path = Path(unquote(urlparse(location["uri"]).path))
+        from urllib.request import url2pathname  # here only: it loads an HTTP client, and no lookup needs one
+        path = Path(url2pathname(urlparse(location["uri"]).path))
         rel = path.relative_to(self.root).as_posix() if path.is_relative_to(self.root) else ""
         if rel not in self.lines:
             return None
@@ -318,6 +322,8 @@ class PyrightOverlay:
 
     def unavailable_reason(self) -> str | None:
         """Why the overlay cannot run here and what to do about it, or None if it can."""
+        if sys.platform == "win32":
+            return "it works on Linux and macOS only"
         binary = find_pyright_bin(self._explicit_bin)
         if binary is None:
             return f"pyright-langserver was not found; {INSTALL_HINT}"

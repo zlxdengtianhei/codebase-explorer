@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -229,3 +230,32 @@ def test_setup_reports_the_overlay(tmp_path: Path, server, capsys) -> None:
         cli.main(["graph", "setup", "--pyright-bin", str(binary)])
         row = json.loads(capsys.readouterr().out)["overlays"]["pyright"]
         assert row["available"] is available and ("npm install" in row.get("reason", "")) is not available
+
+
+@pytest.mark.parametrize("name", ["dir$(touch PWNED)", "dir`touch PWNED`", "$HOME", "a \"b\" 'c' {d}"])
+def test_the_interpreter_takes_paths_as_they_are(tmp_path, monkeypatch, name) -> None:
+    """The paths go into a shell script: nothing in them may be run or expanded."""
+    home = tmp_path / name
+    (home / "scratch").mkdir(parents=True)
+    python = home / "python"
+    python.symlink_to(sys.executable)
+    monkeypatch.setattr(pyright_overlay.sys, "executable", str(python))
+
+    class Started(Exception):
+        pass
+
+    def popen(command, **kwargs):
+        raise Started
+    monkeypatch.setattr(pyright_overlay.subprocess, "Popen", popen)
+    with pytest.raises(Started):
+        pyright_overlay._Server(tmp_path / "server", tmp_path, home / "scratch")
+    monkeypatch.undo()
+    asked = subprocess.run([str(home / "scratch/python"), "-I", "-c", "import json, sys; print(json.dumps(sys.path))"],
+                           cwd=tmp_path, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    assert not list(tmp_path.rglob("PWNED"))
+    assert asked.returncode == 0 and str(home / "scratch/site") in json.loads(asked.stdout)
+
+
+def test_windows_is_said_to_be_unsupported(server, monkeypatch) -> None:
+    monkeypatch.setattr(pyright_overlay.sys, "platform", "win32")
+    assert "Linux and macOS" in PyrightOverlay(server({})).unavailable_reason()
