@@ -2,7 +2,7 @@
 
 Delegates repository indexing strictly to the thin anti-corruption layer in
 ``cbe.graph_backends`` (default ``codegraph``, hot-standby ``cbm``, offline
-fallback ``ast``, plus Tier-2 overlay seam) with a unified position-independent
+fallback ``ast``, optional overlay ``pyright``) with a unified position-independent
 canonical symbol schema.
 
 Exports both the structured ``GraphSnapshot`` API (``build_snapshot``) and the
@@ -463,6 +463,7 @@ def build_snapshot(
     codegraph_bin: str | Path | None = None,
     cbm_bin: str | Path | None = None,
     cbm_cache_dir: str | Path | None = None,
+    pyright_bin: str | Path | None = None,
     registry: GraphBackendRegistry | None = None,
     overlays: list[str] | None = None,
 ) -> GraphSnapshot:
@@ -475,13 +476,8 @@ def build_snapshot(
 
     reg = registry
     if reg is None:
-        if codegraph_bin is not None or cbm_bin is not None or cbm_cache_dir is not None:
-            reg = GraphBackendRegistry()
-            reg.register(CodeGraphBackend(binary_path=codegraph_bin))
-            reg.register(CbmBackend(binary_path=cbm_bin, cache_dir=cbm_cache_dir))
-            reg.register(TreeSitterFallbackBackend())
-        else:
-            reg = DEFAULT_REGISTRY
+        given = dict(codegraph_bin=codegraph_bin, cbm_bin=cbm_bin, cbm_cache_dir=cbm_cache_dir, pyright_bin=pyright_bin)
+        reg = DEFAULT_REGISTRY if not any(given.values()) else default_registry(**given)
     try:
         return reg.index_repo(
             repo_path,
@@ -557,6 +553,7 @@ def analyze_graph(
     codegraph_bin: str | Path | None = None,
     cbm_bin: str | Path | None = None,
     cbm_cache_dir: str | Path | None = None,
+    pyright_bin: str | Path | None = None,
     registry: GraphBackendRegistry | None = None,
     overlays: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -585,6 +582,7 @@ def analyze_graph(
             codegraph_bin=codegraph_bin,
             cbm_bin=cbm_bin,
             cbm_cache_dir=cbm_cache_dir,
+            pyright_bin=pyright_bin,
             registry=registry,
             overlays=overlays,
         )

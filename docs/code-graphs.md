@@ -49,7 +49,8 @@ Every edge is stored with status `resolved`: the backends export only the calls 
 | Route | Used? | Why not |
 |---|---|---|
 | Joern | No, since 4.0 | It needed Java 21 or newer and about 1.9 GB of downloads, failed on a real Kotlin repository, and its data flow was not read by the generation prompts. codegraph installs as one bundle and gave graphs with no diagnostics on the 13 repositories of our 4.0 measurements. Joern's CFG fed the detail prompts; we have not measured whether dropping it changed the explanations. |
-| SCIP, LSIF, language servers | No | Design note (not measured by CBE): each language needs its own preconditions, such as a project that builds, `compile_commands.json` or a given Node version, so on an arbitrary repository the indexer often does not run. More precise where it runs. An overlay hook for such an index exists in the code (`register_overlay`), with no overlay shipped. |
+| pyright's language server | Optional, Python only | `--overlay pyright` corrects and completes the backend's edges ([how](reference.md#optional-pyright-for-python)). Off by default: it needs Node.js and takes several times as long as the backend alone. |
+| SCIP, LSIF, other language servers | No | Design note (not measured by CBE): each language needs its own preconditions, such as a project that builds, `compile_commands.json` or a given Node version, so on an arbitrary repository the indexer often does not run. More precise where it runs. They can be added behind the same hook as pyright (`register_overlay`). |
 | Own name resolution on tree-sitter | Only as the `ast` fallback | Design note: one set of rules per language to maintain; the accuracy figures other tools publish are self-reported. |
 | CodeQL | No | Not recorded. |
 | Ranked symbol map | No | Different goal: aider cuts a map to a token budget; CBE builds a module tree that covers every unit. |

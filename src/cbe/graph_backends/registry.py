@@ -5,10 +5,8 @@ Default order:
 2. ``cbm`` (``DeusData/codebase-memory-mcp v0.12.1+``) — hot-standby engine
 3. ``ast`` (``TreeSitterFallbackBackend``) — lightweight fallback
 
-Overlay seam:
-``register_overlay(overlay)`` reserves a clean Tier-2 enrichment hook (e.g.
-future SCIP compiler-grade type/reference overlay) without changing downstream
-consumers.
+Overlays (Tier 2) refine the graph of whichever backend ran, and only when asked for by name:
+``pyright`` (``PyrightOverlay``) resolves the names used in Python files.
 """
 
 from __future__ import annotations
@@ -18,6 +16,7 @@ from typing import Any
 
 from .cbm import CbmBackend
 from .codegraph import CodeGraphBackend
+from .pyright_overlay import PyrightOverlay
 from .schema import GraphBackend, GraphBackendError, GraphOverlayBackend, GraphSnapshot
 from .treesitter_fallback import TreeSitterFallbackBackend
 
@@ -28,6 +27,20 @@ def fallback_warning(graph: dict[str, Any] | None) -> str | None:
         return None
     return ("cbe: warning: no external code graph tool (codegraph or codebase-memory-mcp) was found, so this graph "
             "comes from CBE's smaller built-in parser and misses more calls; see `cbe graph setup --check`")
+
+
+def overlay_warnings(graph: dict[str, Any]) -> list[str]:
+    """One stderr line per overlay that was asked for and is not in the graph."""
+    return [f"cbe: warning: {row['message']}" for row in graph.get("diagnostics") or []
+            if row.get("code") in ("overlay_unavailable", "overlay_failed")]
+
+
+def _overlay_problem(overlay: GraphOverlayBackend | None) -> str | None:
+    if overlay is None:
+        return "there is no overlay of that name"
+    if overlay.is_available():
+        return None
+    return getattr(overlay, "unavailable_reason", lambda: "it is not available here")()
 
 
 class GraphBackendRegistry:
@@ -49,7 +62,7 @@ class GraphBackendRegistry:
             self._order.insert(priority, name)
 
     def register_overlay(self, overlay: GraphOverlayBackend) -> None:
-        """Register an optional Tier-2 overlay source (e.g. future SCIP backend)."""
+        """Register an optional Tier-2 overlay source."""
         self._overlays[overlay.name] = overlay
 
     def get(self, name: str) -> GraphBackend:
@@ -113,14 +126,19 @@ class GraphBackendRegistry:
             })
         for overlay_name in overlays or []:
             overlay = self._overlays.get(overlay_name)
-            if overlay is None or not overlay.is_available():
+            code, reason = "overlay_unavailable", _overlay_problem(overlay)
+            if reason is None:
+                try:
+                    snapshot = overlay.overlay(snapshot, Path(repo_root))
+                except GraphBackendError as exc:
+                    code, reason = "overlay_failed", str(exc)
+            if reason is not None:
                 snapshot.diagnostics.append({
                     "path": None,
-                    "code": "overlay_unavailable",
-                    "message": f"requested Tier-2 overlay {overlay_name!r} is not available",
+                    "code": code,
+                    "message": f"the graph was built without the {overlay_name} overlay: {reason}",
                 })
                 continue
-            snapshot = overlay.overlay(snapshot, Path(repo_root))
             if overlay_name not in snapshot.overlay_sources:
                 snapshot.overlay_sources.append(overlay_name)
         return snapshot
@@ -139,8 +157,9 @@ class GraphBackendRegistry:
             if name in ("codegraph", "cbm") and not avail:
                 missing.append(name)
         overlays_info = {
-            name: {"available": ov.is_available()}
+            name: {"available": reason is None, **({"reason": reason} if reason else {})}
             for name, ov in sorted(self._overlays.items())
+            for reason in (_overlay_problem(ov),)
         }
         default_active = next((n for n in self._order if backends_info[n]["available"]), None)
         return {
@@ -151,12 +170,19 @@ class GraphBackendRegistry:
         }
 
 
-def default_registry() -> GraphBackendRegistry:
-    """Create a fresh default registry (``codegraph`` -> ``cbm`` -> ``ast``)."""
+def default_registry(
+    *,
+    codegraph_bin: str | Path | None = None,
+    cbm_bin: str | Path | None = None,
+    cbm_cache_dir: str | Path | None = None,
+    pyright_bin: str | Path | None = None,
+) -> GraphBackendRegistry:
+    """Create a fresh default registry (``codegraph`` -> ``cbm`` -> ``ast``, overlay ``pyright``)."""
     reg = GraphBackendRegistry()
-    reg.register(CodeGraphBackend())
-    reg.register(CbmBackend())
+    reg.register(CodeGraphBackend(binary_path=codegraph_bin))
+    reg.register(CbmBackend(binary_path=cbm_bin, cache_dir=cbm_cache_dir))
     reg.register(TreeSitterFallbackBackend())
+    reg.register_overlay(PyrightOverlay(binary_path=pyright_bin))
     return reg
 
 

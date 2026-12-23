@@ -3,7 +3,8 @@
 Provides a clean, pluggable ``GraphBackend`` anti-corruption layer:
 protocol-driven registry backed by ``colbymchenry/codegraph`` (default primary),
 ``codebase-memory-mcp`` (hot-standby), and ``TreeSitterFallbackBackend`` (offline
-fallback), plus an overlay seam for future Tier-2 sources such as SCIP.
+fallback), plus the optional overlay ``pyright``, which resolves names in Python
+files by type.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from .canonical_key import (
 from .cbm import CbmBackend, find_cbm_bin
 from .codegraph import CodeGraphBackend, find_codegraph_bin
 from .identity import repository_files, validate_identities
+from .pyright_overlay import PyrightOverlay, find_pyright_bin
 from .registry import DEFAULT_REGISTRY, GraphBackendRegistry, default_registry
 from .schema import (
     EDGE_KINDS,
@@ -54,6 +56,7 @@ __all__ = [
     "GraphNode",
     "GraphOverlayBackend",
     "GraphSnapshot",
+    "PyrightOverlay",
     "RawSymbol",
     "SourceSpan",
     "TreeSitterFallbackBackend",
@@ -64,6 +67,7 @@ __all__ = [
     "default_registry",
     "find_cbm_bin",
     "find_codegraph_bin",
+    "find_pyright_bin",
     "normalize_edge_kind",
     "normalize_kind",
     "normalize_rel_path",

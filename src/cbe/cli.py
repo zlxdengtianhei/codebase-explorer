@@ -343,6 +343,8 @@ def build_parser() -> argparse.ArgumentParser:
                              help="explicit path to the codegraph binary")
     graph_setup.add_argument("--cbm-bin", type=_abs, default=None,
                              help="explicit path to the codebase-memory-mcp binary")
+    graph_setup.add_argument("--pyright-bin", type=_abs, default=None,
+                             help="explicit path to the pyright-langserver binary")
     graph_build = graph_sub.add_parser("build", help="Index the repository via the configured Code Graph backend")
     graph_build.add_argument("repo", type=lambda value: Path(value).expanduser().resolve())
     graph_build.add_argument("--output", type=_abs, required=True, help="graph JSON output path")
@@ -353,6 +355,11 @@ def build_parser() -> argparse.ArgumentParser:
                              help="explicit path to the codegraph binary")
     graph_build.add_argument("--cbm-bin", type=_abs, default=None,
                              help="explicit path to the codebase-memory-mcp binary")
+    graph_build.add_argument("--overlay", action="append", choices=("pyright",), default=None,
+                             help="refine the graph: pyright resolves names in Python files by type (needs "
+                                  "pyright-langserver; off by default)")
+    graph_build.add_argument("--pyright-bin", type=_abs, default=None,
+                             help="explicit path to the pyright-langserver binary")
     graph_build.add_argument("--full", action="store_true",
                              help="force full re-index instead of incremental sync")
     graph_build.add_argument("--timeout", type=int, default=300)
@@ -477,25 +484,19 @@ def _graph(args: argparse.Namespace) -> tuple[dict, int]:
     """Run a ``cbe graph`` subcommand; return what to print and the exit code."""
     from cbe.graph import (
         BACKEND_FAILURE_CODES,
-        CbmBackend,
-        CodeGraphBackend,
-        GraphBackendRegistry,
         GraphError,
         SUPPORTED_GRAPH_SCHEMAS,
-        TreeSitterFallbackBackend,
         analyze_graph,
+        default_registry,
         query_graph,
         read_graph_quality,
     )
-    from cbe.graph_backends.registry import fallback_warning
+    from cbe.graph_backends.registry import fallback_warning, overlay_warnings
 
     build_error = None
     if args.graph_command == "setup":
-        reg = GraphBackendRegistry()
-        reg.register(CodeGraphBackend(binary_path=args.codegraph_bin))
-        reg.register(CbmBackend(binary_path=args.cbm_bin))
-        reg.register(TreeSitterFallbackBackend())
-        value = reg.status_report()
+        value = default_registry(codegraph_bin=args.codegraph_bin, cbm_bin=args.cbm_bin,
+                                 pyright_bin=args.pyright_bin).status_report()
         return value, 2 if (args.check and value["missing"]) else 0
     if args.graph_command == "build":
         try:
@@ -508,6 +509,8 @@ def _graph(args: argparse.Namespace) -> tuple[dict, int]:
                 timeout=args.timeout,
                 codegraph_bin=args.codegraph_bin,
                 cbm_bin=args.cbm_bin,
+                overlays=args.overlay,
+                pyright_bin=args.pyright_bin,
             )
         except GraphError as exc:
             if exc.graph is None:
@@ -515,6 +518,8 @@ def _graph(args: argparse.Namespace) -> tuple[dict, int]:
             graph, build_error = exc.graph, str(exc)
         quality = read_graph_quality(graph)
         if warning := fallback_warning(graph):
+            print(warning, file=sys.stderr)
+        for warning in overlay_warnings(graph):
             print(warning, file=sys.stderr)
         failures = [d["message"] for d in graph["diagnostics"]
                     if d.get("code") in BACKEND_FAILURE_CODES]

@@ -49,7 +49,8 @@
 | 路线 | 用了吗 | 为什么不用 |
 |---|---|---|
 | Joern | 4.0 起不用 | 它要 Java 21 或更新、约 1.9 GB 下载，在一个真实 Kotlin 仓上失败，它的数据流生成提示也不读。codegraph 一个包就能装好，在我们 4.0 量数用的 13 个仓上建图都没有 diagnostics。Joern 的控制流原先进讲解提示；去掉它对讲解有没有影响，我们没量。 |
-| SCIP、LSIF、语言服务器 | 不用 | 设计判断（CBE 没量过）：每种语言各有前提，比如工程能构建、有 `compile_commands.json`、某个 Node 版本，在任意仓上索引器常常跑不起来。跑得起来时更准。代码里留了接这类索引的钩子（`register_overlay`），没有附带任何实现。 |
+| pyright 的语言服务器 | 可选，只管 Python | `--overlay pyright` 订正并补全后端给的边（[做法](reference.md#optional-pyright-for-python)）。缺省关：它要 Node.js，耗时是只跑后端的好几倍。 |
+| SCIP、LSIF、别的语言服务器 | 不用 | 设计判断（CBE 没量过）：每种语言各有前提，比如工程能构建、有 `compile_commands.json`、某个 Node 版本，在任意仓上索引器常常跑不起来。跑得起来时更准。以后要接，可以走 pyright 用的同一个钩子（`register_overlay`）。 |
 | 在 tree-sitter 上自己做名字解析 | 只作 `ast` 退路 | 设计判断：每种语言一套规则要维护；别的工具公布的准确率是自报的。 |
 | CodeQL | 不用 | 没有记录。 |
 | 按排序裁剪的符号地图 | 不用 | 目标不同：aider 把地图裁到一个 token 预算；CBE 建一棵覆盖每个单元的模块树。 |

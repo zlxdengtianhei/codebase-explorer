@@ -53,7 +53,7 @@ CBE does not analyze code itself beyond tree-sitter: `cbe graph build` runs one 
 | `cbm` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp), MIT license; CBE is tested with 0.12.1 (0.13.0 is the latest release at the time of writing, not tested). CBE runs `codebase-memory-mcp cli --quiet index_repository` with its index in `$XDG_CACHE_HOME/cbe/cbm-cache`. | `curl -fsSL https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/install.sh \| bash -s -- --skip-config` installs the binary into `~/.local/bin` (`--dir PATH` for another place); without `--skip-config` the installer also configures the coding agents it finds. Or download a release archive from its [releases page](https://github.com/DeusData/codebase-memory-mcp/releases). | `--cbm-bin PATH`, then `CBE_CBM_BIN`, then `codebase-memory-mcp` on `PATH`, then `$XDG_CACHE_HOME/cbe/tools/cbm/codebase-memory-mcp` |
 | `ast` | Built in. A small graph from the tree-sitter grammars CBE installs. | Nothing to install. | Always available |
 
-`cbe graph setup` downloads nothing. It prints the backends, whether each is available, and its version; `--check` makes it exit 2 when neither `codegraph` nor `cbm` is found. `--codegraph-bin` and `--cbm-bin` check a binary at another path:
+`cbe graph setup` downloads nothing. It prints the backends, whether each is available, and its version; `--check` makes it exit 2 when neither `codegraph` nor `cbm` is found. `--codegraph-bin`, `--cbm-bin` and `--pyright-bin` check a binary at another path. `overlays` says whether the optional [pyright overlay](#optional-pyright-for-python) can run, and if not, why; it does not change the exit code:
 
 ```text
 $ cbe graph setup --check
@@ -64,7 +64,7 @@ $ cbe graph setup --check
     "cbm": {"available": true, "version": "codebase-memory-mcp 0.12.1"},
     "ast": {"available": true, "version": "tree-sitter-fallback/1"}
   },
-  "overlays": {},
+  "overlays": {"pyright": {"available": true}},
   "missing": []
 }
 ```
@@ -75,6 +75,17 @@ What a missing backend costs:
 - **A named backend that is missing:** `--backend codegraph` (or `cbm`) exits 2 with `requested graph backend 'codegraph' is not available in this environment`; it does not fall back.
 
 On one small Python repository (`responses`, 4 source files) the three backends gave, by edge kind: codegraph 531 calls, 11 imports, 329 contains, 52 references, 3 extends (1.3 s); codebase-memory-mcp 150 calls, 0 imports, 45 contains, 123 references, 7 extends (5.0 s); `ast` 221 calls, 1 import (0.5 s).
+
+### Optional: pyright for Python
+
+`cbe graph build REPO --output GRAPH --overlay pyright` refines the graph of a Python repository. codegraph links names by spelling and imports, so it misses most type annotations and many methods and properties, and it can pick the wrong one of two methods with the same name. The overlay asks pyright's language server where each such name is defined. Where pyright names a symbol of the graph, its answer replaces the backend's edges for that name on that line; where it has none (a test argument without a type, for example), the backend's edge stays. It is off by default.
+
+- **Install:** `npm install -g pyright` (needs Node.js; tested with pyright 1.1.414). CBE looks at `--pyright-bin PATH` only when it is given, else at `CBE_PYRIGHT_BIN`, then at `pyright-langserver` on `PATH`.
+- **The repository is only read.** Its dependencies need not be installed, and installed packages are not looked at, so the edges do not depend on what is installed on the machine.
+- **When it cannot run,** the graph is written without it: the command prints a warning that says why and exits 0, the graph has the diagnostic `overlay_unavailable` or `overlay_failed`, and `backend.overlay_sources` is empty.
+- **Limits:** Python only. It adds edges, not nodes, so a name the backend has no node for (a `type X = ...` alias, an instance attribute) gets no edge.
+
+On flask, pint and tox, 163 of 168 cross-file references that one person had marked by hand in 48 sampled functions were in the graph with the overlay, against 81 without it, and none of the edges it had in those functions was wrong. Other repositories can differ.
 
 ## Generate and query code graphs
 
@@ -92,7 +103,7 @@ cbe context build /absolute/path/to/repo \
   --graph /absolute/path/to/graph.json --output /absolute/path/to/context.json
 ```
 
-`graph build` options: `--backend auto|codegraph|cbm|ast` (default `auto`); `--codegraph-bin PATH` and `--cbm-bin PATH`; `--language NAME` (repeatable) to limit the languages; `--full` to rebuild the backend's index instead of syncing it (for codegraph it deletes `.codegraph/` first); `--timeout SECONDS` for the backend run (default 300); `--header-language c|cpp` for `.h` files. It prints a compact result (backend, file, node and edge counts, the `quality` audit, capabilities and diagnostics); the full graph is in the output file. A backend failure keeps its cause in the diagnostics, prints a line to stderr and exits 2.
+`graph build` options: `--backend auto|codegraph|cbm|ast` (default `auto`); `--codegraph-bin PATH` and `--cbm-bin PATH`; `--overlay pyright` and `--pyright-bin PATH` ([optional](#optional-pyright-for-python)); `--language NAME` (repeatable) to limit the languages; `--full` to rebuild the backend's index instead of syncing it (for codegraph it deletes `.codegraph/` first); `--timeout SECONDS` for the backend run (default 300); `--header-language c|cpp` for `.h` files. It prints a compact result (backend, file, node and edge counts, the `quality` audit, capabilities and diagnostics); the full graph is in the output file. A backend failure keeps its cause in the diagnostics, prints a line to stderr and exits 2.
 
 codegraph keeps its index in `.codegraph/` at the repository root; it writes its own `.gitignore` there, so `git status` stays clean. CBE runs both external backends with a reduced environment (`PATH`, `HOME`, locale and temporary-directory variables) and with codegraph's telemetry off (`CODEGRAPH_TELEMETRY=0`, `DO_NOT_TRACK=1`). Backend-native IDs are never stored: every node gets a CBE `canonical_key` from its path, kind and qualified name, so the same symbol has the same key whichever backend indexed it.
 
