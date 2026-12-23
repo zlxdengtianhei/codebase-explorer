@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -30,7 +32,7 @@ TEST = "test_it.py::function::"
 
 #: Answers a definition request from ``answers.json``: {"file:line:name": [file, line, name]}.
 SERVER = '''#!{python}
-import json, sys
+import json, os, signal, subprocess, sys, time
 from pathlib import Path
 from urllib.parse import unquote
 here = Path(__file__).parent
@@ -47,6 +49,19 @@ while True:
     message = json.loads(sys.stdin.buffer.read(size))
     method, params = message.get("method"), message.get("params")
     print(json.dumps(message), file=log, flush=True)
+    if method and method == answers.get("at"):
+        (here / "pids").write_text(json.dumps([os.getpid(), *([subprocess.Popen(["sleep", "60"]).pid] if "child" in answers else [])]))
+        if "raw" in answers:
+            sys.stdout.buffer.write(answers["raw"].encode()); sys.stdout.buffer.flush()
+        elif "say" in answers:
+            send(answers["say"])
+        elif "reply" in answers:
+            send({{"id": message["id"], "result": answers["reply"]}})
+            continue
+        if "exit" in answers:
+            sys.exit(3)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN) if "stubborn" in answers else None
+        time.sleep(60)
     if method == "initialize":
         root = params["rootUri"]
         send({{"id": 77, "method": "workspace/configuration", "params": {{"items": [{{"section": "python"}}]}}}})
@@ -230,6 +245,92 @@ def test_setup_reports_the_overlay(tmp_path: Path, server, capsys) -> None:
         cli.main(["graph", "setup", "--pyright-bin", str(binary)])
         row = json.loads(capsys.readouterr().out)["overlays"]["pyright"]
         assert row["available"] is available and ("npm install" in row.get("reason", "")) is not available
+
+
+def _gone(pid: int) -> bool:
+    """No process of that number, and no zombie either; a killed grandchild is reaped by init a moment later."""
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.fixture
+def short(monkeypatch) -> list[subprocess.Popen]:
+    """Short limits, and every server the layer starts."""
+    monkeypatch.setattr(pyright_overlay, "SILENCE_LIMIT", 1)
+    monkeypatch.setattr(pyright_overlay, "CLOSE_LIMIT", 0.3, raising=False)
+    started, real = [], subprocess.Popen
+
+    def popen(command, *args, **kwargs):
+        process = real(command, *args, **kwargs)
+        if "--stdio" in command:
+            started.append(process)
+        return process
+    monkeypatch.setattr(pyright_overlay.subprocess, "Popen", popen)
+    return started
+
+
+STAGES = ["initialize", "textDocument/definition"]
+
+
+@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("how", [{}, {"stubborn": 1}, {"child": 1}, {"exit": 1}, {"exit": 1, "child": 1}],
+                         ids=lambda how: "+".join(how) or "hangs")
+def test_no_process_outlives_a_server_that_hangs_or_dies(repo, tmp_path, server, short, capsys, stage, how) -> None:
+    binary = server({"at": stage, **how})
+    code, _, graph, err = _build(repo, tmp_path, capsys, "--overlay", "pyright", "--pyright-bin", str(binary))
+    pids = json.loads((binary.parent / "pids").read_text())
+    assert [process.pid for process in short] == pids[:1] and short[0].returncode is not None
+    assert all(map(_gone, pids)) and short[0].stdin.closed and short[0].stdout.closed
+    assert code == 0 and graph["nodes"] and [row["code"] for row in graph["diagnostics"]] == ["overlay_failed"]
+    # a child keeps the output open, so the end of the server shows as silence
+    assert ("stopped early" if how == {"exit": 1} else "gave no answer for 1 s") in err
+
+
+def test_a_server_that_stops_reading_is_ended_too(repo, tmp_path, server, short, capsys) -> None:
+    """A file larger than the pipe: what is sent would wait for ever for somebody to read it."""
+    (repo / "test_it.py").write_text(FILES["test_it.py"] + "# " + "x" * 2_000_000, encoding="utf-8")
+    binary = server({"at": "initialized"})
+    code, _, graph, err = _build(repo, tmp_path, capsys, "--overlay", "pyright", "--pyright-bin", str(binary))
+    assert code == 0 and graph["nodes"] and "gave no answer for 1 s" in err and _gone(short[0].pid)
+
+
+def test_an_interrupt_ends_the_server(repo, server, short, monkeypatch) -> None:
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(pyright_overlay._Server, "ask", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        PyrightOverlay(server(RUN)).overlay(_base(repo), repo)
+    assert _gone(short[0].pid)
+
+
+SAID = [{"say": {"result_without_id": 1}}, {"say": {"id": None, "error": {"code": -32700}}}, {"say": {"id": 99}},
+        {"say": {"id": [0]}}, {"say": [1, 2]}, {"say": "text"}, {"say": 5}, {"raw": "garbage\r\n\r\n"},
+        {"raw": "Content-Length: 4\r\n\r\n{{{{"}, {"raw": "Content-Length: many\r\n\r\n{}"},
+        {"raw": "Content-Length: 99999999999999999999\r\n\r\n{}"}]
+LOCATED = [{"reply": value} for value in (
+    5, "x", [5], [{"uri": 1}], {"uri": "file:///x"}, [{"uri": "file:///x", "range": {"start": {"line": -1, "character": 0}}}],
+    [{"uri": "file:///x", "range": {"start": {"line": "1", "character": 0}}}],
+    [{"uri": "file://[", "range": {"start": {"line": 1, "character": 0}}}])]
+
+
+@pytest.mark.parametrize("stage, how", [*((stage, how) for stage in STAGES for how in SAID), *((STAGES[1], how) for how in LOCATED)])
+def test_an_answer_that_breaks_the_protocol_leaves_the_base_graph(repo, tmp_path, server, short, capsys, stage, how) -> None:
+    binary = server({"at": stage, **how})
+    code, printed, graph, err = _build(repo, tmp_path, capsys, "--overlay", "pyright", "--pyright-bin", str(binary))
+    assert code == 0 and graph["nodes"] and printed["backend"]["overlay_sources"] == []
+    assert "the graph was built without the pyright overlay: pyright-langserver sent " in err and _gone(short[0].pid)
+
+
+def test_a_place_past_the_end_of_its_file_is_no_symbol(repo) -> None:
+    symbols = pyright_overlay._Symbols(_base(repo), repo)
+    for line, character in ((999, 0), (0, 999)):
+        place = {"uri": (repo / "app.py").as_uri(), "range": {"start": {"line": line, "character": character}}}
+        assert symbols.defined_at(place) is None and symbols.alias_at(place) is None
 
 
 @pytest.mark.parametrize("name", ["dir$(touch PWNED)", "dir`touch PWNED`", "$HOME", "a \"b\" 'c' {d}"])

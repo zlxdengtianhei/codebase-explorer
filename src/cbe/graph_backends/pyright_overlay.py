@@ -17,6 +17,7 @@ import queue
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,8 @@ INSTALL_HINT = ("install it with `npm install -g pyright` (needs Node.js), or gi
                 "or CBE_PYRIGHT_BIN")
 #: Seconds without any answer after which the server counts as stuck.
 SILENCE_LIMIT = 120
+#: Seconds the server gets to end by itself, and then to end when told to, before it is killed.
+CLOSE_LIMIT = 5
 _IMPORTS = frozenset({"import_statement", "import_from_statement", "future_import_statement"})
 _NAMED = frozenset({"function_definition", "class_definition", "keyword_argument", "default_parameter",
                     "typed_default_parameter"})
@@ -115,8 +118,24 @@ def _sites(source: bytes, wanted: set[str]) -> list[_Site]:
     return sorted(sites, key=lambda site: (site.line, site.character))
 
 
+def _broken(what: object) -> GraphBackendError:
+    return GraphBackendError(f"pyright-langserver sent {what}", backend="pyright")
+
+
+def _locations(found: Any) -> list[dict]:
+    """The locations in the answer to a definition request; anything else is an error of the server."""
+    locations = [found] if isinstance(found, dict) else [] if found is None else found
+    for location in locations if isinstance(locations, list) else [locations]:
+        match location:
+            case {"uri": str(), "range": {"start": {"line": int(line), "character": int(character)}}} if min(line, character) >= 0:
+                continue
+        raise _broken(f"something that is no location: {str(location)[:80]}")
+    return locations
+
+
 class _Server:
-    """A language server on stdio. Only the calling thread writes; a second thread reads."""
+    """A language server on stdio. One thread writes and one reads, so the calling thread never waits longer
+    than ``SILENCE_LIMIT``. Whatever ends the work, ``close`` leaves no process behind."""
 
     def __init__(self, binary: Path, root: Path, scratch: Path):
         (scratch / "site").mkdir()
@@ -127,38 +146,50 @@ class _Server:
         interpreter.chmod(0o755)
         self._settings = {"python": {"pythonPath": str(interpreter)},
                           "python.analysis": {"typeCheckingMode": "off", "diagnosticMode": "openFilesOnly"}}
-        self._process = subprocess.Popen([str(binary), "--stdio"], cwd=scratch, stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                         env={key: os.environ[key] for key in _SAFE_ENV_KEYS if key in os.environ})
-        self._inbox: queue.Queue = queue.Queue()
+        self._inbox: queue.Queue = queue.Queue()  # messages, then None or what was wrong with the output
+        self._outbox: queue.Queue = queue.Queue()  # messages, then None
         self._open: set[str] = set()
-        threading.Thread(target=self._read, daemon=True).start()
-        folder = {"uri": root.as_uri(), "name": root.name}
-        self.ask("initialize", [{
-            "processId": os.getpid(), "rootUri": folder["uri"], "workspaceFolders": [folder],
-            "capabilities": {"workspace": {"configuration": True, "workspaceFolders": True}}}])
-        self.send(method="initialized", params={})
+        # In a process group of its own: some installs of pyright are a script that starts the server.
+        self._process = subprocess.Popen([str(binary), "--stdio"], cwd=scratch, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+                                         env={key: os.environ[key] for key in _SAFE_ENV_KEYS if key in os.environ})
+        self._threads = [threading.Thread(target=work, daemon=True) for work in (self._read, self._write)]
+        try:
+            for thread in self._threads:
+                thread.start()
+            folder = {"uri": root.as_uri(), "name": root.name}
+            self.ask("initialize", [{
+                "processId": os.getpid(), "rootUri": folder["uri"], "workspaceFolders": [folder],
+                "capabilities": {"workspace": {"configuration": True, "workspaceFolders": True}}}])
+            self.send(method="initialized", params={})
+        except BaseException:
+            self.close()
+            raise
 
     def _read(self) -> None:
-        stream, message = self._process.stdout, None
+        end = None
         try:
-            while True:
-                size = 0
-                while (header := stream.readline()).strip():
-                    if header.lower().startswith(b"content-length:"):
-                        size = int(header.split(b":")[1])
-                if not header:
-                    break
-                message = json.loads(stream.read(size))
-                self._inbox.put(message)
-        except (OSError, ValueError):
-            pass
-        self._inbox.put(None)
+            with self._process.stdout as stream:
+                while True:
+                    size = 0
+                    while (header := stream.readline()).strip():
+                        if header.lower().startswith(b"content-length:"):
+                            size = int(header.split(b":")[1])
+                    if not header:
+                        break
+                    self._inbox.put(json.loads(stream.read(size)))
+        except Exception as exc:  # any: the output is not ours, and ``ask`` raises what is put here
+            end = exc
+        self._inbox.put(end)
+
+    def _write(self) -> None:
+        with contextlib.suppress(OSError), self._process.stdin as stream:  # it ended; ``_read`` sees that too
+            while (body := self._outbox.get()) is not None:
+                stream.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+                stream.flush()
 
     def send(self, **message: Any) -> None:
-        body = json.dumps({"jsonrpc": "2.0", **message}).encode()
-        self._process.stdin.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
-        self._process.stdin.flush()
+        self._outbox.put(json.dumps({"jsonrpc": "2.0", **message}).encode())
 
     def ask(self, method: str, requests: list[dict]) -> list[Any]:
         """Send all requests, then return their results in the same order (None for an error)."""
@@ -166,15 +197,22 @@ class _Server:
             self.send(id=number, method=method, params=params)
         results: dict[int, Any] = {}
         while len(results) < len(requests):
-            message = self._inbox.get(timeout=SILENCE_LIMIT)
-            if message is None:
-                raise EOFError
-            if "method" not in message:
-                results[message["id"]] = message.get("result")
-            elif "id" in message:  # the server asks for its settings, or for something we need not answer
-                items = (message.get("params") or {}).get("items") or []
-                self.send(id=message["id"], result=[self._settings.get(item.get("section"), {}) for item in items]
-                          if message["method"] == "workspace/configuration" else None)
+            match self._inbox.get(timeout=SILENCE_LIMIT):
+                case None:
+                    raise EOFError
+                case Exception() as exc:
+                    raise _broken(f"output that is not JSON-RPC ({exc})") from exc
+                case {"method": "workspace/configuration", "id": number, "params": {"items": [*items]}}:
+                    self.send(id=number, result=[self._settings.get(str(item.get("section")), {}) if isinstance(item, dict)
+                                                 else {} for item in items])
+                case {"method": _, "id": number}:  # a request that needs no real answer
+                    self.send(id=number, result=None)
+                case {"method": _}:
+                    pass
+                case {"id": int(number), **rest} if 0 <= number < len(requests) and number not in results:
+                    results[number] = rest.get("result")
+                case message:
+                    raise _broken(f"an answer to nothing that was asked: {str(message)[:80]}")
         return [results[number] for number in range(len(requests))]
 
     def definitions(self, uri: str, text: bytes, positions: list[tuple[int, int]]) -> list[list[dict]]:
@@ -183,22 +221,29 @@ class _Server:
             self._open.add(uri)
             self.send(method="textDocument/didOpen", params={"textDocument": {
                 "uri": uri, "languageId": "python", "version": 1, "text": text.decode("utf-8", "replace")}})
-        results = self.ask("textDocument/definition", [
+        return [_locations(found) for found in self.ask("textDocument/definition", [
             {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}
-            for line, character in positions])
-        return [[found] if isinstance(found, dict) else found or [] for found in results]
+            for line, character in positions])]
+
+    def _signal(self, number: int) -> None:
+        with contextlib.suppress(OSError):  # nobody is left in the group
+            os.killpg(self._process.pid, number)
 
     def close(self) -> None:
-        with contextlib.suppress(OSError):
-            self.send(id=0, method="shutdown")
-            self.send(method="exit")
-        with contextlib.suppress(OSError):  # after a broken pipe, closing flushes into it once more
-            self._process.stdin.close()
-        try:
-            self._process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self._process.kill()
-            self._process.wait()
+        """End the server and what it started, whatever state it is in, and wait until it is gone."""
+        self.send(id=0, method="shutdown")
+        self.send(method="exit")
+        self._outbox.put(None)
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                self._process.wait(timeout=CLOSE_LIMIT)
+                break
+            except subprocess.TimeoutExpired:
+                self._signal(number)
+        self._process.wait()
+        self._signal(signal.SIGKILL)  # a process it started can outlive it and hold the pipes open
+        for thread in self._threads:  # each closes its own pipe
+            thread.join(CLOSE_LIMIT)
 
 
 class _Symbols:
@@ -229,11 +274,13 @@ class _Symbols:
     def place(self, location: dict) -> tuple[str, int, str, str] | None:
         """A location the server gave, if it is in the graph's files: file, line, what precedes the name, the rest."""
         from urllib.request import url2pathname  # here only: it loads an HTTP client, and no lookup needs one
-        path = Path(url2pathname(urlparse(location["uri"]).path))
-        rel = path.relative_to(self.root).as_posix() if path.is_relative_to(self.root) else ""
-        if rel not in self.lines:
+        try:
+            path = Path(url2pathname(urlparse(location["uri"]).path))
+        except ValueError as exc:
+            raise _broken(f"a location that is no URI: {location['uri'][:80]}") from exc
+        rel, start = path.relative_to(self.root).as_posix() if path.is_relative_to(self.root) else "", location["range"]["start"]
+        if start["line"] >= len(self.lines.get(rel, ())):
             return None
-        start = location["range"]["start"]
         line = self.lines[rel][start["line"]].decode("utf-8", "replace").encode("utf-16-le")
         cut = 2 * start["character"]
         return rel, start["line"] + 1, *(part.decode("utf-16-le", "replace") for part in (line[:cut], line[cut:]))
