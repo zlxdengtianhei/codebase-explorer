@@ -271,11 +271,6 @@ def build_parser() -> argparse.ArgumentParser:
                                  "are; with --resume, add the pass to an existing run; off unless given")
     _build_facts_option(generate_p, on_resume=True)
     _explain_tests_option(generate_p)
-    generate_p.add_argument("--page-briefs", action="store_true",
-                            help="after the run, write a short 'How it works' section per page (the flow "
-                                 "across its units from the call graph, key values and conditions with line "
-                                 "numbers) and the main flows on INDEX.md; grouping and page boundaries stay "
-                                 "as they are; with --resume, add the pass to an existing run; off unless given")
     generate_p.add_argument("--groups", choices=("layers", "files"), default=None,
                             help="files: pages follow the repository's folders and files (a big folder is a "
                                  "section, a big file a page with its classes as headings) and the model writes "
@@ -609,8 +604,7 @@ def main(argv: list[str] | None = None) -> int:
                              resume=args.resume, graph_path=args.graph, build_tokens=args.build_page,
                              api_base_url=args.base_url, api_key_env=args.api_key_env, update_from=args.update,
                              explain_depth=args.explain_depth,
-                             build_facts=_facts_wanted(args), page_briefs=args.page_briefs,
-                             groups=args.groups, explain_tests=args.explain_tests)
+                             build_facts=_facts_wanted(args), groups=args.groups, explain_tests=args.explain_tests)
             print(json.dumps(value, ensure_ascii=False, indent=2))
             # 3 means docs were rendered but some tasks are still pending.
             return 0 if value.get("status") == "complete" else 3

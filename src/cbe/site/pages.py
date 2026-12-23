@@ -2,8 +2,8 @@
 
 Every page carries the same sidebar (search, the overview link, every section and page, test
 sections folded), a Where line back up the tree, and its body. Text is the run's: node titles,
-capabilities and summaries, unit explanations in the pages' own wording (``docs``), the page
-briefs and main flows when the run has them. No text is written here.
+capabilities and summaries, unit explanations in the pages' own wording (``docs``), and the
+cited overviews of a ``--groups files`` run. No text is written here.
 """
 
 from __future__ import annotations
@@ -24,8 +24,6 @@ FILES_SHOWN = 6
 class SiteText:
     project: str
     overview: str            # Markdown, from INDEX.md
-    briefs: dict[str, str]   # node -> "How it works"
-    flows: list[dict]        # [{name, text with [[node]] links}]
     build: str               # BUILD.md, or ""
     skipped: str             # SKIPPED_TESTS.md, or ""
     short_names: dict[str, str]
@@ -90,7 +88,7 @@ class Pages:
         out = ['<div class="pf-search"><label for="q">Find a unit, file or page by name</label>'
                '<input id="q" type="search" placeholder="a function, class or file name" autocomplete="off">'
                '<ol id="hits" class="pf-hits"></ol></div>',
-               f'<p class="pf-nav-home">{self.link(plan.root, from_root, "Overview and main flows", current)}</p>']
+               f'<p class="pf-nav-home">{self.link(plan.root, from_root, "Overview", current)}</p>']
         if plan.kind[plan.root] == "root":
             out.append(self._nav_children(plan.root, current, from_root))
         return "".join(out)
@@ -172,19 +170,13 @@ class Pages:
                        f'{inline(docs.literal_links(node["why"].strip()))}</p>')
         return "".join(out)
 
-    def prose(self, nid: str, from_root: bool, brief_heading: int | None) -> str:
+    def prose(self, nid: str, from_root: bool, heading: int | None) -> str:
         node, out = self.plan.nodes[nid], []
         if node.get("fg"):
-            return self.files_prose(nid, from_root, brief_heading)
+            return self.files_prose(nid, from_root, heading)
         for key in ("capability", "summary"):
             if (node.get(key) or "").strip():
                 out.append(f"<p>{inline(docs.literal_links(node[key].strip()), self.md_href(from_root))}</p>")
-        brief = self.text.briefs.get(nid)
-        if brief:
-            if brief_heading:
-                out.append(f"<h{brief_heading}>How it works</h{brief_heading}><p>{inline(brief)}</p>")
-            else:
-                out.append(f"<p><strong>How it works.</strong> {inline(brief)}</p>")
         return "".join(out)
 
     def unit(self, uid: str, level: int) -> str:
@@ -202,14 +194,6 @@ class Pages:
     def entry(self) -> str:
         plan, href = self.plan, self.md_href(True)
         out = [f"<h1>{html.escape(self.text.project)}: code map</h1>", block(self.text.overview, href)]
-        if self.text.flows:
-            out.append("<h2>Main flows</h2><ul>")
-            for row in self.text.flows:
-                text = re.sub(r"\[\[([^\]]+)\]\]", lambda m: (
-                    f"[{docs.link_text(plan.title(m.group(1)))}]({plan.href(m.group(1), True)})"
-                    if m.group(1) in plan.nodes else m.group(1)), row.get("text") or "")
-                out.append(f"<li><strong>{html.escape(row.get('name') or '')}.</strong> {inline(text)}</li>")
-            out.append("</ul>")
         out.append('<h2>Map</h2><p>Every page below is one click from here and from the sidebar. '
                    'Numbers stay the same between renders of the same tree.</p>')
         if plan.kind[plan.root] == "root":

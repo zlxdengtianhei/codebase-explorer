@@ -46,20 +46,10 @@ OVERVIEW_CAPABILITY_MAX_TOKENS = 45  # 30 words * 1.4167 P50 tok/word = 42.5
 SECTION_OVERVIEW_MAX_TOKENS = 185    # 120 words * 1.5333 P50 tok/word = 184.0
 REPO_OVERVIEW_MAX_TOKENS = 230       # 150 words * 1.5333 P50 tok/word = 230.0
 
-# --- Page briefs & main flows (page_briefs.py) ---
-BRIEF_ENTRY_MAX_TOKENS = 800         # 80 numbered lines * 10 tok/line
-BRIEF_PAGE_SOURCE_MAX_TOKENS = 1_700 # 170 numbered lines * 10 tok/line
-BRIEF_FIELD_MAX_TOKENS = 700         # 70 numbered lines * 10 tok/line
-BRIEF_FIELD_LINE_MAX_TOKENS = 40     # 160 chars * 0.2470 P50 tok/char = 39.5
-BRIEF_SUMMARY_MAX_TOKENS = 32        # 140 chars * 0.2283 P75 tok/char = 32.0
-BRIEF_CALL_MAX_TOKENS = 4_000        # 16,000 prompt chars * 0.25 tok/char = 4,000
-BRIEF_MAX_TOKENS = 240               # 1,100 chars * 0.218 tok/char = 240
-BRIEF_MIN_TOKENS = 16                # 80 chars * 0.2113 P50 tok/char = 16.9
-FLOWS_MAX_TOKENS = 480               # 2,200 chars * 0.218 tok/char = 480
-FLOWS_OVERVIEW_MAX_TOKENS = 320      # 1,500 chars * 0.2120 tok/char = 318
-FLOWS_SNIPPET_MAX_TOKENS = 70        # 320 chars * 0.2120 tok/char = 67.8
-FLOW_ITEM_MAX_TOKENS = 130           # 600 chars * 0.2120 tok/char = 127.2
-FLOW_ITEM_MIN_TOKENS = 8             # 40 chars * 0.2120 tok/char = 8.5
+# --- Entry units of a page (page_entries.py) ---
+ENTRY_MAX_TOKENS = 800               # 80 numbered lines * 10 tok/line
+ENTRY_PAGE_MAX_TOKENS = 1_700        # 170 numbered lines * 10 tok/line
+ENTRY_FIELDS_MAX_TOKENS = 700        # 70 numbered lines * 10 tok/line
 
 # --- Explain-depth rewrites (deepen.py) ---
 DEEPEN_UNIT_MAX_TOKENS = 1_600       # 160 numbered lines * 10 tok/line

@@ -59,8 +59,6 @@ LINKS_OVER_BUDGET = "links_over_budget"
 SECTIONED_GROUP = "sectioned_group_kept_whole"
 #: A page the explain-depth rewrites (``cbe.deepen``) pushed past the budget it was cut by.
 DEEPENED_OVER_BUDGET = "deepened_over_budget"
-#: A page its "How it works" brief (``cbe.page_briefs``) pushed past the budget it was cut by.
-BRIEFED_OVER_BUDGET = "briefed_over_budget"
 
 
 @dataclass(frozen=True)

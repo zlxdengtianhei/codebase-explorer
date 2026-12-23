@@ -178,7 +178,7 @@ def _csv_task(task_id: str, review: str) -> str:
 
 def _check_run_request(run_dir: Path, *, model: str, resume: bool, update_from: Path | None,
                        explain_depth: float | None = None, groups: str | None = None,
-                       page_briefs: bool = False, explain_tests: bool = False) -> None:
+                       explain_tests: bool = False) -> None:
     """Refuse a run that cannot start: no model, a run directory that does not fit the request,
     or an explain-depth share out of range."""
     if not model:
@@ -196,8 +196,6 @@ def _check_run_request(run_dir: Path, *, model: str, resume: bool, update_from: 
         raise GenerateError("--update starts a new run; it cannot be combined with --resume")
     if groups is not None and groups not in GROUP_MODES:
         raise GenerateError(f"--groups takes one of {', '.join(GROUP_MODES)}")
-    if groups == "files" and page_briefs:
-        raise GenerateError("--groups files writes each page's overview itself; drop --page-briefs")
     if not resume and ((run_dir / "calls.csv").exists() or has_state):
         raise GenerateError("run directory already contains a run; pass --resume or choose a fresh run directory")
 
@@ -348,15 +346,13 @@ def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resu
 
 def _after_passes(run_dir: Path, *, model: str, config: Path, timeout: int, jobs: int,
                   overrides: dict[str, Any], effort: str | None, explain_depth: float | None,
-                  page_briefs: bool, forms: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+                  forms: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """The optional passes after a finished run; each re-renders the docs. Returns the run's
     summary after them and their own results.
 
     ``explain_depth`` (a share of all units, ``cbe.deepen``) runs first: the key units are
-    rewritten deeper. Off when ``None``. ``page_briefs`` (``cbe.page_briefs``) runs next: a
-    "How it works" section per page and the main flows on INDEX.md. Off unless set. With
-    ``resume=True`` on ``generate`` either pass is added to a finished run. ``forms`` (a
-    ``--groups files`` run, ``cbe.group_overview``) runs last: each page's name and overview, each
+    rewritten deeper. Off when ``None``; with ``resume=True`` on ``generate`` it is added to a
+    finished run. ``forms`` (a ``--groups files`` run, ``cbe.group_overview``) runs last: each page's name and overview, each
     section's and the repository's overview; answers already given are kept.
     """
     from cbe import host_run
@@ -368,12 +364,6 @@ def _after_passes(run_dir: Path, *, model: str, config: Path, timeout: int, jobs
             run_dir, invoke=invoke, model=model, config=config, timeout=timeout,
             overrides={**overrides, **task_overrides(model, "deepen", effort)} or None,
             share=explain_depth, jobs=jobs)
-        host_run.render(run_dir)
-    if page_briefs:
-        from cbe import page_briefs as briefs_pass
-        extra["page_briefs"] = briefs_pass.run(
-            run_dir, invoke=invoke, model=model, config=config, timeout=timeout,
-            overrides={**overrides, **task_overrides(model, "briefs", effort)} or None, jobs=jobs)
         host_run.render(run_dir)
     if forms:
         from cbe import group_overview
@@ -390,7 +380,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
              graph_path: Path | None = None, api_base_url: str | None = None,
              api_key_env: str | None = None, default_timeout: int = 360,
              build_tokens: int | None = None, update_from: Path | None = None,
-             explain_depth: float | None = None, build_facts: bool = False, page_briefs: bool = False,
+             explain_depth: float | None = None, build_facts: bool = False,
              groups: str | None = None, explain_tests: bool = False) -> dict[str, Any]:
     """Script driver: the shared run state, with each task as one tool-free completion.
 
@@ -406,8 +396,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     before the call is spent), and a per-call token check that rejects answers
     whose reported input is under half the embedded source.
 
-    ``explain_depth`` and ``page_briefs`` add the optional passes after the run (``_after_passes``).
-    ``explain_tests`` explains test code like the rest (``host_run.plan``); it is a choice of a new run.
+    ``explain_depth`` adds a pass after the run (``_after_passes``); ``explain_tests`` (``host_run.plan``) starts one.
     """
     from cbe import host_run
 
@@ -418,11 +407,10 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     if jobs < 1 or default_timeout < 1 or review not in host_run.REVIEW_MODES or (timeout is not None and timeout < 1):
         raise GenerateError("jobs and timeout must be positive; review must be none, sample, or all")
     _check_run_request(run_dir, model=model, resume=resume, update_from=update_from, explain_depth=explain_depth,
-                       groups=(groups := groups or _groups_of(update_from)), page_briefs=page_briefs, explain_tests=explain_tests)
+                       groups=(groups := groups or _groups_of(update_from)), explain_tests=explain_tests)
     config = _run_config(run_dir, config)
     settings = load_config(config, model)
-    # Keep the historical Python default (360) and CLI default (420), while
-    # distinguishing an explicit --timeout from a model/config default.
+    # The Python default (360) and the CLI default (420) stand behind an explicit --timeout or a config one.
     timeout = timeout if timeout is not None else settings.get("timeout", default_timeout)
     # Apply the CLI overrides in memory only: never copy a user config that
     # may carry an auth header into the run directory.
@@ -496,10 +484,10 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     if preflight is None:
         host_run.mark_partial(run_dir, *_delivery_problem(run_dir))
     result, extra = host_run.finish(run_dir), {}
-    if stopped is None and preflight is None and (explain_depth is not None or page_briefs or forms):
+    if stopped is None and preflight is None and (explain_depth is not None or forms):
         result, extra = _after_passes(run_dir, model=model, config=config, timeout=timeout, jobs=jobs,
                                       overrides=api_overrides, effort=chosen_effort,
-                                      explain_depth=explain_depth, page_briefs=page_briefs, forms=forms)
+                                      explain_depth=explain_depth, forms=forms)
         cost = usage.script_cost(run_dir, price=settings.get("price_per_million"))
     summary = _write_summary(run_dir, result, stopped=stopped, model=model, cost=cost,
                              wall_seconds=round(previous_wall + time.monotonic() - started, 3), extra=extra)

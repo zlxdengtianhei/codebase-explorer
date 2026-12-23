@@ -172,13 +172,13 @@ CBE 讲的是源码，而怎样安装、构建、接进框架、升到下一个�
 ```sh
 cbe host render --run-dir RUN --pages sections            # 子组都装代码的组放成一页，一组一节
 cbe generate /abs/repo --model MODEL --explain-depth      # 把关键单元重写，带值与条件
-cbe generate /abs/repo --model MODEL --page-briefs --build-facts   # 每页一节 "How it works"；BUILD.md 由程序读事实
+cbe generate /abs/repo --model MODEL --build-facts        # BUILD.md 由程序读事实，不调模型
 cbe ask --run-dir RUN 问题里的词                           # 一次给出最可能的几处和它们的代码
 ```
 
-每一项都要你给了才开；不开时，拿运行与查找和 4.0.1 逐字节比过，只差两处：`--pages wide` 每次渲染写入的渲染时刻，以及用法报错里的子命令列表（数目见变更记录）。`--pages sections`（以及先跑 `cbe host name-check` 的 `sections-checked`）只改渲染时怎样切页。`--explain-depth` 与 `--page-briefs` 是运行之后的加工，`generate --resume` 可以加到已有运行上，页的边界不变。`--build-facts`（试验）不调模型，从构建清单、CI 与变更记录里读事实写 `docs/BUILD.md`，与 `--build-page` 二选一。`cbe ask`（以及只列排序结果、不打代码的 `cbe ask --list`）是只读的查找；`find`、`query`、`source` 不变。细节见 [docs/reference.md](docs/reference.md)。
+每一项都要你给了才开；不开时，拿运行与查找和 4.0.1 逐字节比过，只差两处：`--pages wide` 每次渲染写入的渲染时刻，以及用法报错里的子命令列表（数目见变更记录）。`--pages sections`（以及先跑 `cbe host name-check` 的 `sections-checked`）只改渲染时怎样切页。`--explain-depth` 是运行之后的加工，`generate --resume` 可以加到已有运行上，页的边界不变。`--build-facts`（试验）不调模型，从构建清单、CI 与变更记录里读事实写 `docs/BUILD.md`，与 `--build-page` 二选一。`cbe ask`（以及只列排序结果、不打代码的 `cbe ask --list`）是只读的查找；`find`、`query`、`source` 不变。细节见 [docs/reference.md](docs/reference.md)。
 
-这几项都没进缺省，因为都没过量之前定的线；读数见[变更记录](CHANGELOG.md)。简要说：在 CodeWikiBench 上（4 个仓、两位判官、满分 100），`--page-briefs` 加 `--build-facts` 对不加的同一次运行是 +0.58 [−0.74, +1.91] 与 +3.53 [+0.92, +6.57]；同一批判官下对 CodeWiki 2.0 的差距从 −4.54 缩到 −2.48 [−4.22, −1.01]，缩小了、仍落后；这 4 个仓的生成花费是 1.16 倍（量过的 7 个仓合计 1.20 倍）。`--explain-depth` 与 `--pages sections` 和缺省分不出；`sections-checked` 比 `sections` 差；`cbe ask` 只在一组更大的改动里量过，那组改动没到它的 token 线。
+这几项都没进缺省，因为都没过量之前定的线；读数见[变更记录](CHANGELOG.md)。简要说：在 CodeWikiBench 上（4 个仓、两位判官、满分 100），`--build-facts` 加上 4.4 已删掉的 `--page-briefs`，对不加的同一次运行是 +0.58 [−0.74, +1.91] 与 +3.53 [+0.92, +6.57]；同一批判官下对 CodeWiki 2.0 的差距从 −4.54 缩到 −2.48 [−4.22, −1.01]，缩小了、仍落后；这 4 个仓的生成花费是 1.16 倍（量过的 7 个仓合计 1.20 倍）。`--explain-depth` 与 `--pages sections` 和缺省分不出；`sections-checked` 比 `sections` 差；`cbe ask` 只在一组更大的改动里量过，那组改动没到它的 token 线。
 
 ## 4.2 的可选项：给人看的 HTML 站、按目录与文件分页
 
@@ -189,7 +189,7 @@ cbe generate /abs/repo --model MODEL --groups files       # 页跟着目录与�
 
 `cbe site` 从跑完的运行生成给人看的静态 HTML 站：不调模型，只往 `--out` 里写，给 agent 读的 Markdown 页不变。左栏是完整目录，右栏是这一页调用到的页和调用它的页。两栏都能收起，浏览器记住你的选择；右栏缺省收起，竖屏或宽度不超过 760 px 时左栏也缺省收起。名字搜索覆盖页、单元、文件与 catalog 里的符号。
 
-`--groups files` 让页跟着仓库自己的目录与文件走，不再让模型给单元分组：大目录是一节，大文件是一页、里面的类作小标题，文件之间只在跨过去的调用很少时才切开。之后模型给每页起名、写概述；一句话里的出处全都对得上才印出来。运行里有这种分节与分页时，`cbe site` 就用它。要你给了才开，不能与 `--page-briefs` 一起用，`generate --resume --groups files` 可以把跑完的运行换过来。两项都不开时，运行、渲染与查找写出的字节和 4.1.1 相同，只差时钟与帮助文字（数目见变更记录）。在后续 11 仓 115 题（双读者）与 4 仓 320 句概述（20 句盲校）实测中，概述撑不住率相对基线的 95% 上界为 +5.625 个百分点（3.75% 对 1.875%），超过 +3 pp 门槛，因此 `--groups files` 维持缺省关。
+`--groups files` 让页跟着仓库自己的目录与文件走，不再让模型给单元分组：大目录是一节，大文件是一页、里面的类作小标题，文件之间只在跨过去的调用很少时才切开。之后模型给每页起名、写概述；一句话里的出处全都对得上才印出来。运行里有这种分节与分页时，`cbe site` 就用它。要你给了才开，`generate --resume --groups files` 可以把跑完的运行换过来。两项都不开时，运行、渲染与查找写出的字节和 4.1.1 相同，只差时钟与帮助文字（数目见变更记录）。在后续 11 仓 115 题（双读者）与 4 仓 320 句概述（20 句盲校）实测中，概述撑不住率相对基线的 95% 上界为 +5.625 个百分点（3.75% 对 1.875%），超过 +3 pp 门槛，因此 `--groups files` 维持缺省关。
 
 ## 成本
 

@@ -205,10 +205,7 @@ def _fake(prompts: list):
 
     def fake_invoke(**kwargs):
         prompts.append((kwargs["task"], kwargs["prompt"]))
-        from test_page_briefs import _answer as _briefs_answer
-
         value = (_forms_answer(kwargs["prompt"]) if kwargs["task"].startswith("forms_")
-                 else _briefs_answer(kwargs["prompt"]) if kwargs["task"].startswith("briefs_")
                  else _semantic_answer(kwargs["prompt"]))
         from cbe.api_completion import _csv_row
         _csv_row(kwargs["csv_path"], {"task": kwargs["task"], "attempt": kwargs["attempt"], "input_tokens": 200,
@@ -334,15 +331,9 @@ def test_off_writes_the_same_bytes_as_before(tmp_path, monkeypatch) -> None:
 
 
 def test_resume_switches_a_finished_layer_run_to_folder_pages_without_reading_again(tmp_path, monkeypatch) -> None:
-    from cbe import page_briefs
-
     monkeypatch.setattr(file_groups, "PAGE_MAX", 60)
-    monkeypatch.setattr(page_briefs, "MIN_UNITS", 1)
     repo, run_dir, _result, prompts = _run(tmp_path, monkeypatch)
     assert any(t.startswith("layer_") for t, _ in prompts)
-    prompts.clear()
-    briefs = generator.generate(repo, run_dir, model="example/model", jobs=1, resume=True, page_briefs=True)
-    assert briefs["page_briefs"]["briefed"] >= 1
     prompts.clear()
     again = generator.generate(repo, run_dir, model="example/model", jobs=1, resume=True, groups="files")
     assert again["status"] == "complete" and again["groups_files"]["written"] >= 1
@@ -350,6 +341,6 @@ def test_resume_switches_a_finished_layer_run_to_folder_pages_without_reading_ag
     catalog = json.loads((run_dir / "catalog.json").read_text())
     assert catalog["pages"]["mode"] == "files"
     docs = "".join(v.decode("utf-8") for v in _docs(run_dir).values())
-    assert "OV-1:" in docs and "How it works" not in docs and "Main flows" not in docs
+    assert "OV-1:" in docs
     state = json.loads((run_dir / "host" / "state.json").read_text())
     assert state["groups"]["mode"] == "files" and state["verify"]["ok"]

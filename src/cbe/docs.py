@@ -261,13 +261,7 @@ def page_text(prep: _RenderPrep, root: str, members: tuple[str, ...] = ()) -> st
                 lines.append(f"- [{link_text(kid_node.get('title') or kid)}]({kid}.md)"
                              + (f" — {capability}" if capability else ""))
             lines.append("")
-        own = _unit_lines(prep, nid)
-        brief = (getattr(prep, "briefs", None) or {}).get(root) if not level else None
-        if brief:  # a catalog query passes a lighter stand-in for the render state
-            lines += ["## How it works", "", literal_links(brief), ""]
-            if own:
-                lines += ["## Units", ""]  # the root's units are not part of the brief's section
-        lines += own
+        lines += _unit_lines(prep, nid)
     return "\n".join(lines).strip() + "\n"
 
 
@@ -554,8 +548,6 @@ class _RenderPrep:
     pages: page_budget.PagePlan = None  # type: ignore[assignment]  # set by attach_pages
     layout: Any = None  # ``wide_pages.Layout`` when the page mode is ``wide``; set by attach_pages
     deepened: int = 0  # key units printed with their explain-depth rewrite; set by _apply_deepen
-    briefs: dict[str, str] = field(default_factory=dict)  # page root -> "How it works"; set by _apply_briefs
-    flows: str = ""  # INDEX.md "Main flows" section; set by _apply_briefs
     forms_index: str = ""  # INDEX.md overview of a --groups files run; set by _apply_forms
 
     def name_of(self, uid: str) -> str:
@@ -748,25 +740,6 @@ def _recount_pages(prep: _RenderPrep, reason_over: str) -> None:
     prep.pages = page_budget.PagePlan(mode=plan.mode, budget=plan.budget, pages=pages, root_of=plan.root_of)
 
 
-def _apply_briefs(prep: _RenderPrep) -> None:
-    """Print the page briefs (``cbe.page_briefs``): a "How it works" section under each briefed
-    page's title, and the main flows on INDEX.md.
-
-    Applied after the page plan is cut, like ``_apply_deepen``; a brief whose page is no longer
-    a page root is not printed. The wide layout prints no briefs."""
-    from cbe import page_briefs
-
-    if prep.layout is not None or prep.pages.mode == "files":
-        return  # the wide layout prints no briefs; a --groups files page has its own overview
-    roots = {page.root for page in prep.pages.pages}
-    prep.briefs = {root: text for root, text in page_briefs.briefs(prep.run_dir).items() if root in roots}
-    prep.flows = page_briefs.flows_markdown(
-        prep.run_dir, title_of=lambda nid: link_text(str((prep.nodes.get(nid) or {}).get("title") or nid)),
-        href_of=lambda nid: f"nodes/{nid}.md", known=roots) if prep.briefs else ""
-    if prep.briefs:
-        _recount_pages(prep, page_budget.BRIEFED_OVER_BUDGET)
-
-
 def _write_node_pages(prep: _RenderPrep) -> None:
     """Write active node pages, persistent ``slug_map.json``, ``redirects.json`` and redirect stubs.
 
@@ -820,8 +793,6 @@ def _write_index(prep: _RenderPrep, build: bool = False) -> dict:
         repo=prep.source_root.name, nodes=prep.nodes, children=prep.children, roots=roots,
         overview=(prep.overview or {}).get("overview"), owner=prep.owner, name_of=prep.name_of,
         build=build, pages=prep.pages, overview_md=prep.forms_index)
-    if prep.flows and "\n## Modules\n" in index_text:
-        index_text = index_text.replace("\n## Modules\n", "\n" + prep.flows + "\n## Modules\n", 1)
     (prep.docs_dir / "INDEX.md").write_text(index_text, encoding="utf-8")
     return index_meta
 
@@ -962,10 +933,6 @@ def _write_run(prep: _RenderPrep) -> None:
         over = plan.over_budget
         run_lines += [f"- Pages over the budget: {len(over)}" + "".join(
             f"; `{page.root}` {page.tokens:,} tokens ({page.over_budget})" for page in over[:8])]
-    if prep.briefs:
-        run_lines += [f"- Page briefs: {len(prep.briefs)} page(s) carry a \"How it works\" section "
-                      "(the flow across their units, values and conditions with line numbers; "
-                      "`host/briefs.json`)" + ("; INDEX.md has the main flows" if prep.flows else "")]
     if prep.deepened:
         run_lines += [f"- Explain depth: {prep.deepened} key unit(s) printed with a deeper rewrite "
                       "(values, conditions and partners with line numbers; `host/deepen.json`), "
@@ -1141,7 +1108,6 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
     _apply_forms(prep)
     plan = attach_pages(prep, mode=pages, budget=page_budget_tokens)
     _apply_deepen(prep)
-    _apply_briefs(prep)
     if build_page is not None:
         (prep.docs_dir / "BUILD.md").write_text(build_page, encoding="utf-8")
     _write_node_pages(prep)

@@ -1,6 +1,6 @@
 """`cbe site`: the HTML reading site made from a finished run (off unless asked).
 
-A run rendered by ``docs.render`` (five levels, a test-only section, page briefs and a call
+A run rendered by ``docs.render`` (five levels, a test-only section and a call
 dependency added to its catalog) and the published flask example are turned into sites; the
 tests read the written HTML the way a browser would follow it."""
 from __future__ import annotations
@@ -63,6 +63,7 @@ def run(tmp_path: Path) -> Path:
         {"from": "t1s1p1x", "to": "t1s1p1", "count": 9, "containment": True}]
     (run / "catalog.json").write_text(json.dumps(catalog))
     (run / "host").mkdir(exist_ok=True)
+    # Left by `--page-briefs` of 4.1 to 4.3: read by nothing now, and in nobody's way.
     (run / "host" / "briefs.json").write_text(json.dumps({
         "schema": "cbe-briefs/1", "pages": {"t1s1p1": {"brief": "A call enters `f_t1s1p1_0` (L3)."}},
         "flows": [{"name": "Main path", "text": "Work enters [[t1s1p1]] and ends in [[gone]]."}]}))
@@ -122,7 +123,7 @@ def test_two_levels_under_the_top_groups_with_parts_inside_pages(run: Path, tmp_
     assert pages == sorted([f"t{t}s{s}" for t in (1, 2) for s in (1, 2)]
                            + [f"t{t}s{s}p{p}" for t in (1, 2) for s in (1, 2) for p in (1, 2)])
     page = (tmp_path / "site" / "pages" / "t1s1p1.html").read_text()
-    assert 'id="t1s1p1x"' in page and "<h2>How it works</h2>" in page
+    assert 'id="t1s1p1x"' in page and "How it works" not in page
     assert 'Where: <a href="../index.html">' in page and 'href="../index.html#t1">T1</a>' in page \
         and 'href="t1s1.html">1 T1S1</a>' in page
     assert "<h1>1.1 T1S1P1</h1>" in page
@@ -179,10 +180,10 @@ def test_calls_into_and_called_from_count_per_page(run: Path, tmp_path: Path) ->
     assert "2.1 T1S2P1</a> <span class=\"pf-num\">2 calls" in came and "9 calls" not in rail
 
 
-def test_main_flows_and_build_page(run: Path, tmp_path: Path) -> None:
+def test_the_entry_page_links_the_build_page_and_an_old_run_with_page_briefs_still_renders(run: Path, tmp_path: Path) -> None:
     build_site(run, tmp_path / "site", page_level=3)
     index = (tmp_path / "site" / "index.html").read_text()
-    assert '<a href="pages/t1s1p1.html">T1S1P1</a> and ends in gone.' in index
+    assert "Main flows" not in index
     assert "A five-level fixture for the site." in index and 'href="BUILD.html"' in index
     assert "<code>make</code>" in (tmp_path / "site" / "BUILD.html").read_text()
 

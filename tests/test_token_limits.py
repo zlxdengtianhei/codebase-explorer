@@ -10,7 +10,6 @@ from cbe import (
     group_overview,
     layers,
     limits,
-    page_briefs,
     source_context,
     treename,
 )
@@ -93,7 +92,7 @@ def test_layers_length_signals_use_tokens() -> None:
     assert all("tokens (soft signal" in f for f in flags if "length_signal:" in f)
 
 
-def test_deepen_and_page_briefs_and_ask_use_token_budgets() -> None:
+def test_deepen_and_ask_use_token_budgets() -> None:
     source = "\n".join(f"x_{i} = compute_something({i}, mode='fast')" for i in range(1, 51))
     text, used_tokens, shown = deepen._numbered(source, [[1, 50]], 80)
     assert text and used_tokens <= 80 and shown[0][0] == 1 and shown[0][1] < 50
@@ -104,7 +103,5 @@ def test_deepen_and_page_briefs_and_ask_use_token_budgets() -> None:
     assert kept and more > 0
     assert count_text_tokens("\n".join(kept)) <= 50
 
-    summary = page_briefs._summary({"explain": " ".join(f"detail_word_{i}" for i in range(50))})
-    assert count_text_tokens(summary) <= page_briefs.MAX_SUMMARY_TOKENS
     assert concrete_facts.MAX_TEXT_TOKENS == limits.CONCRETE_FACT_MAX_TOKENS
     assert ask.SLICE_TOKENS == limits.ASK_SLICE_MAX_TOKENS

@@ -321,9 +321,8 @@ def _plan_chunks(
     for decl in declarations:
         by_parent.setdefault(decl.parent_id, []).append(decl)
 
-    # Exclusive byte ranges: full span minus the spans of direct child
-    # declarations.  Union over all declarations equals the union of the
-    # top-level declaration spans (no duplication).
+    # Exclusive byte ranges: full span minus the spans of direct child declarations. Their
+    # union equals the union of the top-level declaration spans (no duplication).
     exclusive: dict[str, list[tuple[int, int]]] = {}
     for decl in declarations:
         holes = [(child.start_byte, child.end_byte) for child in by_parent.get(decl.symbol_id, ())]

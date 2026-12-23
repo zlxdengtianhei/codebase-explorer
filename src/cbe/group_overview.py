@@ -5,7 +5,7 @@ page and writes its overview. What it sees for a page is what generation already
 does not have to guess: every unit on the page in file and line order with the explanation
 already written for it (checked against the source when it was made), the calls into, out of
 and inside the page and the imports between its files (from the code graph), and the numbered
-source of the entry units (``page_briefs.entries``). A folder cut into several pages (a
+source of the entry units (``page_entries.entries``). A folder cut into several pages (a
 section) gets an overview from its pages' overviews, and the repository's overview on INDEX.md
 is written from the sections' (a parent is written from its children).
 
@@ -45,7 +45,7 @@ from cbe.limits import (
     TITLE_MAX_TOKENS,
     truncate_tokens,
 )
-from cbe.page_briefs import _is_test, call_edges, entries
+from cbe.page_entries import call_edges, entries, is_side_unit
 from cbe.records import summary_and_remainder
 
 SCHEMA = "cbe-forms/1"
@@ -228,7 +228,7 @@ class PageInput:
         for a, b in sorted(graph.edges):
             if a in inside and b in inside:
                 inner.append(f"{self.handle[a]} `{name(a)}` -> {self.handle[b]} `{name(b)}`")
-            elif b in inside and a in units and not _is_test(units[a]):
+            elif b in inside and a in units and not is_side_unit(units[a]):
                 came.append((graph.page_of.get(a, "?"), a, b))
             elif a in inside and b in units:
                 went.append((graph.page_of.get(b, "?"), a, b))

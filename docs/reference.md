@@ -314,23 +314,6 @@ units were rewritten, the calls are `deepen_N` rows in `calls.csv`, and `summary
 `explain_depth` entry. `cbe generate RUN_REPO --run-dir RUN --resume --explain-depth --model MODEL`
 adds the pass to an existing run.
 
-`--page-briefs` on `cbe generate` (off by default) adds one pass after the run renders. For each
-page with at least two non-test units the program gathers the page's units with their first
-sentences, the call chains among them and the calls that cross into and out of the page (call,
-reference and extends edges), and the numbered source of up to three entry units: units used from
-other pages, configuration-like types (shown as their field and constant lines), and public units
-that nothing calls or that sit in an entry-like file (`cli`, `main`, `index`, `api`, `__init__`).
-The model writes 3 to 6 sentences per page: what the part is for and the approach it follows, the
-flow across the units, and the key values and conditions cited `(L123)`; a citation outside the
-lines shown is removed. Small pages share a call (at most 3 pages). One last call writes 3 to 6
-main flows across pages for INDEX.md, linking pages as `[[page-id]]`; an id that is not a page is
-dropped. Briefs are stored in `host/briefs.json` and printed after the page boundary is cut, under
-`## How it works` (the root's own units follow under `## Units`), so groups, pages, anchors and URLs
-stay those of the run without the pass; `--pages wide` prints no briefs. The calls are `briefs_N`
-and `briefs_flows` rows in `calls.csv`; `summary.json` has a `page_briefs` entry and `RUN.md` says
-how many pages carry a brief. `cbe generate RUN_REPO --run-dir RUN --resume --page-briefs --model
-MODEL` adds the pass to an existing run.
-
 `--groups files` on `cbe generate` (off by default; the default is `--groups layers`) makes the
 pages follow the repository's own folders and files, and the model no longer groups the units:
 no `layer_N_K` or `overview` task is asked. A folder whose unit explanations fit 5,000 tokens is
@@ -357,7 +340,7 @@ source, so `--resume` asks only what has no answer and `--update` (which keeps t
 run it starts from) asks again only for the pages whose units, calls or source changed, then for
 the sections and the INDEX.md overview those answers change. `cbe generate RUN_REPO --run-dir RUN
 --resume --groups files --model MODEL` switches a finished run to these pages without reading
-the source again. It cannot be combined with `--page-briefs`; `--explain-depth` still applies. The
+the source again. `--explain-depth` still applies. The
 overview calls are `forms_<page>` rows in `calls.csv` and keep the model's own thinking setting.
 
 `--build-facts` (experimental, off unless given) is the program-only alternative to

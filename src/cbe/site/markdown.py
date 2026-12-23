@@ -1,7 +1,7 @@
 """The Markdown subset CBE writes, as HTML: headings, paragraphs, lists, fenced code, pipe tables,
 code spans, bold and links.
 
-CBE's own text (unit explanations, briefs, BUILD.md) uses only this subset, so the site needs no
+CBE's own text (unit explanations, overviews, BUILD.md) uses only this subset, so the site needs no
 Markdown dependency. Anything outside it prints as escaped text, never as raw HTML.
 """
 

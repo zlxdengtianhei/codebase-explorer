@@ -3,7 +3,7 @@
 Two levels of pages under the top groups (``plan``), a sidebar with every page and a name
 search, a Where line and calls-into / called-from on each page (``pages``). It reads only what
 the run already holds (catalog.json or catalog.json.gz, docs/INDEX.md, docs/BUILD.md,
-host/briefs.json) and writes only into ``--out``. No model call; the Markdown pages agents read
+docs/SKIPPED_TESTS.md) and writes only into ``--out``. No model call; the Markdown pages agents read
 are not touched.
 """
 
@@ -14,7 +14,7 @@ import re
 from importlib import resources
 from pathlib import Path
 
-from cbe import docs, page_briefs
+from cbe import docs
 from cbe.catalog_query import read_catalog_text
 from cbe.page_budget import DEFAULT_PAGE_BUDGET
 from cbe.site.pages import Pages, SiteText
@@ -32,12 +32,9 @@ def read_text(run_dir: Path, catalog: dict) -> SiteText:
     project = re.sub(r":\s*code map\s*$", "", title.lstrip("# ").strip()) or \
         Path(str((catalog.get("snapshot") or {}).get("repo") or run_dir.name)).name
     build, skipped = run_dir / "docs" / "BUILD.md", run_dir / "docs" / docs.SKIPPED_TESTS
-    by_files = any(isinstance(row, dict) and row.get("fg") for row in (catalog.get("nodes") or {}).values())
     return SiteText(
         project=project,
         overview=re.split(r"^## ", body, maxsplit=1, flags=re.MULTILINE)[0].strip(),
-        briefs={} if by_files else page_briefs.briefs(run_dir),
-        flows=[] if by_files else list(((page_briefs.load(run_dir) or {}).get("flows")) or []),
         build=build.read_text(encoding="utf-8") if build.is_file() else "",
         skipped=skipped.read_text(encoding="utf-8") if skipped.is_file() else "",
         short_names=catalog.get("short_names") or {},
@@ -52,7 +49,6 @@ def plan_site(catalog: dict, text: SiteText, budget: int, page_level: int | None
     def size_of(nid: str, uids: list[str]) -> int:
         node = nodes[nid]
         parts = [str(node.get(key) or "") for key in ("title", "capability", "summary")]
-        parts.append(text.briefs.get(nid, ""))
         parts += [docs._build_unit_block(uid, units, lambda u: text.short_names.get(u) or docs.short_name(u))
                   for uid in uids]
         return count_text_tokens("\n".join(parts))
@@ -133,7 +129,7 @@ def build_site(run_dir: Path, out: Path, *, budget: int = DEFAULT_PAGE_BUDGET,
             "pages": kinds.count("page"), "headings": kinds.count("heading"),
             "html_files": sum(rel.endswith(".html") for rel in files),
             "units": sum(len(plan.own_units(n)) for n in plan.nodes), "search_rows": len(index),
-            "test_sections_folded": len(plan.tests), "briefs": len(text.briefs), "flows": len(text.flows)}
+            "test_sections_folded": len(plan.tests)}
 
 
 def add_parser(sub) -> None:
