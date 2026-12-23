@@ -118,7 +118,8 @@ def _lookup_parsers(sub) -> None:
 
     query_p = sub.add_parser("query", help="Return explanation, live workspace source slice, fact check and 1-hop neighbors")
     _found_run_option(query_p)
-    query_p.add_argument("id_pos", nargs="?", metavar="ID")
+    query_p.add_argument("id_pos", nargs="*", metavar="ID", help="an ID, a name, or words: words print the likeliest "
+                         "entry and name the next few")
     query_p.add_argument("--id")
     query_p.add_argument("--repo", type=lambda value: Path(value).expanduser(), default=None,
                          help="live workspace repository path for AST source slicing (never falls back to frozen context.json)")
@@ -560,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {"find", "query", "ask"}:
         field = "id" if args.command == "query" else "term"
         positional, flagged = getattr(args, field + "_pos"), getattr(args, field)
-        if isinstance(positional, list):  # find and ask take several words, quoted or not
+        if isinstance(positional, list):  # several words, quoted or not
             positional = " ".join(positional) or None
         if positional is None and flagged is None:
             args.usage_parser.error(f"missing {field}")
@@ -661,7 +662,7 @@ def main(argv: list[str] | None = None) -> int:
             value = _host(args)
             print(json.dumps(value, ensure_ascii=False, indent=2))
             return 3 if args.host_command == "verify" and not value["ok"] else 0
-        from cbe.catalog_query import (find, find_text, no_match_text, node_units_text, query, query_text, source,
+        from cbe.catalog_query import (find_text, no_match_text, node_units_text, query, query_text, ranked, source,
                                        stale, stale_text)
 
         if args.command == "stale":
@@ -683,9 +684,12 @@ def main(argv: list[str] | None = None) -> int:
                                  slice_lines=max(args.lines, 1)), end="")
             return 0
         if args.command == "find":
-            results = find(args.run_dir, args.term, limit=args.limit)
+            found = ranked(args.run_dir, args.term, args.limit)
+            results = found["results"]
             if not results:
                 print(no_match_text(args.run_dir, args.term), file=sys.stderr)
+            elif found["partial"]:
+                print(f'cbe: no entry holds every word of "{args.term}"; these hold some of them', file=sys.stderr)
             print(json.dumps(results, ensure_ascii=False, indent=2) if args.json else find_text(results),
                   end="\n" if args.json else "")
             return 0

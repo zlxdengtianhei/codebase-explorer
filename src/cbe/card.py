@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from cbe.catalog_query import format_ranges, query_text
+from cbe.catalog_query import also_lines, format_ranges, query_text
 from cbe.tested import is_test_path
 
 CALLER_FILES, CALLERS_PER_FILE, SITES_PER_CALLER = 12, 4, 4
@@ -101,7 +101,7 @@ def brief_text(record: dict[str, Any]) -> str:
     code = "\n".join(piece.get("numbered_text") or "" for piece in record.get("live_source") or []).splitlines()
     kept = code[:CODE_LINES + 1]  # the first line names the place
     lines = [f"{record['id']} | {format_ranges(record.get('live_ranges') or record.get('ranges') or [])}",
-             *([said] if said else []), *_notes(record), *lists, *kept]
+             *([said] if said else []), *_notes(record), *lists, *also_lines(record), *kept]
     if len(code) > len(kept):
         lines.append(f"… {len(code) - len(kept)} more lines: cbe source --id {record['id']}")
     if not code:

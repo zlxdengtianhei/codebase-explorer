@@ -27,7 +27,7 @@ def test_find_is_a_bounded_locator_in_text_and_json(tmp_path, capsys):
     assert results[0]["matched_fields"] == ["explain"]
     assert full in catalog_query.query(run, uid)["explain"]
     assert catalog_query.find(run, "needle", limit=0) == []
-    assert catalog_query.find(run, "no such match") == []
+    assert catalog_query.find(run, "qqqq zzzz") == []
 
 
 def test_each_unit_locates_its_source_without_a_link_on_the_page(tmp_path):

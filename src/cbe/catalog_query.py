@@ -433,32 +433,48 @@ def find_ranked(run_dir: Path, term: str, limit: int = 25, *, catalog: dict[str,
     return {"results": rows[:max(limit, 0)], "total": len(rows), "folded": folded}
 
 
-def find(run_dir: Path, term: str, limit: int = 25) -> list[dict[str, Any]]:
-    """Locate matches; detailed evidence stays behind query.
+def ranked(run_dir: Path, term: str, limit: int, catalog: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``find_ranked``; when no entry holds every word, entries holding some words, by reciprocal rank."""
+    catalog = query_catalog(run_dir) if catalog is None else catalog
+    found = find_ranked(run_dir, term, limit=max(limit, 25), catalog=catalog)
+    words = [w for w in re.split(r"\s+", term.strip()) if w]
+    if found["results"] or len(words) < 2:
+        return {**found, "results": found["results"][:limit], "partial": False}
+    scores: dict[str, float] = {}
+    rows: dict[str, dict] = {}
+    for word in words:
+        for rank, row in enumerate(find_ranked(run_dir, word, limit=25, catalog=catalog)["results"]):
+            scores[row["id"]] = scores.get(row["id"], 0.0) + 1.0 / (rank + 3)
+            rows.setdefault(row["id"], row)
+    order = sorted(rows, key=lambda sid: -scores[sid])
+    return {"results": [rows[sid] for sid in order[:limit]], "total": len(order), "folded": 0, "partial": True}
 
-    A unit shows once: a match whose symbol belongs to a unit already listed (another
-    segment of the same class, a member folded into it) is left out."""
-    catalog = query_catalog(run_dir)
-    inventory, candidates = _find_candidates(catalog)
-    needle = term.casefold()
-    results = []
-    for sid, record, is_file in candidates:
-        searchable = {"facts": record["facts"]} if is_file else {"id": sid, **record}
-        matched = [field for field, value in searchable.items()
-                   if needle in json.dumps(value, ensure_ascii=False).casefold()]
-        if not matched:
-            continue
-        results.append(_locator(catalog, inventory, sid, record, is_file, matched))
-    results.sort(key=lambda row: (0 if needle in {row["id"].casefold(), row["name"].casefold(),
-                                                  str(catalog["symbols"].get(row["id"], {}).get("display_name", "")).casefold()}
-                                 else 1))
-    rows, units_seen = [], set()
-    for row in results:
-        unit = (catalog["symbols"].get(row["id"]) or {}).get("unit") or row["id"]
-        if unit not in units_seen:
-            units_seen.add(unit)
-            rows.append(row)
-    return rows[:limit]
+
+def _first_range(row: dict) -> tuple[str, int, int] | None:
+    match = re.match(r"([^,]+?):L(\d+)-L(\d+)", row.get("location", ""))
+    return (match.group(1), int(match.group(2)), int(match.group(3))) if match else None
+
+
+def likely(rows: list[dict], count: int = 3) -> list[dict]:
+    """The first ``count`` hits that are not tests and do not repeat a range; tests only if nothing else."""
+    picked, seen = [], set()
+    for want_tests in (False, True):
+        for row in rows:
+            where = _first_range(row)
+            if where is None or where in seen or is_test_path(where[0]) != want_tests:
+                continue
+            seen.add(where)
+            picked.append(row)
+            if len(picked) == count:
+                return picked
+        if picked:
+            break
+    return picked
+
+
+def find(run_dir: Path, term: str, limit: int = 25) -> list[dict[str, Any]]:
+    """The matches for ``term``, the likeliest first (``ranked``); detailed evidence stays behind query."""
+    return ranked(run_dir, term, limit)["results"]
 
 
 def no_match_text(run_dir: Path, term: str) -> str:
@@ -480,6 +496,19 @@ def _short_location(row: dict) -> str:
     if "::" in row["id"] and location.startswith(path + ":L") and ", " not in location:
         return location[len(path) + 1:]
     return location
+
+
+#: IDs printed when many symbols share a name, and matches named beside the one that words chose.
+NAMESAKES, ALSO = 12, 5
+
+
+def _by_words(run_dir: Path, words: str, catalog: dict[str, Any]) -> tuple[str | None, list[dict[str, str]]]:
+    """The likeliest entry for several words, and the next few."""
+    rows = ranked(run_dir, words, 25, catalog)["results"]
+    if not rows:
+        return None, []
+    first = (likely(rows, 1) or rows)[0]
+    return first["id"], [{"id": row["id"], "location": _short_location(row)} for row in rows if row is not first][:ALSO]
 
 
 def resolve_name(catalog: dict[str, Any], name: str) -> str | None:
@@ -522,7 +551,9 @@ def resolve_name(catalog: dict[str, Any], name: str) -> str | None:
         if len(ids) == 1:
             return ids[0]
         if ids:
-            raise SemanticError(f"{name} matches {len(ids)} IDs; query one of them:\n" + "\n".join(ids))
+            shown = sorted(ids, key=lambda sid: is_test_path(sid.split("::", 1)[0]))[:NAMESAKES]
+            more = [f"… {len(ids) - len(shown)} more: cbe find {name} --limit {len(ids)}"] if len(ids) > len(shown) else []
+            raise SemanticError(f"{name} matches {len(ids)} IDs; query one of them:\n" + "\n".join(shown + more))
     return None
 
 
@@ -678,6 +709,7 @@ def query(
     snap = snapshot_metadata(run_dir, catalog)
     asked = symbol_id
     member_name: str | None = None
+    also: list[dict[str, str]] = []
 
     if not any(symbol_id in catalog.get(table, {}) for table in ("nodes", "symbols", "files")):
         resolved = resolve_name(catalog, symbol_id)
@@ -687,6 +719,9 @@ def query(
             member_hit = _resolve_member_target(catalog, symbol_id)
             if member_hit is not None:
                 symbol_id, member_name = member_hit
+            elif len(symbol_id.split()) > 1:
+                best, also = _by_words(run_dir, symbol_id, catalog)
+                symbol_id = best or symbol_id
 
     table = catalog.get("edges") or {}
     if symbol_id in catalog.get("nodes", {}):
@@ -717,13 +752,17 @@ def query(
                   "imports": [e for e in table.values() if e.get("kind") == "import"
                               and e.get("path") == symbol_id]}
     else:
+        near = [f"  {row['id']}" for row in ranked(run_dir, symbol_id, ALSO, catalog)["results"]]
         raise SemanticError(f"unknown unit, symbol or file: {symbol_id}; "
-                            f"first use cbe find --run-dir {run_dir} --term {symbol_id}")
+                            f"first use cbe find --run-dir {run_dir} --term {symbol_id}"
+                            + ("\n".join(["\nnearest entries:", *near]) if near else ""))
     _add_tests(catalog, record)
     record.setdefault("name", symbol_id)
     record["display_name"] = catalog.get("short_names", {}).get(symbol_id, record["name"])
     if asked != symbol_id or member_name:
         record["resolved_from"] = asked
+    if also:
+        record["also_matching"] = also
     if member_name:
         record["member_target"] = asked
 
@@ -879,6 +918,11 @@ def node_units_text(run_dir: Path, node: str, depth: int | None = None) -> str:
     return docs.subtree_text(catalog, nid, depth)
 
 
+def also_lines(record: dict) -> list[str]:
+    """The other entries the words of a query match, for a reader who meant one of those."""
+    return [f"also matching: {row['id']} | {row['location']}" for row in record.get("also_matching") or []]
+
+
 def query_text(record: dict) -> str:
     """Agent view: prose once, one line per relation or graph edge."""
     from cbe.records import summary_and_remainder
@@ -917,6 +961,7 @@ def query_text(record: dict) -> str:
     if isinstance(fact_check, dict) and fact_check.get("drifted_facts"):
         for drift in fact_check["drifted_facts"]:
             lines.append(f"fact_drift: {drift.get('reason')}")
+    lines += also_lines(record)
     live_slices = record.get("live_source") or []
     if live_slices:
         lines.append("live_source:")

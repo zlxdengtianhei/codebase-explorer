@@ -11,10 +11,10 @@ from test_stale import _run as _stale_run
 
 def test_find_with_no_match_says_so_and_what_to_try(tmp_path, capsys):
     run, _, _, _, _ = _run(tmp_path)
-    assert cli.main(["find", "--run-dir", str(run), "qqqq absent"]) == 0
+    assert cli.main(["find", "--run-dir", str(run), "qqqq zzzz"]) == 0
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert '"qqqq absent"' in captured.err and f"cbe find --run-dir {run}" in captured.err and "one word" in captured.err
+    assert '"qqqq zzzz"' in captured.err and f"cbe find --run-dir {run}" in captured.err and "one word" in captured.err
     assert cli.main(["find", "--run-dir", str(run), "qqqq", "--json"]) == 0
     captured = capsys.readouterr()
     assert json.loads(captured.out) == [] and '"qqqq"' in captured.err

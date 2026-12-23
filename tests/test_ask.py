@@ -1,6 +1,6 @@
 """``cbe ask`` and ``cbe ask --list``: several unquoted words, name hits first, likely answer
 places, the code in one call, and third-party packages named as not in this checkout. ``cbe find``
-prints as before."""
+ranks the same way and keeps its own line."""
 import json
 
 import pytest
@@ -14,13 +14,13 @@ def _catalog(run):
     return path, json.loads(path.read_text())
 
 
-def test_find_without_ranked_keeps_its_line_and_whole_term_match(tmp_path, capsys):
+def test_find_keeps_its_line_and_matches_the_words_of_a_term_nothing_holds_whole(tmp_path, capsys):
     run, ids, _, _, _ = _run(tmp_path)
     path, catalog = _catalog(run)
     catalog["units"][ids[0]].update(explain="Network counters are read from io stats.", summary="")
     path.write_text(json.dumps(catalog))
     assert cli.main(["find", "--run-dir", str(run), "network io"]) == 0
-    assert capsys.readouterr().out == ""  # the whole term only, as before
+    assert capsys.readouterr().out.split(" | ")[1] == ids[0]
     assert cli.main(["find", "--run-dir", str(run), "--term", ids[0].split("::")[-1]]) == 0
     out = capsys.readouterr().out
     assert "| match: " in out and "Likely answer" not in out and "best first" not in out

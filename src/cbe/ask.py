@@ -7,7 +7,7 @@ third-party packages. So the lookup output itself names the few places most like
 answer with line ranges, ``cbe ask`` prints their code in the same call, and both say "if this
 answers the question, answer". Several unquoted words are one term; when no entry holds all of
 them, entries holding some of them still rank, and the checkout's own text is searched last.
-Both are optional: ``cbe find``, ``source`` and ``query`` print as they did in 4.0.1.
+``cbe find`` and ``cbe query`` take several words too, by the same ranking (``catalog_query.ranked``).
 """
 from __future__ import annotations
 
@@ -17,10 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from cbe import third_party
-from cbe.catalog_query import (_resolve_live_repo, _short_location, find_ranked, query,
-                               query_catalog, snapshot_metadata)
+from cbe.catalog_query import (_resolve_live_repo, _first_range, _short_location, likely, query,
+                               query_catalog, ranked, snapshot_metadata)
 from cbe.live_slice import SourceUnavailableError
-from cbe.tested import is_test_path
 
 LIKELY = 3
 SLICE_LINES = 40
@@ -40,45 +39,6 @@ def live_root(run_dir: Path, repo: Path | None, catalog: dict[str, Any]) -> Path
         return _resolve_live_repo(run_dir, repo, snapshot_metadata(run_dir, catalog))
     except SourceUnavailableError:
         return None
-
-
-def ranked(run_dir: Path, term: str, limit: int, catalog: dict[str, Any] | None = None) -> dict[str, Any]:
-    """``find_ranked``; when no entry holds every word, entries holding some words, by reciprocal rank."""
-    catalog = query_catalog(run_dir) if catalog is None else catalog
-    found = find_ranked(run_dir, term, limit=max(limit, 25), catalog=catalog)
-    words = [w for w in re.split(r"\s+", term.strip()) if w]
-    if found["results"] or len(words) < 2:
-        return {**found, "results": found["results"][:limit], "partial": False}
-    scores: dict[str, float] = {}
-    rows: dict[str, dict] = {}
-    for word in words:
-        for rank, row in enumerate(find_ranked(run_dir, word, limit=25, catalog=catalog)["results"]):
-            scores[row["id"]] = scores.get(row["id"], 0.0) + 1.0 / (rank + 3)
-            rows.setdefault(row["id"], row)
-    order = sorted(rows, key=lambda sid: -scores[sid])
-    return {"results": [rows[sid] for sid in order[:limit]], "total": len(order), "folded": 0, "partial": True}
-
-
-def _first_range(row: dict) -> tuple[str, int, int] | None:
-    match = re.match(r"([^,]+?):L(\d+)-L(\d+)", row.get("location", ""))
-    return (match.group(1), int(match.group(2)), int(match.group(3))) if match else None
-
-
-def likely(rows: list[dict], count: int = LIKELY) -> list[dict]:
-    """The first ``count`` hits that are not tests and do not repeat a range; tests only if nothing else."""
-    picked, seen = [], set()
-    for want_tests in (False, True):
-        for row in rows:
-            where = _first_range(row)
-            if where is None or where in seen or is_test_path(where[0]) != want_tests:
-                continue
-            seen.add(where)
-            picked.append(row)
-            if len(picked) == count:
-                return picked
-        if picked:
-            break
-    return picked
 
 
 def _pointer(row: dict) -> str:
