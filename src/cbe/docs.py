@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 from cbe import concrete_facts, page_budget, tested, treename
 from cbe.catalog_query import query_catalog
@@ -678,7 +678,7 @@ def _prepare_render(*, run_dir: Path, source_root: Path, inventory: dict, units:
                        existing_node_files=existing_node_files)
 
 
-def attach_pages(prep: _RenderPrep, *, mode: str, budget: int) -> page_budget.PagePlan:
+def attach_pages(prep: _RenderPrep, *, mode: str, budget: int, keep: Collection[str] = ()) -> page_budget.PagePlan:
     """Cut the frozen tree into pages and keep the plan on ``prep``.
 
     ``cost`` measures the page text this renderer would write, so a page's token
@@ -705,7 +705,8 @@ def attach_pages(prep: _RenderPrep, *, mode: str, budget: int) -> page_budget.Pa
         promote = group_check.promoted(prep.run_dir)
     plan = page_budget.plan_pages(
         nodes=prep.nodes, children=prep.children, roots=roots, budget=budget, mode=mode,
-        cost=lambda root, members: count_text_tokens(page_text(prep, root, members)), promote=promote)
+        cost=lambda root, members: count_text_tokens(page_text(prep, root, members)), promote=promote,
+        keep=keep)
     prep.pages = plan
     return plan
 
@@ -1086,7 +1087,7 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
            clustering: dict | None = None, build_page: str | None = None,
            skipped_tests: tuple[str, str] | None = None,
            pages: str = page_budget.DEFAULT_PAGE_MODE,
-           page_budget_tokens: int = page_budget.DEFAULT_PAGE_BUDGET) -> dict:
+           page_budget_tokens: int = page_budget.DEFAULT_PAGE_BUDGET, keep_pages: Collection[str] = ()) -> dict:
     """Render node pages, INDEX.md, DEPENDENCIES.md, RUN.md and a catalog under ``run_dir/docs``,
     BUILD.md when ``build_page`` holds its text (``--build-page``), and the line of INDEX.md and the
     page about test code that is not explained (``skipped_tests``).
@@ -1097,7 +1098,7 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
     ``pages`` chooses the page boundary: ``budget`` (default) cuts pages by
     ``page_budget_tokens`` from the frozen unit explanations, ``group`` keeps one
     page per tree node, ``wide`` cuts by the budget with fewer navigation levels
-    (``cbe.wide_pages``). No mode calls a model.
+    (``cbe.wide_pages``). No mode calls a model. ``keep_pages``: the page roots an update keeps.
 
     Returns metadata the caller stores in run state for verification."""
     prep = _prepare_render(run_dir=run_dir, source_root=source_root, inventory=inventory,
@@ -1106,7 +1107,7 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
                            basis=basis, source_tokens=source_tokens, read_budget=read_budget,
                            clustering=clustering)
     _apply_forms(prep)
-    plan = attach_pages(prep, mode=pages, budget=page_budget_tokens)
+    plan = attach_pages(prep, mode=pages, budget=page_budget_tokens, keep=keep_pages)
     _apply_deepen(prep)
     if build_page is not None:
         (prep.docs_dir / "BUILD.md").write_text(build_page, encoding="utf-8")

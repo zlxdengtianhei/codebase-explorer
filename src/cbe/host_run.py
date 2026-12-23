@@ -1202,7 +1202,8 @@ def _render(run_dir: Path, state: dict[str, Any]) -> None:
                            source_tokens=sum(row["tokens"] for row in read_files(state)),
                            languages={row["path"]: row.get("language") or "unknown" for row in context["files"]},
                            build_page=_build_markdown(run_dir, state),
-                           pages=pages_mode, page_budget_tokens=page_budget_tokens)
+                           pages=pages_mode, page_budget_tokens=page_budget_tokens,
+                           keep_pages=carry_over.kept_pages(state, pages_mode, page_budget_tokens))
     except symbols.SemanticError as exc:
         state["render_error"] = str(exc)
         log_event(run_dir, "render", f"failed: {exc}", error=str(exc))

@@ -45,6 +45,22 @@ def _id_index(state: dict[str, Any], symbol_digests: dict[str, str]) -> dict[str
     return index
 
 
+def _page_cut(previous: Path) -> dict[str, Any]:
+    """Where the earlier run cut its pages, for this run to cut them there too (``kept_pages``)."""
+    try:
+        plan = json.loads((previous / "catalog.json").read_text(encoding="utf-8")).get("pages") or {}
+        return {"pages": {"mode": plan["mode"], "budget": plan["budget"], "roots": [page["root"] for page in plan["pages"]]}}
+    except (OSError, json.JSONDecodeError, KeyError):
+        return {}
+
+
+def kept_pages(state: dict[str, Any], mode: str, budget: int) -> list[str]:
+    """The page roots of the run this one updates, when both cut pages the same way; a render with
+    another mode or budget is a request for other pages."""
+    cut = (state.get("update_from") or {}).get("pages") or {}
+    return cut["roots"] if (cut.get("mode"), cut.get("budget")) == (mode, budget) else []
+
+
 def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, Any], previous: Path) -> dict[str, Any]:
     """Keep from an earlier run of this repository what the code change did not touch.
 
@@ -139,7 +155,7 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
             state["clustering"] = {key: value for key, value in before["clustering"].items()
                                    if key in {"input", "contract_hashes", "read", "chunks"}}
             state["clustering"]["addresses"] = layer_tree.addresses(previous, before)
-    state["update_from"] = {"run_dir": str(previous), "run_tag": before["run_tag"]}
+    state["update_from"] = {"run_dir": str(previous), "run_tag": before["run_tag"], **_page_cut(previous)}
     return {"from_run_tag": before["run_tag"], "units_before": units_before,
             "units_kept": sum(len(units) for units in kept.values()),
             "modules_done": done, "modules_gap_only": gap_only,

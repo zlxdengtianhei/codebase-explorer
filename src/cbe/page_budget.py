@@ -40,7 +40,7 @@ unit explanations alone are larger than the budget.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from functools import cached_property
+from functools import cache, cached_property
 from typing import Callable, Collection, Mapping, Sequence
 
 PAGE_MODES = ("group", "budget", "wide", "sections", "sections-checked")
@@ -147,31 +147,31 @@ def section_group(children: Mapping[str, Sequence[str]], nid: str) -> bool:
 
 def plan_pages(*, nodes: Mapping[str, dict], children: Mapping[str, Sequence[str]],
                roots: Sequence[str], cost: Cost, budget: int = DEFAULT_PAGE_BUDGET,
-               mode: str = DEFAULT_PAGE_MODE, promote: Collection[str] = ()) -> PagePlan:
+               mode: str = DEFAULT_PAGE_MODE, promote: Collection[str] = (), keep: Collection[str] = ()) -> PagePlan:
     """Cut the tree into pages. See the module docstring for the modes.
 
     ``cost(root, members)`` returns the token count of the page that would be
     written for that root and those members; the renderer owns it, so this module
     never guesses what a page will weigh. ``promote`` names the children of section
-    groups that may stand as pages of their own (``sections-checked`` only).
+    groups that may stand as pages of their own (``sections-checked`` only). ``keep`` names the page
+    roots of the run an update starts from (``budget`` only): the tree is cut at them first, so each
+    part is again one page unless it has grown past the budget, and only then is it cut again,
+    by moving the smallest group that is enough to a page of its own.
     """
     if mode not in PAGE_MODES:
         raise ValueError(f"unknown page mode {mode!r}; expected one of {', '.join(PAGE_MODES)}")
     if budget < 1:
         raise ValueError("page budget must be at least 1 token")
+    order = [nid for root in roots for nid in (root, *descendants(children, root))]
+    if mode == "budget" and keep:
+        roots, children = _cut_at(keep, order, roots, children)
     below = {nid: descendants(children, nid) for nid in nodes}
     promote = frozenset(promote) if mode == "sections-checked" else frozenset()
     if mode == "group":
         pages = [Page(root=nid, members=(), tokens=cost(nid, ())) for nid in nodes]
         return PagePlan(mode=mode, budget=budget, pages=pages, root_of={nid: nid for nid in nodes})
 
-    measured: dict[tuple[str, tuple[str, ...]], int] = {}
-
-    def measure(root: str, members: tuple[str, ...]) -> int:
-        key = (root, members)
-        if key not in measured:
-            measured[key] = cost(root, members)
-        return measured[key]
+    measure = cache(cost)
 
     def side_by_side(nid: str, kids: list[str]) -> list[Page]:
         """``wide``: the pages of a node that is not a page itself. Children whose whole
@@ -260,8 +260,34 @@ def plan_pages(*, nodes: Mapping[str, dict], children: Mapping[str, Sequence[str
     pages: list[Page] = []
     for root in roots:
         if root in nodes:
-            pages.extend(plan_subtree(root))
+            trimmed = _give_up_one(root, below, measure, budget) if keep and mode == "budget" else []
+            pages.extend(trimmed or plan_subtree(root))
+    if mode == "budget" and keep:
+        pages.sort(key=lambda page: order.index(page.root))
     return PagePlan(mode=mode, budget=budget, pages=pages, root_of=_root_of(nodes, below, pages, mode))
+
+
+def _cut_at(keep: Collection[str], order: Sequence[str], roots: Sequence[str],
+            children: Mapping[str, Sequence[str]]) -> tuple[list[str], dict[str, list[str]]]:
+    """The tree as a forest: each node of ``keep`` leaves its parent and is a root."""
+    apart = {nid for nid in keep if nid in order} - set(roots)
+    return ([*roots, *(nid for nid in order if nid in apart)],
+            {nid: [kid for kid in kids if kid not in apart] for nid, kids in children.items()})
+
+
+def _give_up_one(root: str, below: Mapping[str, tuple[str, ...]], measure: Cost, budget: int) -> list[Page]:
+    """A kept page that has grown past the budget, without the smallest group whose leaving is enough, and
+    that group's own page; nothing when the page fits or no single group is enough."""
+    if measure(root, below[root]) <= budget:
+        return []
+    for nid in sorted(below[root], key=lambda nid: measure(nid, below[nid])):
+        alone = measure(nid, below[nid])
+        gone = {nid, *below[nid]}
+        rest = tuple(member for member in below[root] if member not in gone)
+        if alone <= budget and measure(root, rest) <= budget:
+            return [Page(root=root, members=rest, tokens=measure(root, rest)),
+                    Page(root=nid, members=below[nid], tokens=alone)]
+    return []
 
 
 def _root_of(nodes: Mapping[str, dict], below: Mapping[str, tuple[str, ...]], pages: list[Page],
