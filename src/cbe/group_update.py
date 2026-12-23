@@ -124,6 +124,8 @@ def update_units(run_dir: Path, state: dict[str, Any], tids: list[str], records:
                                    **{key: text[key] for key in ("title", "capability", "summary")}, "note": PROGRAM_TEXT})
                     ask[beside[-1]["id"]] = {"new": units}
                     joining = [uid for uid in joining if uid not in units]
+                else:
+                    staying += len(units)
             for uid in group["members"]:
                 if uid in gone:
                     _mark(ask, gid, "gone", skeleton.symbol_words(uid))
@@ -385,6 +387,8 @@ def settle(run_dir: Path, state: dict[str, Any], task: dict[str, Any], value: di
             stays["id"] = group["id"]
             stays["split_from"] = group.get("split_from")
             replaced[group["id"]] = [stays, *(part for part in parts if part is not stays)]
+            if level > 1:  # each part was written from its own members: ``remember`` notes them afresh
+                state["clustering"].get("read", {}).pop(group["id"], None)
             flags.append(f"{group['title']!r} was divided into {len(parts)} groups")
         else:
             problems.append(f"{label} needs one object with title, capability and summary, or \"unchanged\": true"

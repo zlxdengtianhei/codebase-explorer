@@ -446,6 +446,7 @@ def _graph(args: argparse.Namespace) -> tuple[dict, int]:
         query_graph,
         read_graph_quality,
     )
+    from cbe.graph_backends.registry import fallback_warning
 
     build_error = None
     if args.graph_command == "setup":
@@ -472,6 +473,8 @@ def _graph(args: argparse.Namespace) -> tuple[dict, int]:
                 raise
             graph, build_error = exc.graph, str(exc)
         quality = read_graph_quality(graph)
+        if warning := fallback_warning(graph):
+            print(warning, file=sys.stderr)
         failures = [d["message"] for d in graph["diagnostics"]
                     if d.get("code") in BACKEND_FAILURE_CODES]
         failures += [f"{c.get('language')}/{c.get('graph')}: {c.get('status')}"

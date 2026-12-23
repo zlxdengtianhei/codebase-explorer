@@ -40,6 +40,7 @@ import contextlib
 import hashlib
 import json
 import secrets
+import sys
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -52,6 +53,7 @@ from cbe import __version__
 from cbe.detail_answers import DETAIL_KINDS
 from cbe.grammars import ContextError
 from cbe.graph import read_graph_quality
+from cbe.graph_backends.registry import fallback_warning
 from cbe.run_records import (FALLBACK_CODES, RUN_VERSION_ERROR, HostRunError, RunState, detail_units, done_modules,
                              epoch, log_event, module_output, module_task, new_task, read_accepted, semantic_units,
                              settled, state_dir, task_order, task_title, utc_now, verified_context, write_json)
@@ -87,9 +89,12 @@ def _build_context(repo: Path, paths: list[str],
     source by ``build_context``.
     """
     try:
-        return source_context.build_context(repo, paths, graph_path=graph_path)
+        context = source_context.build_context(repo, paths, graph_path=graph_path)
     except Exception as exc:  # noqa: BLE001 - surface a locatable context/graph failure
         raise HostRunError(f"source context build failed: {exc}") from exc
+    if warning := fallback_warning(context.get("graph")):
+        print(warning, file=sys.stderr)
+    return context
 
 
 def _git_head_commit(repo: Path) -> str | None:
@@ -1165,7 +1170,7 @@ def _render(run_dir: Path, state: dict[str, Any]) -> None:
                            inventory=state.get("inventory") or {}, units=units,
                            dispositions=dispositions, tree=tree,
                            index_notes=run_report.index_notes(run_dir, state, units, tree),
-                           overview=None if groups_by_files(state) else read_accepted(run_dir, "overview"),
+                           overview=None if groups_by_files(state) else layer_tree.standing_overview(run_dir, state),
                            read_budget=read_budget,
                            clustering=clustering, graph=context.get("graph"), context=context, basis=basis,
                            source_tokens=sum(row["tokens"] for row in state["files"]),

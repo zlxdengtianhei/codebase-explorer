@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,10 @@ def _by_file(prompt: str) -> dict:
                        for name, labels in files.items()]}
 
 
-def _run(run: Path, update=None, route=None) -> list[str]:
+_answer_task = _answer
+
+
+def _play(run: Path, update=None, route=None) -> list[str]:
     """Play every task; ``update`` answers the ones that bring groups up to date, ``route`` the one
     that picks the parent of a new file (no usable answer when it is not given)."""
     handed = []
@@ -55,10 +59,15 @@ def _run(run: Path, update=None, route=None) -> list[str]:
             elif item["kind"] == "layer" and "This is layer 1" in prompt and "BRING THESE" not in prompt:
                 value = _by_file(prompt)
             else:
-                value = _answer({"kind": item["kind"]}, prompt)
+                value = _answer_task({"kind": item["kind"]}, prompt)
             Path(item["output_file"]).write_text(json.dumps(value), encoding="utf-8")
             host_run.submit(run, item["task"])
             handed.append(item["task"])
+    return handed
+
+
+def _run(run: Path, update=None, route=None) -> list[str]:
+    handed = _play(run, update, route)
     state = json.loads((run / "host/state.json").read_text())
     assert state["status"] == "complete" and state["verify"]["ok"], state["verify"]
     return handed
@@ -106,18 +115,46 @@ def test_a_new_function_joins_the_group_of_its_file_and_no_other_group_changes(t
     assert [task for task in handed if not task.startswith("module_")] == ["layer_1_1"]
 
 
-def test_a_new_function_goes_to_its_own_chunk_not_to_the_first_changed_one(tmp_path):
-    # More units than one grouping task holds. 4.2.1 put every new unit in the first task with a
-    # change in it, so this one could never share a group with its own file.
+def _in_two_chunks(tmp_path: Path) -> tuple[Path, Path, dict[str, int]]:
+    """A finished map with more units than one grouping task holds, and a file of each task."""
     repo = _repo(tmp_path, files=50)
     first = _first(tmp_path, repo)
     tasks = json.loads((first / "host/state.json").read_text())["tasks"]
     chunk = {uid.split("::")[2]: tid for tid in ("layer_1_1", "layer_1_2") for uid in tasks[tid]["members"]}
-    changed, grown = (next(number for number in range(50) if chunk[f"step_{number:02}_0"] == tid)
-                      for tid in ("layer_1_1", "layer_1_2"))
+    return repo, first, {tid: next(number for number in range(50) if chunk[f"step_{number:02}_0"] == tid)
+                         for tid in ("layer_1_1", "layer_1_2")}
+
+
+def _grow(repo: Path, number: int) -> None:
+    _file(repo, f"part_{number:02}.py", [f"step_{number:02}_{index}" for index in (0, 1, 2, "new")])
+
+
+def test_a_new_function_goes_to_its_own_chunk_not_to_the_first_changed_one(tmp_path, monkeypatch):
+    # 4.2.2 put a new unit in the first task that holds a unit with a new explanation.
+    repo, first, file_of = _in_two_chunks(tmp_path)
+    changed, grown = file_of["layer_1_1"], file_of["layer_1_2"]
     path = repo / "pkg" / f"part_{changed:02}.py"
     path.write_text(path.read_text().replace("value + 0", "value - 9"), encoding="utf-8")
-    _file(repo, f"part_{grown:02}.py", [f"step_{grown:02}_{index}" for index in (0, 1, 2, "new")])
+    _grow(repo, grown)
+
+    def explain_anew(task, prompt):
+        value = _answer(task, prompt)
+        for unit in value.get("units", []):
+            unit["explain"] = "Now " + unit["explain"]
+        return value
+
+    monkeypatch.setitem(globals(), "_answer_task", explain_anew)
+    second, handed = _update(tmp_path, repo, first)
+    where = _where(second)
+    assert "layer_1_1" in handed  # the changed unit did send its own task back
+    assert where[f"step_{grown:02}_new"] == where[f"step_{grown:02}_0"]
+
+
+def test_a_new_function_goes_to_the_chunk_of_its_file_when_nothing_else_changed(tmp_path):
+    # With no other change, 4.2.2 put a new unit in the last task.
+    repo, first, file_of = _in_two_chunks(tmp_path)
+    grown = file_of["layer_1_1"]
+    _grow(repo, grown)
     second, _ = _update(tmp_path, repo, first)
     where = _where(second)
     assert where[f"step_{grown:02}_new"] == where[f"step_{grown:02}_0"]
@@ -193,6 +230,80 @@ def test_a_new_file_its_group_has_no_room_for_stands_beside_it(tmp_path):
     assert {new[f"fresh_{index:02}"] for index in range(15)} == {"fresh-half-1", "fresh-half-2"}
     assert "no text yet" in prompts[0] and "part_" not in prompts[0]  # no older group is asked about
     assert all(_nodes(second)[nid] == node for nid, node in _nodes(first).items())
+
+
+def test_new_files_that_arrive_together_do_not_overfill_the_group_they_join(tmp_path):
+    repo = tmp_path / "repo"
+    for number in range(8):
+        _file(repo, f"part_{number:02}.py", [f"step_{number:02}_{index}" for index in range(6)])
+    first = _first(tmp_path, repo)
+    for name in ("alpha", "beta"):
+        _file(repo, f"{name}.py", [f"{name}_{index}" for index in range(5)])
+    text = {"title": "Late work", "capability": "Does late work.", "summary": "One job."}
+    second, _ = _update(tmp_path, repo, first, lambda prompt: {"groups": [
+        {"group": label, **(text if "no text yet" in rest else {"unchanged": True})}
+        for label, rest in re.findall(r"(?m)^## (G\d+) — (.*)$", prompt)]})
+    sizes = Counter(_where(second).values())
+    # Six and five fit in one group; five more do not, so the second file stands beside it.
+    assert sorted(sizes.values())[-2:] == [6, 11] and sizes["late-work"] == 5
+
+
+def test_a_parent_divided_in_place_is_not_asked_about_the_groups_that_left_it(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, files=36)
+
+    def by_twelve(task, prompt):
+        labels = re.findall(r"(?m)^## (g\d+) —", prompt)
+        if task["kind"] != "layer" or not labels:
+            return _answer(task, prompt)
+        return {"groups": [{"title": f"Dozen {start // 12 + 1}", "capability": "Holds a dozen.", "summary": "Twelve jobs.",
+                            "members": labels[start:start + 12]} for start in range(0, len(labels), 12)]}
+
+    monkeypatch.setitem(globals(), "_answer_task", by_twelve)
+    first = _first(tmp_path, repo)
+    _file(repo, "fresh.py", [f"fresh_{index:02}" for index in range(10)])
+    prompts = []
+
+    def halve(prompt):
+        prompts.append(prompt)
+        text = {"group": "G1", "capability": "Does its half.", "summary": "One half."}
+        labels = re.findall(r"(?m)^  (m\d+): ", prompt)
+        return {"groups": [{**text, "title": f"Half {half}", "members": part}
+                           for half, part in enumerate((labels[:7], labels[7:]), 1)] if labels
+                else [{**text, "title": "Fresh work"}]}
+
+    second, handed = _update(tmp_path, repo, first, halve)
+    assert [re.search(r"This is layer (\d)", prompt)[1] for prompt in prompts] == ["1", "2"]
+    assert not any("  - [gone]" in prompt for prompt in prompts) and handed.count("layer_2_1") == 1
+    assert {"Half 1", "Half 2"} <= {node["title"] for node in _nodes(second).values()}
+
+
+@pytest.mark.parametrize("regrouped", [False, True])
+def test_an_overview_that_gets_no_answer_leaves_the_earlier_one_on_the_index(tmp_path, monkeypatch, regrouped):
+    repo = _repo(tmp_path, files=4)
+    first = _first(tmp_path, repo)
+    before = "A tiny job reservation package."
+    assert before in (first / "docs/INDEX.md").read_text()
+    _file(repo, "part_03.py", ["step_03_0", "step_03_1"])
+    for number in range(20, 26) if regrouped else ():
+        _file(repo, f"part_{number}.py", [f"step_{number}_{index}" for index in range(3)])
+    submit, asked = host_run.submit, []
+
+    def no_overview(run, task):
+        if task != "overview":
+            return submit(run, task)
+        asked.append((run / "host/tasks/overview.md").read_text())
+        return submit(run, task, error="HTTP 503: no provider")
+
+    monkeypatch.setattr(host_run, "submit", no_overview)
+    renamed = {"group": "G1", "title": "New name", "capability": "Does less now.", "summary": "Two steps."}
+    second = Path(host_run.plan(repo, tmp_path / "run2", review="none", jobs=8, update_from=first)["run_dir"])
+    _play(second, _say([renamed]))
+    assert before in (second / "docs/INDEX.md").read_text()
+    assert "The overview is the earlier one because the `overview` task is failed" in (second / "docs/RUN.md").read_text()
+    # The run still owes the overview; a grouping made anew does not ask whether the old text holds.
+    summary = json.loads((second / "summary.json").read_text())
+    assert summary["status"] == "partial" and "overview" in summary["pending"]
+    assert ("OVERVIEW NOW" in asked[0]) == (not regrouped)
 
 
 def _fresh_file(tmp_path: Path) -> tuple[Path, Path]:

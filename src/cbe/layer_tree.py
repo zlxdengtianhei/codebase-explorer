@@ -26,13 +26,25 @@ def semantic_tree(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     levels = layer_levels(run_dir, state)
     if not levels:
         return treename.empty_tree()
-    overview = None
-    task = state["tasks"].get("overview")
-    if task is not None and task["status"] == "done":
-        overview = read_accepted(run_dir, "overview")
     _, edges = aggregation_inputs(run_dir, state)
-    return layers.assemble(levels, overview, Path(state["repo"]).name, edges,
+    return layers.assemble(levels, standing_overview(run_dir, state), Path(state["repo"]).name, edges,
                            (state.get("clustering") or {}).get("addresses"))
+
+
+def _earlier_overview(run_dir: Path) -> dict[str, Any]:
+    """What an overview being asked again was: its text, and the groups that ``changed`` under it
+    (no such list when the groups were made anew, and the text is only kept, not asked about)."""
+    held = partial_path(run_dir, "overview")
+    return json.loads(held.read_text(encoding="utf-8")) if held.is_file() else {}
+
+
+def standing_overview(run_dir: Path, state: dict[str, Any]) -> dict[str, str] | None:
+    """The overview to print: the accepted one, else the one the map had before it was asked again.
+    While the groups under it are still being made anew there is none."""
+    if "overview" not in state["tasks"]:
+        return None
+    text = (read_accepted(run_dir, "overview") or _earlier_overview(run_dir)).get("overview")
+    return {"overview": text} if text else None
 
 
 def addresses(run_dir: Path, state: dict[str, Any]) -> dict[str, str]:
@@ -168,11 +180,14 @@ def new_clustering(records: dict[str, dict], fingerprint: str) -> dict[str, Any]
 def _drop_layers_above(run_dir: Path, state: dict[str, Any], level: int) -> None:
     """Remove the layer tasks above ``level`` and the overview; the next pass plans them again."""
     tasks, clustering = state["tasks"], state["clustering"]
+    overview = standing_overview(run_dir, state)
     for tid, task in list(tasks.items()):
         if (task["kind"] == "layer" and int(task.get("level") or 1) > level) or task["kind"] in {"route", "overview"}:
             del tasks[tid]
             (state_dir(run_dir) / "accepted" / f"{tid}.json").unlink(missing_ok=True)
             partial_path(run_dir, tid).unlink(missing_ok=True)
+    if overview:
+        write_json(partial_path(run_dir, "overview"), overview)
     clustering["chunks"] = {k: v for k, v in (clustering.get("chunks") or {}).items() if int(k) <= level}
     clustering.pop("read", None)
 
@@ -342,23 +357,20 @@ def layer_body(run_dir: Path, state: dict[str, Any], task: dict[str, Any]) -> st
 def overview_body(run_dir: Path, state: dict[str, Any]) -> str:
     levels = layer_levels(run_dir, state)
     top = levels[-1] if levels else []
-    held = partial_path(run_dir, "overview")
-    earlier = json.loads(held.read_text(encoding="utf-8")) if held.is_file() else {}
+    earlier = _earlier_overview(run_dir)
     blocks = []
     for group in top:
         lines = [f"## {group.get('title') or group['id']}" + (" [changed]" if group["id"] in earlier.get("changed", []) else ""),
                  f"capability: {' '.join((group.get('capability') or '').split())}",
                  f"summary: {' '.join((group.get('summary') or '').split())}"]
         blocks.append("\n".join(lines))
-    return prompts.overview_prompt(Path(state["repo"]).name, blocks, earlier.get("overview"))
+    return prompts.overview_prompt(Path(state["repo"]).name, blocks, earlier.get("overview") if "changed" in earlier else None)
 
 
 def overview_answer(run_dir: Path, value: dict[str, Any]) -> dict[str, Any]:
     """The answer, or the earlier overview when the answer says it still holds."""
-    held = partial_path(run_dir, "overview")
-    if value.get("unchanged") is True and held.is_file():
-        return {"overview": json.loads(held.read_text(encoding="utf-8"))["overview"]}
-    return value
+    earlier = _earlier_overview(run_dir)
+    return {"overview": earlier["overview"]} if value.get("unchanged") is True and "changed" in earlier else value
 
 
 def _layer_names(run_dir: Path, state: dict[str, Any], task: dict[str, Any],

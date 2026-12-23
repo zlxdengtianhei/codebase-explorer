@@ -368,7 +368,8 @@ def index_notes(run_dir: Path, state: dict[str, Any], units: dict, tree: dict[st
     overview_task = state["tasks"].get("overview")
     if not by_files:
         if read_accepted(run_dir, "overview") is None:
-            notes.append("The overview is mechanical because the `overview` task is "
+            notes.append(("The overview is the earlier one" if layer_tree.standing_overview(run_dir, state)
+                          else "The overview is mechanical") + " because the `overview` task is "
                          + ("failed; resume the run to retry it."
                             if overview_task is not None and overview_task["status"] == "failed"
                             else "not finished yet."))

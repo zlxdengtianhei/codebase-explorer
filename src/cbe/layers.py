@@ -27,7 +27,7 @@ import hashlib
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -80,28 +80,6 @@ class LayerQualitySignal:
         }
 
 
-@dataclass
-class EarlyStopStats:
-    """Two-level semantic early-stop telemetry for incremental layer updates."""
-
-    level1_stopped_units: list[str] = field(default_factory=list)
-    level2_stopped_nodes: list[str] = field(default_factory=list)
-    propagated_l1_tasks: list[str] = field(default_factory=list)
-    propagated_upper_layers: bool = False
-    skipped_upper_layers: bool = False
-    reason: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "level1_stopped_units": list(self.level1_stopped_units),
-            "level2_stopped_nodes": list(self.level2_stopped_nodes),
-            "propagated_l1_tasks": list(self.propagated_l1_tasks),
-            "propagated_upper_layers": self.propagated_upper_layers,
-            "skipped_upper_layers": self.skipped_upper_layers,
-            "reason": self.reason,
-        }
-
-
 def unit_contract_fingerprint(record: dict[str, Any]) -> str:
     """Normalized semantic contract digest of a unit (whitespace-insensitive)."""
     payload = {
@@ -118,128 +96,11 @@ def unit_contract_fingerprint(record: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
-def layer_semantic_fingerprint(groups: list[dict[str, Any]]) -> str:
-    """Normalized semantic fingerprint of one layer's groups for Level-2 early stop."""
-    canonical = sorted(
-        (
-            {
-                "title": normalize_title(str(g.get("title") or "")),
-                "capability": " ".join(str(g.get("capability") or "").split()).lower(),
-                "summary": " ".join(str(g.get("summary") or "").split()).lower(),
-                "subtree": sorted(str(u) for u in (g.get("subtree") or g.get("members") or [])),
-            }
-            for g in groups
-        ),
-        key=lambda row: (row["title"], tuple(row["subtree"])),
-    )
-    return hashlib.sha256(json.dumps(canonical, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
-
-
 def group_text_fingerprint(group: dict[str, Any]) -> str:
     """What a parent reads of a group: its title, capability and summary, not its members."""
-    return layer_semantic_fingerprint([{key: group.get(key) for key in ("title", "capability", "summary")}])
-
-
-def classify_level1_delta(
-    delta_report: Any,
-    *,
-    prev_unit_records: dict[str, dict[str, Any]] | None = None,
-    new_unit_records: dict[str, dict[str, Any]] | None = None,
-) -> tuple[list[str], list[str]]:
-    """Single source of truth for Level-1 early-stop classification.
-
-    Returns ``(stopped_units, propagating_units)``:
-    - Any added or removed symbol propagates.
-    - Any modified symbol with a contract-changing reason (``signature`` or
-      ``out_calls``), or whose semantic contract fingerprint changed, propagates.
-    - Only body-only modified symbols whose contract fingerprint stayed
-      identical qualify as ``stopped_units``. Untouched ``unchanged`` symbols
-      never count as stopped edits and never suppress propagation of another
-      symbol's contract change.
-    """
-    if delta_report is None:
-        return [], []
-    from cbe.delta import CONTRACT_CHANGE_REASONS
-
-    stopped: set[str] = set()
-    propagating: set[str] = set()
-
-    for key in getattr(delta_report, "added", []) or []:
-        if key:
-            propagating.add(key)
-    for key in getattr(delta_report, "removed", []) or []:
-        if key:
-            propagating.add(key)
-
-    for item in getattr(delta_report, "modified", []) or []:
-        key = getattr(item, "canonical_key", "")
-        if not key:
-            continue
-        reasons = set(getattr(item, "reasons", ()) or ())
-        if reasons & CONTRACT_CHANGE_REASONS:
-            propagating.add(key)
-            continue
-        prev_rec = (prev_unit_records or {}).get(key)
-        new_rec = (new_unit_records or {}).get(key)
-        if prev_rec is not None and new_rec is not None and unit_contract_fingerprint(prev_rec) != unit_contract_fingerprint(new_rec):
-            propagating.add(key)
-        else:
-            stopped.add(key)
-
-    return sorted(stopped - propagating), sorted(propagating)
-
-
-def evaluate_early_stop(
-    prev_layer_groups: list[dict[str, Any]],
-    new_layer_groups: list[dict[str, Any]],
-    *,
-    delta_report: Any = None,
-    prev_unit_records: dict[str, dict[str, Any]] | None = None,
-    new_unit_records: dict[str, dict[str, Any]] | None = None,
-) -> EarlyStopStats:
-    """Evaluate two-level semantic early stop across code delta (L1) and layer recompute (L2).
-
-    - Level 1: only when ``delta_report`` has NO propagating changes (no added,
-      removed, signature, outgoing-call, or semantic-contract changes) and at
-      least one body-only modified unit was stopped, stop before upper aggregation.
-    - Level 2: after lower-layer groups recompute, if ``layer_semantic_fingerprint`` matches
-      the previous layer's semantic fingerprint, stop propagation to higher layers and overview.
-    """
-    level1_stopped, level1_propagating = classify_level1_delta(
-        delta_report,
-        prev_unit_records=prev_unit_records,
-        new_unit_records=new_unit_records,
-    )
-
-    prev_fp = layer_semantic_fingerprint(prev_layer_groups) if prev_layer_groups else ""
-    new_fp = layer_semantic_fingerprint(new_layer_groups) if new_layer_groups else ""
-
-    if prev_fp and new_fp and prev_fp == new_fp:
-        return EarlyStopStats(
-            level1_stopped_units=level1_stopped,
-            level2_stopped_nodes=[str(g.get("id") or g.get("title") or "") for g in new_layer_groups],
-            propagated_l1_tasks=[],
-            propagated_upper_layers=False,
-            skipped_upper_layers=True,
-            reason="level2_semantic_summary_unchanged",
-        )
-    if level1_stopped and not level1_propagating and not (prev_layer_groups or new_layer_groups):
-        return EarlyStopStats(
-            level1_stopped_units=level1_stopped,
-            level2_stopped_nodes=[],
-            propagated_l1_tasks=[],
-            propagated_upper_layers=False,
-            skipped_upper_layers=True,
-            reason="level1_contract_unchanged",
-        )
-    return EarlyStopStats(
-        level1_stopped_units=level1_stopped,
-        level2_stopped_nodes=[],
-        propagated_l1_tasks=[],
-        propagated_upper_layers=True,
-        skipped_upper_layers=False,
-        reason="semantic_summary_changed_propagate_upper",
-    )
+    text = [normalize_title(str(group.get("title") or "")),
+            *(" ".join(str(group.get(key) or "").split()).lower() for key in ("capability", "summary"))]
+    return hashlib.sha256(json.dumps(text, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
 def summary_cap(level: int) -> int:

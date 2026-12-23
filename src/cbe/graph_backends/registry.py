@@ -22,6 +22,14 @@ from .schema import GraphBackend, GraphBackendError, GraphOverlayBackend, GraphS
 from .treesitter_fallback import TreeSitterFallbackBackend
 
 
+def fallback_warning(graph: dict[str, Any] | None) -> str | None:
+    """The line a command prints on stderr when ``auto`` ended at the built-in parser."""
+    if not any(row.get("code") == "fallback_backend_used" for row in (graph or {}).get("diagnostics") or []):
+        return None
+    return ("cbe: warning: no external code graph tool (codegraph or codebase-memory-mcp) was found, so this graph "
+            "comes from CBE's smaller built-in parser and misses more calls; see `cbe graph setup --check`")
+
+
 class GraphBackendRegistry:
     """Registry for pluggable primary graph backends and optional Tier-2 overlays."""
 

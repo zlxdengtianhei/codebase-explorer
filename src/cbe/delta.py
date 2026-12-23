@@ -38,7 +38,6 @@ from cbe.graph_backends.schema import GraphNode, GraphSnapshot
 REASON_SIGNATURE = "signature"
 REASON_BODY = "body"
 REASON_OUT_CALLS = "out_calls"
-CONTRACT_CHANGE_REASONS = frozenset({REASON_SIGNATURE, REASON_OUT_CALLS})
 
 #: Semantic outgoing edge kinds tracked in ``out_calls_hash``.
 SEMANTIC_OUT_EDGE_KINDS = frozenset({
