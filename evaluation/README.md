@@ -6,6 +6,7 @@ Short answer: on flask and pytest, no difference was detected between an agent t
 
 **How to read the numbers**
 
+- Every CBE number on this page is `explain-tests=on`, 0 files skipped: it was measured before 4.4, when test code was always explained. From 4.4 the default skips test code. That is a convenience default, not a fair basis for comparing tools: in a comparison with a tool that explains test code, run CBE with `--explain-tests`; when both sides leave tests out, check that they leave out the same files and list the ones that differ. Label every CBE number `explain-tests=on` or `explain-tests=off`, with the number of files skipped.
 - Token counts use tiktoken's `o200k_base` encoding. Each repository's input scope (which directories were kept) is listed in [Repositories and inputs](#repositories-and-inputs).
 - Intervals are 95% percentile bootstrap intervals. Q-A resamples questions in pairs, 10,000 times; Q-B pairs rubric leaves.
 - When an interval contains 0, we write "no difference detected". This does not mean the arms are equal.

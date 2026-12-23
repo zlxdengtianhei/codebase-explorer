@@ -74,7 +74,7 @@ The run records where it is while it runs: `RUN/progress.log` (one line per clai
 
 ## Test code
 
-Test code is indexed, not explained: `find` and `source` reach it, no page holds it, and `cbe query` lists the tests that reach a symbol as `tested_by:` lines. `host plan` prints how many test files it left out (`tests_skipped`); tell the user, with the list in `docs/SKIPPED_TESTS.md`. When the user wants the tests explained too, or a file in that list is not a test, add `--explain-tests` to `host plan` or `generate`.
+Test code is indexed, not explained: `find` and `source` reach it, no page holds it, and `cbe query` lists the tests that reach a symbol as `tested_by:` lines. `host plan` prints how many test files it left out (`tests_skipped`) and writes the list, `RUN/docs/SKIPPED_TESTS.md`; tell the user both before you dispatch the first task. When the user wants the tests explained too, or a file in that list is not a test, add `--explain-tests` to `host plan` or `generate`. Skipping is a convenience default: for a comparison with a tool that explains test code, use `--explain-tests` and report which mode every number is from.
 
 ## Update a map after the code changed
 

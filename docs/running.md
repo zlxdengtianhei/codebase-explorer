@@ -246,7 +246,7 @@ Read the table with these conditions:
 
 A map explains the production code. Test code is indexed, not explained: no model reads it, it is on no page, and it does not change how the production code is grouped. `cbe find` and `cbe source` still find and print it. The program links each test to the code it reaches, and `cbe query` prints those tests as `tested_by:` lines (`[call]`: the code graph resolved the call; `[name]`: the test calls a name that one production symbol has and that is no common word).
 
-The run says what it left out: `cbe host plan` prints the count, `summary.json` lists the files (`explain_tests`, `tests_skipped_count`, `tests_skipped_files`, `tests_skipped_inside_files`), and `docs/INDEX.md` and the entry page of `cbe site` say it and link the full list, `docs/SKIPPED_TESTS.md`. Look there first when a file you expect is on no page.
+The run says what it left out before any model is called: `cbe host plan` and `cbe generate` print on stderr how many files they skipped and how many source tokens that saved, and write the full list, `docs/SKIPPED_TESTS.md`. After a render `summary.json` lists the files (`explain_tests`, `tests_skipped_count`, `tests_skipped_files`, `tests_skipped_inside_files`), and `docs/INDEX.md` and the entry page of `cbe site` say it and link the list. Look there first when a file you expect is on no page.
 
 Test code is:
 
@@ -257,6 +257,8 @@ Test code is:
 `spec/`, `fixtures/`, `response_spec.py`, `test_runner.py`, `test_utils.py` and `PodSpec.java` are ordinary names and count as production code, unless they sit under a test directory. Test code inside production files of other languages is not recognised and is explained.
 
 `--explain-tests` on `cbe generate` or `cbe host plan` explains test code like the rest. An update keeps what the earlier run did, and so does an update of a run made before this setting existed. A repository that holds only tests is always explained.
+
+Skipping tests is a convenience default, not a fair basis for comparing tools. When the other tool explains test code, run CBE with `--explain-tests`, and label every CBE number `explain-tests=on` or `explain-tests=off` with the number of files skipped ([README](../README.md#test-code-is-indexed-not-explained)).
 
 ## Update a map after the code changed
 

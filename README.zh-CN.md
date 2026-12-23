@@ -14,7 +14,7 @@ https://github.com/zlxdengtianhei/codebase-explorer/releases/download/walkthroug
 
 文件树只告诉你文件在哪，不告诉你每一块是干什么的。CBE 把仓库读一遍，给每个函数、方法和类写一段短讲解，再只拿这些讲解、一层一层聚成树：整个仓是干什么的、有哪几个系统、每个系统里的模块、模块里的函数。页面上放的是文字；签名、调用边和源码行用三条命令查，所以页面短，事实准。人从顶往下读这张地图；编码 agent 从 `docs/INDEX.md` 起，按名字查。
 
-**花多少、哪些没做得更好。** 用同一个模型（DeepSeek V4.1 Flash）在同样 11 个仓上生成文档，CBE 花 2.24 美元，[RepoDoc](https://github.com/SYSUSELab/RepoDoc) 花 2.52 美元，CodeWiki 2.0 花 22.09 美元（同一张假设价表折算，不是账单）：和我们跑过的两个同类里较省的 RepoDoc 同价，约为 CodeWiki 2.0 的十分之一。每仓生成用时 4—25 分钟，CodeWiki 2.0 是 38 分钟到 4 小时 18 分（12 个仓）。代码有了新提交后，`--update` 更新地图花的 token 中位数是全量重生成的 22%（8 个仓，上游真实提交）；CodeWiki 2.0 也有增量更新，占它自己全量的比例和 CBE 相近。没有证据表明地图让回答更好：11 个仓 115 道题上，CBE、CodeWiki 2.0、RepoDoc、只给源码，分数未证明有差异，也没能证明 CBE 不比 CodeWiki 2.0 差；两家读者模型里有一家用 CBE 时比用 CodeWiki 2.0 多读 22% 的输入 token。在 CodeWikiBench 上 CBE 比 CodeWiki 2.0 低（满分 100）：不开 `--build-page` 低 3.8 分，开了低 2.65 分，缺的多是构建、打包和安装。每个数的条件见[效果怎样](#效果怎样)与[成本](#成本)。
+**花多少、哪些没做得更好。** 用同一个模型（DeepSeek V4.1 Flash）在同样 11 个仓上生成文档（CBE 是 4.4 之前的版本，`explain-tests=on`：测试代码也讲，跳过 0 个文件），CBE 花 2.24 美元，[RepoDoc](https://github.com/SYSUSELab/RepoDoc) 花 2.52 美元，CodeWiki 2.0 花 22.09 美元（同一张假设价表折算，不是账单）：和我们跑过的两个同类里较省的 RepoDoc 同价，约为 CodeWiki 2.0 的十分之一。每仓生成用时 4—25 分钟，CodeWiki 2.0 是 38 分钟到 4 小时 18 分（12 个仓）。代码有了新提交后，`--update` 更新地图花的 token 中位数是全量重生成的 22%（8 个仓，上游真实提交）；CodeWiki 2.0 也有增量更新，占它自己全量的比例和 CBE 相近。没有证据表明地图让回答更好：11 个仓 115 道题上，CBE、CodeWiki 2.0、RepoDoc、只给源码，分数未证明有差异，也没能证明 CBE 不比 CodeWiki 2.0 差；两家读者模型里有一家用 CBE 时比用 CodeWiki 2.0 多读 22% 的输入 token。在 CodeWikiBench 上 CBE 比 CodeWiki 2.0 低（满分 100）：不开 `--build-page` 低 3.8 分，开了低 2.65 分，缺的多是构建、打包和安装。每个数的条件见[效果怎样](#效果怎样)与[成本](#成本)。
 
 **想试一下：** `uv tool install codebase-explorer`（需要 Python 3.12 或 3.13）。然后二选一：在 Claude Code 里用你自己的订阅生成；或在命令行接任意 OpenAI 兼容的端点生成（模型用 `--model` 指定）。步骤见[快速上手](#快速上手)。
 
@@ -54,7 +54,7 @@ CBE 在 PyPI 上叫 `codebase-explorer`。CBE 需要 Python 3.12 或 3.13。有�
 2. 可选，要更好的调用图才需要：装 [codegraph](https://github.com/colbymchenry/codegraph)（MIT；`npm i -g @colbymchenry/codegraph`，或它的独立安装脚本，见[调用图](#调用图)）。`cbe graph setup --check` 报 CBE 找到了哪些图后端。不装，CBE 自己建一张小一些的图。
 3. 在项目里装 skill：`cbe-install install --host claude-code`。
 4. 在那里启动 Claude Code，说：“Use the codebase-explorer skill to generate documentation for this repository.”
-5. agent 先报这次计划的文件数、token 数、模块数和任务数，再跑子代理，最后核验结果。
+5. agent 先报这次计划的文件数、token 数、模块数和任务数，再跑子代理，最后核验结果。测试文件默认跳过：计划会报跳过几个，并逐个列在 `<run_dir>/docs/SKIPPED_TESTS.md`。要连测试一起讲，就让它加 `--explain-tests`。
 6. 打开 `<run_dir>/docs/INDEX.md`。`run_dir` 由 agent 报出。
 7. agent 会问要不要往仓库的 `AGENTS.md` 或 `CLAUDE.md` 加三行（2.3.0 或更新）。加了以后，之后在这个仓里干活的 agent 会先读 `INDEX.md`（三个新开的 Claude Code 会话这样做过；见 [docs/running.md](docs/running.md#use-the-generated-docs-from-an-agent)）。
 
@@ -72,7 +72,7 @@ CBE 在 PyPI 上叫 `codebase-explorer`。CBE 需要 Python 3.12 或 3.13。有�
      --api-key-env CBE_API_KEY --graph /abs/graph.json --run-dir /abs/run
    ```
 
-5. 打开 `/abs/run/docs/INDEX.md`。去掉 `--graph` 就是不建调用图跑。
+5. 打开 `/abs/run/docs/INDEX.md`。去掉 `--graph` 就是不建调用图跑。测试文件默认跳过（第一次调模型之前就列在 `/abs/run/docs/SKIPPED_TESTS.md`）；要连测试一起讲，加 `--explain-tests`。
 
 然后按名字查。`RUN` 是运行目录的绝对路径，ID 是 `find` 输出的第二列：
 
@@ -110,7 +110,7 @@ flowchart TD
 - **切分。** Tree-sitter 按语法边界切每个文件。每个字节都落在某一块里。
 - **分批。** 按文件之间调用、import、继承的紧密程度把文件分进读取批次（在图上做 Leiden 社区划分；没有图时按 import 语句和目录），一批里放的是该在一起的代码。
 - **讲解。** 只有这一步读源码。模型给每个函数、方法和类写一段讲解，长短跟着单元做的事走：取值函数一句话，编排多步的函数写清步骤和条件。长度只记读数，不因长而退回重写。符号用清单里的短编号点名，它造不出 ID。模型跳过的符号，程序只补问那几个。测试代码默认不讲，要讲就加 `--explain-tests`；它们只进索引，`cbe query` 会列出碰到某个符号的测试。运行中嵌入的源码要超过源码的 1.5 倍时不再补问，缺的列为“未讲”。
-- **分组。** 模型读讲解、从不读源码，把讲解聚成模块：每组一个两到六词的标题、一句负责什么、两三句摘要。它还拿到程序给的候选分组和调用次数，可以拆、并、挪。再往上一层，把那些模块按同样办法聚。每层答完由程序检查：每个成员恰好归一组。组大小（2 到 12）和摘要长度只记成读数，答案照模型写的保留。某层只剩八组以内，就是顶层。
+- **分组。** 模型读讲解、从不读源码，把讲解聚成模块：每组一个两到六词的标题、一句负责什么、两三句摘要。它还拿到程序给的候选分组和调用次数，可以拆、并、挪；关联组例外：声明和它的实现、测试和它测的代码（加了 `--explain-tests` 时）、头文件和它的源文件，始终留在同一组（程序在切分之前就把它们并好）。再往上一层，把那些模块按同样办法聚。每层答完由程序检查：每个成员恰好归一组。组大小（2 到 12）和摘要长度只记成读数，答案照模型写的保留。某层只剩八组以内，就是顶层。
 - **收顶。** 模型读顶层各组，写整仓那一页：谁在用这些代码、它解决什么、从哪读起。
 - **渲染。** 程序写出 `docs/INDEX.md`、各页、`DEPENDENCIES.md` 和 `RUN.md`，以及 `find`、`query`、`source` 读的 `catalog.json`。页在渲染时按 2,500 token 的预算从冻结的讲解切出：同一次运行可以换预算重渲染，或用 `--pages group`（每个树节点一页）、`--pages wide`（同样的预算、更少的导航层级），不调模型；`RUN.md` 记下用的切法。重渲染或更新让某页改名或消失时，`docs/redirects.json` 和旧路径上的一个短页指向新页，旧链接不会断。`RUN.md` 写明有哪几层、程序切过并过什么、读了预算。
 
@@ -148,9 +148,11 @@ cbe generate /abs/repo --model MODEL --explain-tests   # 测试代码也讲
 
 从 4.4 起，地图只讲正式代码。测试文件，以及 Rust 文件里 `#[cfg(test)]` 的部分，不交给模型，也不出现在任何一页。（分出 Rust 文件里的测试要有 Rust 解析器：安装 `codebase-explorer[languages]`。没装时，Rust 文件连同测试整份读。）程序把每个测试连到它碰到的代码：`cbe query` 用 `tested_by:` 行列出这些测试，`cbe find` 和 `cbe source` 照样能找到测试本身。只凭名字连上的可能连错，标着 `[name]`。
 
-哪些算测试，是按路径和文件名判的，也可能判错。做计划时会打印跳过了几个文件，`INDEX.md` 上写明，`docs/SKIPPED_TESTS.md` 逐个列出。加 `--explain-tests` 就照常讲解，之后的更新沿用这个选择。判法见 [docs/running.md](docs/running.md#test-code)。
+哪些算测试，是按路径和文件名判的，也可能判错。做计划时会打印跳过了几个文件，并在调模型之前写好 `docs/SKIPPED_TESTS.md`，逐个列出；`INDEX.md` 链到它。加 `--explain-tests` 就照常讲解，之后的更新沿用这个选择。判法见 [docs/running.md](docs/running.md#test-code)。
 
-4.4.0 量过一次，每仓各跑 1 次，DeepSeek V4.1 Flash，与 4.2.1（测试也讲）在同样的提交上比：首次建图的 token，tox 少 59%，pint 少 65%。这两个都是测试很多的 Python 仓（分别跳过 141 和 44 个测试文件）；walker 是 Rust 程序，那个提交里没有测试代码，没东西可跳过：128k 对 124k token。walker 后面一个同样没有测试的提交，首次建图跑了两次，分别用 173k 和 127k，可见单次运行能差这么多。只有测试占比大的仓才会明显省。只改测试的提交，两个 Python 仓的更新都没调模型；同样两个提交，4.2.1 用了 372k 和 207k token。这次没有评讲解的质量。
+**拿 CBE 和别的工具比。** 跳过测试是图方便的默认设置，不能当作工具之间公平比较的口径。对方讲解测试代码时，CBE 要加 `--explain-tests` 跑。每个 CBE 读数都标明 `explain-tests=on` 或 `explain-tests=off`，并写跳过了几个文件。
+
+4.4.0（`explain-tests=off`）量过一次，每仓各跑 1 次，DeepSeek V4.1 Flash，与 4.2.1（`explain-tests=on`，跳过 0 个文件）在同样的提交上比；这是 CBE 和自己比，不是和别的工具比：首次建图的 token，tox 少 59%，pint 少 65%。这两个都是测试很多的 Python 仓（分别跳过 141 和 44 个测试文件）；walker 是 Rust 程序，那个提交里没有测试代码，没东西可跳过：128k 对 124k token。walker 后面一个同样没有测试的提交，首次建图跑了两次，分别用 173k 和 127k，可见单次运行能差这么多。只有测试占比大的仓才会明显省。只改测试的提交，两个 Python 仓的更新都没调模型；同样两个提交，4.2.1 用了 372k 和 207k token。这次没有评讲解的质量。
 
 ## 代码改了之后更新地图
 
@@ -162,9 +164,9 @@ cbe host plan . --update /abs/old-run            # 在编码 agent 里同样加�
 
 `cbe stale` 拿每个符号的签名、函数体（忽略注释与空白）和对外调用与那次运行比，所以一个函数里改了只标这个函数、不标整个文件，文件挪了报“挪了”。`--update RUN` 从旧运行出发做新计划：一段讲解覆盖的每个符号源码文字都没变，就一字不改地保留；一个读取批次全没变就不调模型，部分变了就只问改了的和新加的符号，只给它们的源码。旧的分组与总览也保留。新单元按规则并进已有的组（依次看它的类或文件、声明或测试、调用关系、目录），删掉的单元退出它的组，只重问这样碰到的组。上面的组，只有孩子的文字或名单变了才重问；总览只在顶层组变了时重问。增删的单元超过三分之一时，全部重新分组。保留下来的组都保留页地址；但页面会按 token 预算重新切，小组仍可能换到另一页。什么都没变的运行不调模型。
 
-4.3.0 在 3 个仓（walker、tox、pint）上量过：每仓取上游连续 5 个真实提交，一个接一个更新，跑 1 次，DeepSeek V4.1 Flash；新旧两版从同一份地图出发。五次更新之后，没改过的生产代码符号还在原来页地址上的比例，三仓中位数是 97.1%（最低是 walker，75.4%），4.2.1 是 9.6%（最低是 walker，0%）。这 15 次更新用的 token 是 4.2.1 的 7.3%。这不说明新代码归组更准；这次也没有评讲解的质量。
+4.3.0（`explain-tests=on`，跳过 0 个文件）在 3 个仓（walker、tox、pint）上量过：每仓取上游连续 5 个真实提交，一个接一个更新，跑 1 次，DeepSeek V4.1 Flash；新旧两版从同一份地图出发。五次更新之后，没改过的生产代码符号还在原来页地址上的比例，三仓中位数是 97.1%（最低是 walker，75.4%），4.2.1 是 9.6%（最低是 walker，0%）。这 15 次更新用的 token 是 4.2.1 的 7.3%。这不说明新代码归组更准；这次也没有评讲解的质量。
 
-4.3.0 之前在 8 个仓上量过（Python、TypeScript、Go、Rust；改到 3—19 个源码文件、16—1,114 行，都是上游接下来真实的 1—2 个提交），DeepSeek V4.1 Flash，同一个提交各做一次更新、一次全量重生成：更新用的 token 中位数是全量的 0.217（输入含缓存读取加输出；按仓自助法 95% 区间 0.115—0.335），墙钟是全量的 0.486（95% 区间 0.354—0.583）。其中 3 个仓上，CodeWiki 2.0 也对同样的提交各更新了一次：CBE 用 42k、33k、81k token，CodeWiki 2.0 用 248k、1.59M、5.91M；三次单跑推不出普遍的倍数。更新后的运行全部过了 `cbe host verify`，diff 改到的单元全部重讲，96%—99.9% 的讲解原样带过来。同一提交全量生成两次，token 差 −8% 到 +13%，远小于省下的 78%。
+4.3.0 之前（`explain-tests=on`，跳过 0 个文件）在 8 个仓上量过（Python、TypeScript、Go、Rust；改到 3—19 个源码文件、16—1,114 行，都是上游接下来真实的 1—2 个提交），DeepSeek V4.1 Flash，同一个提交各做一次更新、一次全量重生成：更新用的 token 中位数是全量的 0.217（输入含缓存读取加输出；按仓自助法 95% 区间 0.115—0.335），墙钟是全量的 0.486（95% 区间 0.354—0.583）。其中 3 个仓上，CodeWiki 2.0 也对同样的提交各更新了一次：CBE 用 42k、33k、81k token，CodeWiki 2.0 用 248k、1.59M、5.91M；三次单跑推不出普遍的倍数。更新后的运行全部过了 `cbe host verify`，diff 改到的单元全部重讲，96%—99.9% 的讲解原样带过来。同一提交全量生成两次，token 差 −8% 到 +13%，远小于省下的 78%。
 
 ## 可选：讲构建与接入的一页
 
@@ -205,7 +207,7 @@ cbe generate /abs/repo --model MODEL --groups files       # 页跟着目录与�
 
 ## 成本
 
-本节读数都来自 4.4 之前的版本，那时测试代码也讲。
+本节的 CBE 读数都是 `explain-tests=on`，跳过 0 个文件：它们来自 4.4 之前的版本，那时测试代码也讲。
 
 **对 CodeWiki 2.0，同一模型、同一批仓。** 两边各走自己的 API 路，每仓用 DeepSeek V4.1 Flash 生成一次，每次调用都经一个计数代理。CBE 带 codegraph 图（在 4 个 CodeWikiBench 仓上另开 `--build-page`）。美元是名义值：两边按同一张假设价表折算（未命中输入每百万 token 0.28 美元、命中 0.028、输出 0.42），不是账单。
 
@@ -251,6 +253,8 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 建调用图不调模型。更早的、到 170 万 token 仓的成本表和 2.3.0 的读数在 [docs/running.md](docs/running.md#what-a-run-costs-the-earlier-table) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 效果怎样
+
+本节的 CBE 读数都是 `explain-tests=on`，跳过 0 个文件：它们来自 4.4 之前的版本，那时测试代码也讲。这里没有跳过测试的读数；口径见[拿 CBE 和别的工具比](#测试代码只建索引不讲解)。
 
 **4.0：对 CodeWiki 2.0、对不给地图。** 两边生成都用 DeepSeek V4.1 Flash、同一批仓；每个比较都逐题成对，95% 区间来自按仓分层的 10,000 次自助抽样。区间跨 0 的，我们就说分不出。
 

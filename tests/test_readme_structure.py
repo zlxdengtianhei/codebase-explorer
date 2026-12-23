@@ -93,3 +93,40 @@ def test_pending_list_gives_a_reason_for_each_entry():
 def test_no_local_machine_paths():
     for page in [EN, ZH, *DOCS]:
         assert not re.search(r"/hom[e]/|/User[s]/", _text(page)), page.name
+
+
+def _section(text: str, heading: str) -> str:
+    return text.split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_both_readmes_name_the_test_code_option_where_a_run_is_started():
+    for page, quickstart in ((EN, "Quickstart"), (ZH, "快速上手")):
+        section = _section(_text(page), quickstart)
+        assert section.count("--explain-tests") == 2 and section.count("SKIPPED_TESTS.md") == 2, page.name
+
+
+def test_both_readmes_say_how_to_compare_fairly_with_another_tool():
+    for page, heading, words in (
+            (EN, "Test code is indexed, not explained", ("a convenience default, not a fair basis for comparing tools",
+                                                         "When the other tool explains test code, run CBE with `--explain-tests`")),
+            (ZH, "测试代码只建索引，不讲解", ("图方便的默认设置，不能当作工具之间公平比较的口径",
+                                    "对方讲解测试代码时，CBE 要加 `--explain-tests` 跑"))):
+        section = _section(_text(page), heading)
+        assert all(word in section for word in words), page.name
+        assert "`explain-tests=on`" in section and "`explain-tests=off`" in section, page.name
+
+
+def test_every_part_of_the_readmes_that_quotes_cbe_numbers_says_whether_tests_were_explained():
+    headings = {EN: ("Update a map after the code changed", "What it costs", "How well it works"),
+                ZH: ("代码改了之后更新地图", "成本", "效果怎样")}
+    for page, names in headings.items():
+        text = _text(page)
+        assert "explain-tests=on" in next(line for line in text.splitlines() if "22.09" in line), page.name
+        for name in names:
+            assert "`explain-tests=on`" in _section(text, name), f"{page.name}: {name}"
+
+
+def test_the_other_places_that_describe_a_comparison_say_it_too():
+    for name in ("docs/running.md", "docs/reference.md", "evaluation/README.md", "plugin/skills/codebase-explorer/SKILL.md"):
+        text = _text(ROOT / name)
+        assert "--explain-tests" in text and re.search(r"compar", text), name
