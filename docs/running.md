@@ -252,7 +252,7 @@ Test code is:
 
 - a file under `test/`, `tests/`, `testsuite/`, `testdata/`, `__tests__/` and the like, or under a top-level `e2e/` or `t/`; a top-level `testing/` that holds tests and is not a package;
 - a file named the way a test tool finds it: `test_*.py`, `*_test.go`, `conftest.py`, `*.test.ts`, `*.spec.ts`, `*_spec.rb`, `OrderTest.java`, `HTTPTest.java`, `JSONTests.swift`, `OrderIT.java`, `tests.rs`;
-- in a Rust file, what `#[cfg(test)]` or `#[test]` marks. The rest of the file is explained.
+- in a Rust file, what `#[cfg(test)]` or `#[test]` marks. The rest of the file is explained. This needs the Rust parser (`codebase-explorer[languages]`); without it the file is read whole, tests included.
 
 `spec/`, `fixtures/`, `response_spec.py`, `test_runner.py`, `test_utils.py` and `PodSpec.java` are ordinary names and count as production code, unless they sit under a test directory. Test code inside production files of other languages is not recognised and is explained.
 

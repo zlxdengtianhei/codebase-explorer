@@ -1,5 +1,58 @@
 # Changelog
 
+## 4.4.0 (2026-12-23)
+
+4.4.0 explains production code only. Test code is indexed and linked to the code it reaches, and
+every run says which files it skipped. `--explain-tests` brings the earlier behaviour back.
+
+### Changed
+
+- **Test code is not explained by default.** Test files go to no model, are on no page and do not
+  change how production code is grouped; the same holds for what `#[cfg(test)]` or `#[test]` marks
+  inside a Rust file, when the Rust parser is installed (`codebase-explorer[languages]`). `cbe find`
+  and `cbe source` still reach them. Which paths count as tests is in `docs/running.md`; names that
+  only look like tests (`response_spec.py`, `app/spec/schema.py`, `src/fixtures/loader.py`,
+  `test_runner.py`) are production code.
+- **An update keeps the choice of the run it starts from.** A run made before 4.4 explained its
+  tests, and its updates still do. To leave them out, make a new run.
+- **Measured on 3 repositories**, one run each, DeepSeek V4.1 Flash, against 4.2.1 on the same
+  commits: the first map used 59% fewer tokens on tox and 65% fewer on pint, two Python repositories
+  with many tests. Walker, a Rust program that had no test code at that commit, has nothing to skip:
+  128k tokens against 124k. Two first maps of one later walker commit, equally without tests, used
+  173k and 127k, so a single run can be off by that much. A commit that changed only tests cost no
+  model call on tox and pint. This is no promise for other repositories, and nobody judged the
+  quality of the explanations in this test.
+
+### Added
+
+- `--explain-tests` on `cbe generate` and `cbe host plan`.
+- **The list of what was skipped.** The plan prints the number of files, `summary.json` has
+  `explain_tests`, `tests_skipped_count`, `tests_skipped_files` and `tests_skipped_inside_files`,
+  and `INDEX.md` and the entry page of `cbe site` link `docs/SKIPPED_TESTS.md`, which names every
+  file.
+- **`cbe query` lists the tests that reach a symbol** as `tested_by:` lines: `[call]` when the code
+  graph resolved the call, `[name]` when the test calls a name that one production symbol has. A
+  `[name]` link can be wrong; in 40 that we read, 2 were.
+
+### Fixed
+
+- Units that an older file gained in the same update now count when a new file joins its group, so
+  the group no longer grows past its limit unseen.
+- The token report shows the `layer_route` task as `route`, not as part of `layer`.
+- The version in `plugin/.claude-plugin/plugin.json` had stayed at 2.2.0. It is the package's
+  version now, and a test keeps the two equal.
+
+### Removed
+
+- **`cbe generate --page-briefs`** and its "How it works" sections and main flows. It was off by
+  default and never showed a gain measured on its own; `--groups files` writes page overviews. A run
+  made with it still renders and still makes a site, without those sections.
+
+### Size budget
+
+- `total_lines` goes down from 28,501 to the measured 28,199. The limits on file length, function
+  length and the number of long functions do not change.
+
 ## 4.3.0 (2026-12-23)
 
 4.3.0 changes how `--update` treats the groups of a finished map: it changes them where the code
