@@ -22,7 +22,7 @@ changed instead of asking for the layers again. A first run writes what it wrote
 - **Measured on 3 repositories** (walker, tox and pint), five consecutive real upstream commits each,
   one run, DeepSeek V4.1 Flash, both versions from the same map: after the five updates 97.1% of the
   unchanged production symbols were still at their first page address (median of the three
-  repositories), against 9.6% with 4.2.1, and the 15 updates used 7.3% of the tokens 4.2.1 used. This
+  repositories; lowest was walker at 75.4%), against 9.6% with 4.2.1 (lowest walker at 0%), and the 15 updates used 7.3% of the tokens 4.2.1 used. This
   does not show that new code is grouped better, and nobody judged
   the quality of the explanations in this test.
 - An update can start from a run made by 4.2.
