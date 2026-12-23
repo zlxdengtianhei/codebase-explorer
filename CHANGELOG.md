@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+Looking up one function takes one short command, and a run says before it starts what it leaves out.
+
+### Changed
+
+- **`cbe find` lists the likeliest match first** and matches the words of a term that no entry holds
+  whole; it kept the catalogue's order and searched for the whole term only. On 24 lookup questions over
+  tox, pint, flask and walker the right entry came first for 16 of 16 names and 6 of 8 word questions.
+  The questions were written before this change, by us, so this is a check, not a benchmark.
+- **Files git ignores are not read.** In a git checkout the files come from `git ls-files`; elsewhere
+  nothing changes. The plan says how many were left out (`files_left_out`).
+- **An update cuts pages where the earlier run cut them.** Replaying five commits, the units still on
+  their page address after the last were 447 of 500 instead of 377 on walker, 2,468 of 2,488 instead of
+  2,435 on tox and 1,382 of 1,418 instead of 1,377 on pint, with no page over its budget.
+- **Fewer wrong links from tests.** A name inside a string or comment, and an attribute call that cannot
+  reach the function, link no test any more. On tox 59 of 759 links by name went; on pint 19 fewer of 535.
+- `cbe --help` no longer lists `ask`, `context`, `build-facts`, `graph query`, `graph capabilities`,
+  `host name-check` and `host update-graph`. All seven work as before. `ask` prints one more line, on stderr.
+- `docs/SKIPPED_TESTS.md` is written by the plan, not only by the render, and the plan prints a line about
+  it on stderr; it marks a skipped file that production code references. Languages without their parser
+  are named there too.
+- `cbe stale` names symbols that are new since the map. `cbe find` with no match says so on stderr.
+- The skill an agent loads for a lookup is 741 tokens; the generation procedure is a page of its own.
+
+### Added
+
+- `cbe query --brief`: one card with the place, the explanation, production callers and tests by file,
+  callees and code. The median on the 24 questions is 613 tokens; the full text, still the default
+  (`--full`), has 1,940. Whether an agent works better with the card has not been measured.
+- `cbe query` takes words, prints the likeliest entry and names the next five.
+- `find`, `query`, `ask`, `source` and `stale` find the newest finished run when `--run-dir` is left out.
+- `--exclude GLOB` on `host plan` and `generate`, kept by updates.
+- `--update` from another worktree of the same repository, and `--update RUN --no-explain-tests`, which
+  takes a map that explained its tests to one that indexes them (checked with recorded answers, no model).
+
+### Fixed
+
+- One `cbe ask` parsed the catalogue several times; it reads it once, a third of the CPU time on tox.
+- `#[cfg(test)]` followed by further attributes left those attributes in the production text of a Rust file.
+
 ## 4.4.0 (2026-12-23)
 
 4.4.0 explains production code only. Test code is indexed and linked to the code it reaches, and

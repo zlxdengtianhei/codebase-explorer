@@ -74,7 +74,14 @@ CBE 在 PyPI 上叫 `codebase-explorer`。CBE 需要 Python 3.12 或 3.13。有�
 
 5. 打开 `/abs/run/docs/INDEX.md`。去掉 `--graph` 就是不建调用图跑。测试文件默认跳过（第一次调模型之前就列在 `/abs/run/docs/SKIPPED_TESTS.md`）；要连测试一起讲，加 `--explain-tests`。
 
-然后按名字查。`RUN` 是运行目录的绝对路径，ID 是 `find` 输出的第二列：
+然后按名字查。改一个函数之前，在仓库里直接按名字问；最近一次完成的运行会自动找到：
+
+```sh
+cbe query --brief url_for                         # 一张卡：它做什么、谁调用它、哪些测试碰到它、它的代码
+cbe query --brief config file discovery           # 不知道名字时，给几个词
+```
+
+运行目录在别处时，`RUN` 是它的绝对路径，ID 是 `find` 输出的第二列：
 
 ```sh
 cbe find   --run-dir "$RUN" --term url_for

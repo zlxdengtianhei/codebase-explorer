@@ -74,7 +74,14 @@ Other agents load the same skill: `cbe-install install --host` takes `claude-cod
 
 5. Open `/abs/run/docs/INDEX.md`. Drop `--graph` to run without a call graph. Test files are skipped by default (named in `/abs/run/docs/SKIPPED_TESTS.md` before the first model call); add `--explain-tests` to explain them too.
 
-Then look things up. `RUN` is the absolute run directory, and the ID is the second column of the `find` output:
+Then look things up. Before you change a function, ask for it by name from inside the repository; the newest finished run is found for you:
+
+```sh
+cbe query --brief url_for                         # what it does, who calls it, its tests, its code, on one card
+cbe query --brief config file discovery           # words, when you do not know the name
+```
+
+For a run somewhere else, `RUN` is the absolute run directory, and the ID is the second column of the `find` output:
 
 ```sh
 cbe find   --run-dir "$RUN" --term url_for
