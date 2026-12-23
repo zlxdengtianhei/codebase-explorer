@@ -138,10 +138,13 @@ def source_paths(repo: Path, exclude: Iterable[str] = ()) -> list[Path]:
 
 
 def left_out(repo: Path, exclude: Iterable[str]) -> dict[str, Any]:
-    """How many source files git ignores and how many ``exclude`` covers; empty when there are none."""
+    """How many source files git ignores and how many ``exclude`` covers; empty when there are none. git names a
+    repository inside an ignored folder as one entry and not its files, so those are counted as repositories."""
     suffixes, exclude = grammars.registered_suffixes() | grammars.FALLBACK_SUFFIXES, list(exclude)
     ignored = [] if _git(repo, "check-ignore", ".") else _git(repo, "ls-files", "-z", "-oi", "--exclude-standard") or []
+    inside = sum(name.endswith("/") for name in ignored)
     counts = {"git_ignored": sum(_is_source(repo / name, repo, suffixes) for name in ignored),
+              **({"ignored_repositories": inside} if inside else {}),
               "excluded": len(source_paths(repo)) - len(source_paths(repo, exclude)) if exclude else 0}
     return {**counts, "patterns": exclude} if any(counts.values()) else {}
 

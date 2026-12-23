@@ -11,7 +11,8 @@ Looking up one function takes one short command, and a run says before it starts
   tox, pint, flask and walker the right entry came first for 16 of 16 names and 6 of 8 word questions.
   The questions were written before this change, by us, so this is a check, not a benchmark.
 - **Files git ignores are not read.** In a git checkout the files come from `git ls-files`; elsewhere
-  nothing changes. The plan says how many were left out (`files_left_out`).
+  nothing changes. The plan says how many were left out (`files_left_out`), and how many whole
+  repositories lie in ignored folders: git does not list the files of those.
 - **An update cuts pages where the earlier run cut them.** Replaying five commits, the units still on
   their page address after the last were 447 of 500 instead of 377 on walker, 2,468 of 2,488 instead of
   2,435 on tox and 1,382 of 1,418 instead of 1,377 on pint, with no page over its budget.

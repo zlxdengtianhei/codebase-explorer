@@ -111,3 +111,14 @@ def test_exclude_is_chosen_when_a_run_starts(tmp_path):
     host_run.plan(repo, tmp_path / "run")
     with pytest.raises(GenerateError, match="--exclude"):
         generate(repo, tmp_path / "run", model="example/model", resume=True, exclude=["pkg"])
+
+
+def test_repositories_inside_an_ignored_folder_are_said_not_passed_over(repo, tmp_path, capsys):
+    """git does not look inside them, so their files cannot be in the count."""
+    for name in ("one", "two"):
+        _write(repo, f".state/{name}/lib.py")
+        _git(repo / ".state" / name, "init", "-q")
+    assert cli.main(["host", "plan", str(repo), "--run-dir", str(tmp_path / "run")]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["files_left_out"] == {"git_ignored": 3, "ignored_repositories": 2, "excluded": 0, "patterns": []}
+    assert "3 ignored by git, and 2 whole repositories in ignored folders, their files not counted" in captured.err

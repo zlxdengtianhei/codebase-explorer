@@ -423,7 +423,9 @@ def plan_notices(state: dict[str, Any], context: dict[str, Any]) -> list[str]:
     told = skipped_tests(state)
     notices = []
     if left := state.get("files_left_out"):
-        said = [f"{left['git_ignored']} ignored by git"] if left["git_ignored"] else []
+        inside = left.get("ignored_repositories")
+        more = f", and {inside} whole repositories in ignored folders, their files not counted" if inside else ""
+        said = [f"{left['git_ignored']} ignored by git{more}"] if left["git_ignored"] or inside else []
         said += [f"{left['excluded']} by --exclude ({', '.join(left['patterns'])})"] if left["excluded"] else []
         notices.append(f"{left['git_ignored'] + left['excluded']} source file(s) left out: {', '.join(said)}")
     if "tests_skipped" in told:
