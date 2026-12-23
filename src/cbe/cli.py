@@ -104,7 +104,7 @@ def _lookup_parsers(sub) -> None:
     find_p.add_argument("--limit", type=int, default=25)
     find_p.add_argument("--json", action="store_true", help="machine-readable locator fields")
 
-    ask_p = sub.add_parser("ask", help="Print the few places most likely to answer, with their numbered code")
+    ask_p = sub.add_parser("ask", description="Print the few places most likely to answer, with their numbered code")
     _found_run_option(ask_p)
     ask_p.add_argument("term_pos", nargs="*", metavar="WORDS", help="identifiers or words from the question")
     ask_p.add_argument("--term")
@@ -165,7 +165,7 @@ def _host_parsers(sub) -> argparse.ArgumentParser:
 
     host_p = sub.add_parser("host", help="Host-agent driven generation: the CLI plans and checks, "
                             "the host agent (Claude Code, Codex) dispatches one subagent per task")
-    host_sub = host_p.add_subparsers(dest="host_command", required=True)
+    host_sub = host_p.add_subparsers(dest="host_command", required=True, metavar="COMMAND")
     host_plan = host_sub.add_parser("plan", help="Freeze source and graph context and plan semantic generation")
     host_plan.add_argument("repo", type=lambda value: Path(value).expanduser().resolve())
     host_plan.add_argument("--run-dir", type=_abs, default=None)
@@ -200,7 +200,7 @@ def _host_parsers(sub) -> argparse.ArgumentParser:
                                       "kept whole past the budget; writes name_check.json"),
                        ("import-usage", "Read exact per-subagent usage recorded by Claude Code or Codex"),
                        ("cost", "Write the cost report: exact where imported, otherwise labelled estimates")):
-        part = host_sub.add_parser(name, help=text)
+        part = host_sub.add_parser(name, **({"description": text} if name == "name-check" else {"help": text}))
         part.add_argument("--run-dir", type=_abs, default=None)
         part.add_argument("--repo", type=_abs, default=None, help="use the latest run of this repository")
         if name == "render":
@@ -253,7 +253,7 @@ def _host_parsers(sub) -> argparse.ArgumentParser:
                               help="estimated harness tokens per subagent turn context")
 
     update_graph = host_sub.add_parser(
-        "update-graph", help="Replace a completed run's graph when only its dataflow layer changed")
+        "update-graph", description="Replace a completed run's graph when only its dataflow layer changed")
     update_graph.add_argument("--run-dir", type=_abs, required=True)
     update_graph.add_argument("--graph", type=_abs, required=True, help="rebuilt graph for the same source snapshot")
     return host_plan
@@ -266,11 +266,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _UsageParser(
         prog="cbe",
         description="Codebase Explorer: a navigable, source-grounded documentation map of a repository",
+        epilog="Each command has its own --help. docs/reference.md in the repository also names the less used commands.",
     )
     from cbe import __version__
 
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    # A parser made without `help` is left out of the list above it and works as before: the commands that
+    # few runs use have a `description` only, and docs/reference.md names them.
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     generate_p = sub.add_parser("generate", help="Generate documentation through an OpenAI-compatible API")
     generate_p.add_argument("repo", type=lambda value: Path(value).expanduser().resolve())
@@ -322,7 +325,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     host_plan = _host_parsers(sub)
 
-    facts_p = sub.add_parser("build-facts", help="Print the build, packaging, release and integration facts "
+    facts_p = sub.add_parser("build-facts", description="Print the build, packaging, release and integration facts "
                              "the program reads from a repository's manifests, CI and change notes (no model)")
     facts_p.add_argument("repo", type=_abs)
     facts_p.add_argument("--json", action="store_true", help="print the facts as JSON instead of BUILD.md text")
@@ -331,7 +334,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("languages", help="Show source grammars, extensions, and availability")
 
     graph_p = sub.add_parser("graph", help="Build and query source-linked code graphs")
-    graph_sub = graph_p.add_subparsers(dest="graph_command", required=True)
+    graph_sub = graph_p.add_subparsers(dest="graph_command", required=True, metavar="COMMAND")
     graph_setup = graph_sub.add_parser(
         "setup", help="Inspect available Code Graph backends (codegraph, cbm, ast) and overlays")
     graph_setup.add_argument("--check", action="store_true",
@@ -353,18 +356,18 @@ def build_parser() -> argparse.ArgumentParser:
     graph_build.add_argument("--full", action="store_true",
                              help="force full re-index instead of incremental sync")
     graph_build.add_argument("--timeout", type=int, default=300)
-    graph_query = graph_sub.add_parser("query", help="Select relations and their boundary nodes")
+    graph_query = graph_sub.add_parser("query", description="Select relations and their boundary nodes")
     graph_query.add_argument("--graph", type=_abs, required=True,
                              help="cbe-graph/1 or cbe-graph/2 JSON or a frozen context.json containing a graph")
     graph_query.add_argument("--path", action="append", dest="paths", default=None)
     graph_query.add_argument("--kind", default=None)
     graph_query.add_argument("--direction", choices=("both", "in", "out"), default="both")
     graph_query.add_argument("--node", dest="node_id", default=None)
-    graph_caps = graph_sub.add_parser("capabilities", help="Read the analyzed language/type coverage")
+    graph_caps = graph_sub.add_parser("capabilities", description="Read the analyzed language/type coverage")
     graph_caps.add_argument("--graph", type=_abs, required=True)
     graph_caps.add_argument("--repo", type=_abs, help="Recompute quality with a live repository-file snapshot")
 
-    context_p = sub.add_parser("context", help="Build or select frozen code chunks with graph evidence")
+    context_p = sub.add_parser("context", description="Build or select frozen code chunks with graph evidence")
     context_sub = context_p.add_subparsers(dest="context_command", required=True)
     context_build = context_sub.add_parser("build", help="Parse source and validate an optional graph snapshot")
     context_build.add_argument("repo", type=lambda value: Path(value).expanduser().resolve())
@@ -683,6 +686,7 @@ def main(argv: list[str] | None = None) -> int:
             print(ask.find_report(args.run_dir, args.term, args.repo, max(args.limit, 1)) if args.list else
                   ask.ask_report(args.run_dir, args.term, args.repo, max(args.count, 1),
                                  slice_lines=max(args.lines, 1)), end="")
+            print("cbe: `cbe query WORDS` also finds the likeliest entry, and prints its callers and tests", file=sys.stderr)
             return 0
         if args.command == "find":
             found = ranked(args.run_dir, args.term, args.limit)

@@ -251,6 +251,8 @@ To refresh the stale parts, plan with `--update RUN` ([running.md](running.md#up
 
 ## Command details
 
+`cbe --help` lists the commands of daily use. These work the same and have their own `--help`, but are not in that list: `cbe ask`, `cbe context`, `cbe build-facts`, `cbe graph query`, `cbe graph capabilities`, `cbe host name-check` and `cbe host update-graph`.
+
 | Host command | Purpose |
 |---|---|
 | `cbe host update-graph --run-dir RUN --graph GRAPH` | Replace the dataflow layer of a completed run's frozen graph without rerunning model tasks. Kept for runs made with 3.x graphs; the 4.0 backends export no dataflow. |

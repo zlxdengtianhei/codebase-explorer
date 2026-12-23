@@ -190,7 +190,7 @@ cbe generate /abs/repo --model MODEL --build-facts        # BUILD.md 由程序�
 cbe ask --run-dir RUN 问题里的词                           # 一次给出最可能的几处和它们的代码
 ```
 
-每一项都要你给了才开；不开时，拿运行与查找和 4.0.1 逐字节比过，只差两处：`--pages wide` 每次渲染写入的渲染时刻，以及用法报错里的子命令列表（数目见变更记录）。`--pages sections`（以及先跑 `cbe host name-check` 的 `sections-checked`）只改渲染时怎样切页。`--explain-depth` 是运行之后的加工，`generate --resume` 可以加到已有运行上，页的边界不变。`--build-facts`（试验）不调模型，从构建清单、CI 与变更记录里读事实写 `docs/BUILD.md`，与 `--build-page` 二选一。`cbe ask`（以及只列排序结果、不打代码的 `cbe ask --list`）是只读的查找；`find`、`query`、`source` 不变。细节见 [docs/reference.md](docs/reference.md)。
+每一项都要你给了才开；不开时，拿 4.1 的运行与查找和 4.0.1 逐字节比过，只差两处：`--pages wide` 每次渲染写入的渲染时刻，以及用法报错里的子命令列表（数目见变更记录）。`--pages sections`（以及先跑 `cbe host name-check` 的 `sections-checked`）只改渲染时怎样切页。`--explain-depth` 是运行之后的加工，`generate --resume` 可以加到已有运行上，页的边界不变。`--build-facts`（试验）不调模型，从构建清单、CI 与变更记录里读事实写 `docs/BUILD.md`，与 `--build-page` 二选一。`cbe ask`（以及只列排序结果、不打代码的 `cbe ask --list`）是只读的查找；`cbe query` 现在也接受几个词，`cbe find` 的排序与 `cbe ask --list` 相同。细节见 [docs/reference.md](docs/reference.md)。
 
 这几项都没进缺省，因为都没过量之前定的线；读数见[变更记录](CHANGELOG.md)。简要说：在 CodeWikiBench 上（4 个仓、两位判官、满分 100），`--build-facts` 加上 4.4 已删掉的 `--page-briefs`，对不加的同一次运行是 +0.58 [−0.74, +1.91] 与 +3.53 [+0.92, +6.57]；同一批判官下对 CodeWiki 2.0 的差距从 −4.54 缩到 −2.48 [−4.22, −1.01]，缩小了、仍落后；这 4 个仓的生成花费是 1.16 倍（量过的 7 个仓合计 1.20 倍）。`--explain-depth` 与 `--pages sections` 和缺省分不出；`sections-checked` 比 `sections` 差；`cbe ask` 只在一组更大的改动里量过，那组改动没到它的 token 线。
 
