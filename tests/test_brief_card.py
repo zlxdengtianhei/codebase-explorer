@@ -1,0 +1,106 @@
+"""``cbe query --brief``: place, explanation, callers, callees, tests and code of one symbol on one short card."""
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from cbe import card, catalog_query, cli
+from cbe.token_budget import count_text_tokens
+from test_layers_o4 import _run
+
+
+def _edge(path: str, name: str, line: int | None, kind: str = "call", status: str = "resolved", end: str = "source") -> dict:
+    return {"id": f"{path}{name}{line}", "kind": kind, "status": status, "path": path, "line": line,
+            f"{end}_name": name, f"{end}_symbol": f"{path}::function::{name}"}
+
+
+def _record(**fields) -> dict:
+    return {"id": "src/a.py::function::walk", "name": "walk", "explain": "`walk` takes one step.", "incoming": [], "outgoing": [],
+            "live_ranges": [{"path": "src/a.py", "lines": [[3, 5]]}],
+            "live_source": [{"numbered_text": "# src/a.py:L3-L5\n3: def walk(d):\n4:     e = d\n5:     return e + 1"}], **fields}
+
+
+def test_the_card_has_the_place_the_explanation_the_callers_the_callees_the_tests_and_the_code():
+    text = card.brief_text(_record(
+        incoming=[_edge("src/run.py", "main", 9), _edge("src/run.py", "main", 12), _edge("src/run.py", "retry", 30),
+                  _edge("src/cli.py", "entry", 4), _edge("src/cli.py", "cli.py", 1, "import"), _edge("src/x.py", "x.py", 1, "import"),
+                  _edge("src/a.py", "a.py", None, "contains")],
+        outgoing=[_edge("src/a.py", "step", 4, end="target"), _edge("src/a.py", "left_pad", 5, status="external", end="target")],
+        tested_by=[{"test": "tests/test_a.py::function::test_walk", "by": "call"}]))
+    assert text.startswith("src/a.py::function::walk | src/a.py:L3-L5\n`walk` takes one step.\n")
+    assert "called from 4 place(s) in 2 file(s):\n  src/run.py: main L9,L12; retry L30\n  src/cli.py: entry L4\n" in text
+    assert "imported in 1 more file(s): src/x.py" in text and "contains" not in text
+    assert "calls 2: src/a.py::function::step; left_pad [external]" in text
+    assert "tests 1 in 1 file(s): tests/test_a.py (test_walk)" in text
+    assert "5:     return e + 1" in text and "--full" not in text
+
+
+def test_a_symbol_used_everywhere_stays_short_and_every_cut_says_how_much_is_left():
+    many = [_edge(f"src/part_{n:03}.py", f"caller_{k}_of_{n}", 10 + k) for n in range(80) for k in range(9)]
+    tests = [{"test": f"tests/test_{n:03}.py::function::test_{k}", "by": "call"} for n in range(50) for k in range(6)]
+    code = [{"numbered_text": "# src/a.py:L1-L400\n" + "\n".join(f"{n}: x = {n}" for n in range(1, 401))}]
+    record = _record(incoming=many, tested_by=tests, live_source=code,
+                     outgoing=[_edge("src/a.py", f"callee_{n}", n, end="target") for n in range(40)])
+    text = card.brief_text(record)
+    assert count_text_tokens(text) < 1_900
+    assert "called from 720 place(s) in 80 file(s)" in text and "… 68 more file(s), 612 place(s)" in text
+    assert "+5 more" in text and "calls 40:" in text and "… 28 more" in text
+    assert "tests 300 in 50 file(s)" in text and "… 44 more file(s)" in text and "(test_0, test_1, +4)" in text
+    assert "… 340 more lines: cbe source --id src/a.py::function::walk" in text
+    assert text.rstrip().endswith("cbe query src/a.py::function::walk --full lists everything that is cut here.")
+
+
+def test_a_map_without_a_test_index_keeps_the_callers_that_are_tests():
+    calls = [_edge("tests/test_a.py", "test_walk", 7), _edge("src/run.py", "main", 9)]
+    old = card.brief_text(_record(incoming=calls))
+    assert "called from 1 place(s) in 1 file(s):\n  src/run.py: main L9" in old
+    assert "tests 1 in 1 file(s): tests/test_a.py (test_walk)" in old
+    both = card.brief_text(_record(incoming=[*calls, _edge("tests/helpers.py", "helpers.py", 3)],
+                                   tested_by=[{"test": "tests/test_a.py::function::test_walk", "by": "call"}]))
+    assert "tests 2 in 2 file(s): tests/helpers.py (helpers.py); tests/test_a.py (test_walk)" in both
+
+
+def test_nothing_known_is_said_not_left_out():
+    text = card.brief_text(_record(incoming=[_edge("src/a.py", "a.py", None, "contains")], graph_state="provided"))
+    assert "called from: no caller found" in text and "tests: none found" in text and "calls: nothing" in text
+    text = card.brief_text(_record(graph_state="absent"))
+    assert "this map was made without a code graph" in text
+
+
+def test_what_a_reader_must_know_is_on_the_card():
+    text = card.brief_text(_record(uncertainties=["The unit is unknown."], ungrounded=["walks"],
+                                   extras=[{"topic": "Order", "note": "Call `open` first."}],
+                                   fact_check={"drifted_facts": [{"reason": "default changed"}]}))
+    for line in ("uncertain: The unit is unknown.", "Order: Call `open` first.", "check: names walks, not found",
+                 "fact_drift: default changed"):
+        assert line in text
+
+
+def test_brief_is_asked_for_and_full_is_the_default(tmp_path, capsys):
+    run, ids, _, _, _ = _run(tmp_path)
+
+    def out(*flags) -> str:
+        assert cli.main(["query", "--run-dir", str(run), ids[0], *flags]) == 0
+        return capsys.readouterr().out
+
+    record = catalog_query.query(run, ids[0])
+    assert record["graph_state"] == "absent" and "without a code graph" in card.brief_text(record)
+    assert out() == out("--full") == catalog_query.query_text(record)
+    assert out("--brief") == card.brief_text(record) != out()
+    assert json.loads(out("--json"))["id"] == ids[0]
+    file_id = ids[0].split("::")[0]  # a file and a tree node have no callers of their own: their text is the full one
+    assert cli.main(["query", "--run-dir", str(run), file_id, "--brief"]) == 0
+    assert capsys.readouterr().out == catalog_query.query_text(catalog_query.query(run, file_id))
+    assert "not read (--docs-only)" in out("--brief", "--docs-only")
+
+
+@pytest.mark.parametrize("flags", [["--full"], ["--json"], ["--units"], ["--edges", "all"]])
+def test_brief_goes_with_no_other_form(tmp_path, capsys, flags):
+    run, ids, _, _, _ = _run(tmp_path)
+    try:
+        code = cli.main(["query", "--run-dir", str(run), ids[0], "--brief", *flags])
+    except SystemExit as exc:
+        code = exc.code
+    assert code == 2 and re.search(r"--brief", capsys.readouterr().err)

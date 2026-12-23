@@ -127,6 +127,11 @@ def _lookup_parsers(sub) -> None:
     query_p.add_argument("--context", type=int, default=0, metavar="N",
                          help="include N surrounding lines in the live source slice (default: 0)")
     query_p.add_argument("--json", action="store_true", help="machine-readable object (no duplicate detail)")
+    form = query_p.add_mutually_exclusive_group()
+    form.add_argument("--brief", action="store_true",
+                      help="one short card: place, explanation, production callers by file, callees, tests by file, code; "
+                           "every cut says how much is left")
+    form.add_argument("--full", action="store_true", help="everything, one line for each edge and test (the default)")
     query_p.add_argument("--edges", default=None, help="expand frozen raw edges: all or comma-separated kinds")
     query_p.add_argument("--units", action="store_true",
                          help="print every unit explanation of a tree node and the nodes below it, "
@@ -684,6 +689,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(results, ensure_ascii=False, indent=2) if args.json else find_text(results),
                   end="\n" if args.json else "")
             return 0
+        if args.brief and (args.json or args.units or args.edges):
+            raise ValueError("cbe query --brief prints the card; drop --json, --units and --edges")
         if args.units:
             if args.json or args.edges:
                 raise ValueError("cbe query --units prints text; drop --json and --edges")
@@ -695,7 +702,9 @@ def main(argv: list[str] | None = None) -> int:
             _require_frozen_context(args.run_dir, "raw edges cannot be expanded")
         record = query(args.run_dir, args.id, edges=args.edges, repo=args.repo,
                        docs_only=args.docs_only, context_lines=args.context)
-        print(json.dumps(record, ensure_ascii=False, indent=2) if args.json else query_text(record),
+        from cbe.card import brief_text
+        print(json.dumps(record, ensure_ascii=False, indent=2) if args.json else
+              brief_text(record) if args.brief else query_text(record),
               end="\n" if args.json else "")
         return 0
     except ContextError as exc:
