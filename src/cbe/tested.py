@@ -11,7 +11,9 @@ as well. So a name counts only where a tool or a language gives it that meaning;
 from __future__ import annotations
 
 import builtins
+import io
 import re
+import tokenize
 from collections import defaultdict
 from pathlib import Path
 from typing import Iterable
@@ -45,6 +47,12 @@ _METHODS = {name for kind in (str, bytes, list, dict, set, int, float, Path) for
 _BUILTINS = set(dir(builtins))
 #: A shorter name is linked only when it is called as a function of a file the test file imports.
 TELLING_NAME = 6
+#: Languages that write text between single quotes too.
+_QUOTED = (".py", ".rb", ".php", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+#: ``to_root = util.to_root`` in a class body, and ``import lib.plain as p``.
+_TAKEN = re.compile(r"(?m)^[ \t]+(\w+)[ \t]*=[ \t]*(?:staticmethod\()?(?:\w+\.)*\1\)?[ \t]*$")
+_IMPORTED = re.compile(r"(?m)^\s*from\s+[\w.]+\s+import\s+(\([^)]*\)|[^\n]*)")
+_ALIAS = re.compile(r"\bimport\s[^\n;]*?\b(\w+)\s+as\s+(\w+)")
 _USE = re.compile(r"(?<!def )(?<!func )(?<!fn )(\.?)(?<![\w$])([A-Za-z_]\w*)(\s*\()?")
 
 
@@ -104,10 +112,47 @@ def used_by_production(graph: dict | None, test_files: set[str]) -> dict[str, li
     return {path: sorted(sources) for path, sources in sorted(used.items())}
 
 
+def _attribute_owners(rows: list[tuple[str, dict]], sources: dict[str, str]) -> dict[str, set[str] | None]:
+    """``{top-level function: what may stand before the dot when ``x.name()`` calls it}``: its module or
+    package, or one that imports it. ``None``: anything, because a class takes it as its method."""
+    taken, passed_on = set(), defaultdict(set)
+    for path, text in sources.items():
+        taken.update(_TAKEN.findall(text))
+        for name in {word for names in _IMPORTED.findall(text) for word in re.findall(r"\w+", names)}:
+            passed_on[name] |= _module_names(path)
+    return {row["id"]: None if row["name"] in taken else _module_names(path) | passed_on[row["name"]]
+            for path, row in rows if row["kind"] == "function" and "." not in row["name"]}
+
+
+def _module_names(path: str) -> set[str]:
+    return set(path.rsplit(".", 1)[0].split("/")[-2:])
+
+
 def _subject(path: str) -> str:
     """``tests/test_unit.py`` -> ``unit``: the name of the file a test file is about."""
     stem = path.rsplit("/", 1)[-1].split(".", 1)[0].lower()
     return re.sub(r"^tests?_|_(tests?|spec)$|tests?$", "", stem)
+
+
+def _code_only(path: str, source: str) -> list[str]:
+    """The lines of ``source`` without its comments and the text of its strings: what a string or a comment
+    names is not called. The expressions inside a Python f-string are code and stay."""
+    lines = source.split("\n")
+    if path.endswith(".py"):
+        try:
+            words = [token for token in tokenize.generate_tokens(io.StringIO(source).readline)
+                     if token.type in {tokenize.STRING, tokenize.COMMENT, tokenize.FSTRING_MIDDLE}]
+        except (tokenize.TokenError, SyntaxError):
+            words = None
+        if words is not None:
+            for token in reversed(words):
+                (first, left), (last, right) = token.start, token.end
+                if last <= len(lines):  # one blank for the text, and the line count stays
+                    lines[first - 1:last] = [lines[first - 1][:left] + " " + lines[last - 1][right:]] + [""] * (last - first)
+            return lines
+    quotes = r"""|'(?:\\.|[^'\\\n])*'""" if path.endswith(_QUOTED) else ""  # elsewhere ' marks a character or a lifetime
+    comment = "#" if path.endswith((".py", ".rb")) else "//"
+    return re.sub(rf"""(?m)"(?:\\.|[^"\\\n])*"{quotes}|(?<!\S){comment}.*$""", " ", "\n".join(lines)).split("\n")
 
 
 def index(inventory: dict[str, dict], edges: dict[str, dict], sources: dict[str, str]) -> dict[str, list[dict]]:
@@ -117,7 +162,9 @@ def index(inventory: dict[str, dict], edges: dict[str, dict], sources: dict[str,
     ``call``: the graph resolved a call, reference or inheritance from the test to the symbol.
     ``name``: the graph could not (a method on a fixture), but the test calls a name that is no common word
     and that one production symbol has, or one in a file the test file imports or is named after. Reading
-    the name as an attribute (``q.magnitude``) counts only for such a file."""
+    the name as an attribute (``q.magnitude``) counts only for such a file, and an attribute call reaches a
+    top-level function only through its module (``util.split``, not ``registry.split``) or a class that
+    takes it as a method."""
     test_files = test_paths(inventory)
     rows = [(path, row) for path, entry in inventory.items() for row in symbols.symbol_rows(path, entry["symbols"])]
     first = {sid: row["id"] for _, row in rows for sid in row["ids"]}
@@ -139,6 +186,8 @@ def index(inventory: dict[str, dict], edges: dict[str, dict], sources: dict[str,
                 reached[target][source] = "call"
     by_subject: dict[str, set[str]] = defaultdict(set)
     named: dict = defaultdict(list)
+    owners = _attribute_owners([row for row in rows if row[1]["id"] not in is_test],
+                               {path: text for path, text in sources.items() if path not in test_files})
     for path, row in rows:
         if row["id"] not in is_test:
             by_subject[_subject(path)].add(path)
@@ -148,15 +197,20 @@ def index(inventory: dict[str, dict], edges: dict[str, dict], sources: dict[str,
     own = defaultdict(set)
     for path, row in tests:
         own[path].add(row["name"].rsplit(".", 1)[-1])
+    code = {path: _code_only(path, sources.get(path, "")) for path in {path for path, _ in tests}}
+    alias = {path: {new: old for old, new in _ALIAS.findall("\n".join(lines))} for path, lines in code.items()}
     for path, row in tests:
         if row["kind"] == "module_residual":
             continue  # import lines name what the file uses, not what one test covers
         close = near[path] | by_subject[_subject(path)] | {path}
-        lines = sources.get(path, "").splitlines()
-        comment = r"(?m)(^|\s)#.*$" if path.endswith((".py", ".rb")) else r"(?m)(^|\s)//.*$"
-        text = re.sub(comment, "", "\n".join("\n".join(lines[start - 1:end]) for start, end in row["lines"]))
-        for dot, name, called in _USE.findall(text):
+        text = "\n".join("\n".join(code[path][start - 1:end]) for start, end in row["lines"])
+        for use in _USE.finditer(text):
+            dot, name, called = use.groups()
             targets = named.get(name, []) if name not in own[path] and (called or dot) else []
+            if dot and targets:
+                before = re.search(r"\w*$", text[max(0, use.start() - 80):use.start()]).group()
+                before = alias[path].get(before, before)
+                targets = [target for target in targets if (through := owners.get(target)) is None or before in through]
             if name in (_METHODS if dot else _BUILTINS) or (dot and len(name) < TELLING_NAME):
                 continue
             if len(targets) > 1 or not called or len(name) < TELLING_NAME:
