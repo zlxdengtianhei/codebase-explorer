@@ -7,8 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from cbe import checks, layer_tree, symbols
-from cbe.run_records import HostRunError, partial_path, read_accepted, state_dir, write_json
+from cbe import batching, checks, layer_tree, symbols
+from cbe.run_records import HostRunError, partial_path, read_accepted, repo_name, state_dir, write_json
 
 
 def _symbol_digests(context: dict[str, Any]) -> dict[str, str]:
@@ -45,6 +45,21 @@ def _id_index(state: dict[str, Any], symbol_digests: dict[str, str]) -> dict[str
     return index
 
 
+def git_identity(repo: Path) -> dict[str, str] | None:
+    """The repository a folder belongs to and its place in it, the same from every worktree; ``None`` outside git."""
+    done = [batching.git_lines(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+            batching.git_lines(repo, "rev-parse", "--show-prefix")]
+    return {"common_dir": str(Path(done[0][0]).resolve()), "prefix": "".join(done[1] or [])} if done[0] else None
+
+
+def _same_repository(before: dict[str, Any], state: dict[str, Any]) -> bool:
+    """One checkout, or two worktrees of one git repository. A run made before the identity was recorded
+    is asked at the path it read, when that is still there."""
+    old, new = Path(before.get("repo") or "").resolve(), Path(state["repo"]).resolve()
+    known = before.get("git") or (git_identity(old) if before.get("repo") and old.is_dir() else None)
+    return old == new or (known is not None and known == state.get("git"))
+
+
 def _page_cut(previous: Path) -> dict[str, Any]:
     """Where the earlier run cut its pages, for this run to cut them there too (``kept_pages``)."""
     try:
@@ -79,7 +94,7 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
         before_context = json.loads((previous / "context.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise HostRunError(f"--update needs a finished earlier run directory: {exc}") from exc
-    if Path(before.get("repo") or "").resolve() != Path(state["repo"]).resolve():
+    if not _same_repository(before, state):
         raise HostRunError("--update must name a run of the same repository")
     if before.get("schema") != state["schema"]:
         raise HostRunError("--update needs a run made by this CBE version; start a fresh plan")
@@ -155,6 +170,7 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
             state["clustering"] = {key: value for key, value in before["clustering"].items()
                                    if key in {"input", "contract_hashes", "read", "chunks"}}
             state["clustering"]["addresses"] = layer_tree.addresses(previous, before)
+    state["repo_name"] = repo_name(before)
     state["update_from"] = {"run_dir": str(previous), "run_tag": before["run_tag"], **_page_cut(previous)}
     return {"from_run_tag": before["run_tag"], "units_before": units_before,
             "units_kept": sum(len(units) for units in kept.values()),

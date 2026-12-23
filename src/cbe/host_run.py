@@ -57,6 +57,7 @@ from cbe.graph import read_graph_quality
 from cbe.graph_backends.registry import fallback_warning
 from cbe.run_records import (FALLBACK_CODES, RUN_VERSION_ERROR, HostRunError, RunState, detail_units, done_modules,
                              epoch, indexed_tests, log_event, module_output, module_task, new_task, read_accepted, read_files,
+                             repo_name,
                              semantic_units, settled, state_dir, task_order, task_title, utc_now, verified_context, write_json)
 from cbe.token_budget import count_text_tokens
 
@@ -174,7 +175,7 @@ def semantic_tree(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     records, edges = layer_tree.aggregation_inputs(run_dir, state)
     return file_groups.build_tree(
         records, edges, lambda uid: count_text_tokens(docs._build_unit_block(uid, records, file_groups.unit_name_of(records))),
-        int(state["groups"].get("page_max") or file_groups.PAGE_MAX), Path(state["repo"]).name)
+        int(state["groups"].get("page_max") or file_groups.PAGE_MAX), repo_name(state))
 
 
 def _module_inventory_ids(state: dict[str, Any], module: dict[str, Any]) -> list[str]:
@@ -280,7 +281,7 @@ def _build_markdown(run_dir: Path, state: dict[str, Any]) -> str | None:
     if "build_page" not in state:
         if "build_facts" in state:                     # --build-facts: the program-only page, no task
             extracted = json.loads((state_dir(run_dir) / "build_facts.json").read_text(encoding="utf-8"))
-            return build_facts.render(Path(state["repo"]).name, extracted)
+            return build_facts.render(repo_name(state), extracted)
         return None
     inputs = _build_inputs(run_dir)
     task, answer = state["tasks"].get("build"), read_accepted(run_dir, "build")
@@ -290,7 +291,7 @@ def _build_markdown(run_dir: Path, state: dict[str, Any]) -> str | None:
             if answer is None else
             f"The citation check dropped part of the answer ({len(task['flags'])} problem(s), listed in "
             "the `build` task's flags in host/state.json)." if task["flags"] else None)
-    return build_page.render(Path(state["repo"]).name, inputs, answer, note)
+    return build_page.render(repo_name(state), inputs, answer, note)
 
 
 def _drift(state: dict[str, Any], paths: list[str] | None = None) -> list[str]:
@@ -413,7 +414,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         tasks[f"review_{module.number + 1}"] = new_task(f"review_{module.number + 1}", "review", module.number)
     state = {
         "schema": SCHEMA, "cbe_version": __version__, "run_tag": secrets.token_hex(3),
-        "repo": str(repo), "snapshot_commit": _git_head_commit(repo),
+        "repo": str(repo), "git": carry_over.git_identity(repo), "snapshot_commit": _git_head_commit(repo),
         "run_dir": str(run_dir), "host": host, "driver": driver,
         "review": review, "jobs": jobs, "created_at": utc_now(), "updated_at": utc_now(), "status": "running",
         "context": {"schema": context.get("schema"),
@@ -704,7 +705,7 @@ def _body(run_dir: Path, state: dict[str, Any], task: dict[str, Any], *,
     if kind == "whole":
         return no_source, parts.whole_prompt(task, detail_units(run_dir, state)[0], state["inventory"]), 0
     if kind == "build":
-        return no_source, build_page.prompt(Path(state["repo"]).name, _build_inputs(run_dir)), 0
+        return no_source, build_page.prompt(repo_name(state), _build_inputs(run_dir)), 0
     if kind == "review":
         units = module_output(run_dir, state, task["module"])
         return (reading, prompts.review_prompt(

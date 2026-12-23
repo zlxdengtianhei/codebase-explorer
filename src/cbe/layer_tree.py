@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from cbe import aggregation, group_update, layers, prompts, skeleton, treename
-from cbe.run_records import (RunState, done_modules, log_event, new_task, partial_path, read_accepted, semantic_units,
+from cbe.run_records import (RunState, done_modules, log_event, new_task, partial_path, read_accepted, repo_name, semantic_units,
                              settled, state_dir, verified_context, write_json)
 
 
@@ -27,7 +27,7 @@ def semantic_tree(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     if not levels:
         return treename.empty_tree()
     _, edges = aggregation_inputs(run_dir, state)
-    return layers.assemble(levels, standing_overview(run_dir, state), Path(state["repo"]).name, edges,
+    return layers.assemble(levels, standing_overview(run_dir, state), repo_name(state), edges,
                            (state.get("clustering") or {}).get("addresses"))
 
 
@@ -54,7 +54,7 @@ def addresses(run_dir: Path, state: dict[str, Any]) -> dict[str, str]:
     if not layer_tasks or any(task["status"] != "done" for task in layer_tasks):
         return {}
     known = (state.get("clustering") or {}).get("addresses")
-    return layers.assemble(layer_levels(run_dir, state), None, Path(state["repo"]).name, [], known)["addresses"]
+    return layers.assemble(layer_levels(run_dir, state), None, repo_name(state), [], known)["addresses"]
 
 
 def task_ids(state: dict[str, Any], level: int) -> list[str]:
@@ -364,7 +364,7 @@ def overview_body(run_dir: Path, state: dict[str, Any]) -> str:
                  f"capability: {' '.join((group.get('capability') or '').split())}",
                  f"summary: {' '.join((group.get('summary') or '').split())}"]
         blocks.append("\n".join(lines))
-    return prompts.overview_prompt(Path(state["repo"]).name, blocks, earlier.get("overview") if "changed" in earlier else None)
+    return prompts.overview_prompt(repo_name(state), blocks, earlier.get("overview") if "changed" in earlier else None)
 
 
 def overview_answer(run_dir: Path, value: dict[str, Any]) -> dict[str, Any]:

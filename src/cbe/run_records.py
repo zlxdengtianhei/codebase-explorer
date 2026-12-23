@@ -24,6 +24,12 @@ RUN_VERSION_ERROR = catalog_query.RUN_VERSION_ERROR
 FALLBACK_CODES = ("source_reassembly_fallback", "context_fallback")   # diagnostics kept in the run state
 
 
+def repo_name(state: dict[str, Any]) -> str:
+    """What the run calls its repository: the name of its folder, or the name the first run of a chain of
+    updates gave it, so an update from another checkout keeps the address of the top page."""
+    return state.get("repo_name") or Path(state["repo"]).name
+
+
 class HostRunError(ValueError):
     pass
 

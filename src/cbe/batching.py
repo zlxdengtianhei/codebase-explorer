@@ -91,6 +91,12 @@ def _git(repo: Path, *arguments: str) -> list[str] | None:
     return [os.fsdecode(path) for path in done.stdout.split(b"\0") if path] if done.returncode == 0 else None
 
 
+def git_lines(repo: Path, *arguments: str) -> list[str] | None:
+    """The lines a read-only git command prints; ``None`` when git cannot answer."""
+    said = _git(repo, *arguments)
+    return None if said is None else [line for text in said for line in text.splitlines()]
+
+
 def _candidates(repo: Path) -> Iterable[Path]:
     """Every file that may be source: in a git checkout the tracked files and the new ones git does not
     ignore, also those of repositories inside it; elsewhere every file. A folder that git itself ignores
