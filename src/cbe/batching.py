@@ -100,14 +100,21 @@ def git_lines(repo: Path, *arguments: str) -> list[str] | None:
 def candidate_files(repo: Path) -> Iterable[Path]:
     """Every file that may be source: in a git checkout the tracked files and the new ones git does not
     ignore, also those of repositories inside it; elsewhere every file. A folder that git itself ignores
-    is read whole: a map of it was asked for by name."""
+    is read whole: a map of it was asked for by name. Nothing behind a linked folder: git still names the
+    tracked files of a folder that a link, perhaps out of the repository, has replaced."""
     listed = None if _git(repo, "check-ignore", ".") else _git(repo, "ls-files", "-z", "-co", "--exclude-standard")
     if listed is None:
         for folder, inner, names in os.walk(repo):
             inner[:] = [name for name in inner if name not in grammars.DEFAULT_EXCLUDE_DIR_NAMES]
             yield from (Path(folder, name) for name in names)
         return
-    for path in (repo / name for name in dict.fromkeys(listed)):
+    root, real = repo.resolve(), {}
+    for path in (repo / name for name in dict.fromkeys(listed) if name != "./"):  # a submodule not checked out names itself
+        folder = path.parent
+        if folder not in real:
+            real[folder] = folder.resolve() == root / folder.relative_to(repo)
+        if not real[folder]:
+            continue
         if path.is_dir() and not path.is_symlink():
             yield from candidate_files(path)
         else:

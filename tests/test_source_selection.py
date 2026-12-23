@@ -156,3 +156,49 @@ def test_a_backend_that_indexes_ignored_files_adds_none_of_them(tmp_path, repo):
     graph = analyze_graph(repo, tmp_path / "graph.json", backend="ast", registry=registry)
     assert "src/deep/skip.py" not in {row["path"] for row in graph["source_manifest"]}
     validate_graph_provenance(repo, graph)
+
+
+@pytest.fixture()
+def linked_away(tmp_path) -> Path:
+    """``pkg/greet.py`` is tracked; then ``pkg`` becomes a link to a folder outside the repository."""
+    root, outside = tmp_path / "linked", tmp_path / "outside"
+    _write(root, "kept.py", "pkg/greet.py")
+    _git(root, "init", "-q")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "one")
+    (root / "pkg").rename(tmp_path / "moved")
+    outside.mkdir()
+    (outside / "greet.py").write_text("def outside_marker():\n    return 1\n", encoding="utf-8")
+    (root / "pkg").symlink_to(outside, target_is_directory=True)
+    return root
+
+
+def test_a_file_behind_a_linked_folder_is_in_no_plan_and_no_graph(linked_away, tmp_path, capsys):
+    run, graph = tmp_path / "run", tmp_path / "graph.json"
+    assert cli.main(["graph", "build", str(linked_away), "--backend", "ast", "--output", str(graph)]) == 0
+    assert cli.main(["host", "plan", str(linked_away), "--run-dir", str(run), "--graph", str(graph)]) == 0
+    capsys.readouterr()
+    assert _paths(linked_away) == ["kept.py"]
+    written = [graph, *(path for path in run.rglob("*") if path.is_file())]
+    assert not [path.name for path in written if "outside_marker" in path.read_text(encoding="utf-8")]
+    assert [row["path"] for row in json.loads(graph.read_text())["source_manifest"]] == ["kept.py"]
+
+
+def test_a_linked_folder_inside_the_repository_is_not_read_twice(linked_away):
+    (linked_away / "pkg").unlink()
+    _write(linked_away, "real/greet.py")
+    (linked_away / "pkg").symlink_to("real", target_is_directory=True)
+    assert _paths(linked_away) == ["kept.py", "real/greet.py"]
+
+
+def test_a_submodule_that_is_not_checked_out_has_no_files(tmp_path):
+    library, top, clone = (tmp_path / name for name in ("library", "top", "clone"))
+    for root in (library, top):
+        _write(root, f"{root.name}.py")
+        _git(root, "init", "-q")
+        if root is top:
+            _git(root, "-c", "protocol.file.allow=always", "submodule", "add", str(library), "sub")
+        _git(root, "add", ".")
+        _git(root, "commit", "-qm", "one")
+    _git(tmp_path, "clone", "-q", str(top), str(clone))
+    assert _paths(top) == ["sub/library.py", "top.py"] and _paths(clone) == ["top.py"]

@@ -173,6 +173,13 @@ def test_the_repository_is_only_read(repo: Path, server) -> None:
     assert repo not in interpreter.parents and not interpreter.exists()
 
 
+def test_a_file_that_a_link_replaced_is_not_sent_to_the_server(repo: Path, tmp_path: Path) -> None:
+    (tmp_path / "outside.py").write_text("SECRET = 1\n", encoding="utf-8")
+    (repo / "app.py").unlink()
+    (repo / "app.py").symlink_to(tmp_path / "outside.py")
+    assert set(pyright_overlay._Symbols(_base(repo), repo).text) == set(FILES) - {"app.py"}
+
+
 def test_a_server_that_dies_is_an_error_the_registry_turns_into_a_diagnostic(repo: Path, server) -> None:
     binary = server({"die": 1})
     with pytest.raises(GraphBackendError, match="pyright-langserver stopped early"):

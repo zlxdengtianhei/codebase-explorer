@@ -210,7 +210,8 @@ class _Symbols:
                 self.by_file[node.rel_path].append(node)
                 if node.norm_kind != "module":
                     self.files_of[node.name].add(node.rel_path)
-        self.text = {path: (root / path).read_bytes() for path in self.by_file if (root / path).is_file()}
+        self.text = {path: (root / path).read_bytes() for path in self.by_file  # a backend may follow links out
+                     if (root / path).is_file() and (root / path).resolve().is_relative_to(root)}
         self.lines = {path: source.split(b"\n") for path, source in self.text.items()}
 
     def at(self, path: str, line: int, name: str | None = None) -> GraphNode | None:
