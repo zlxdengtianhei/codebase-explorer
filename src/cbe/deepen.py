@@ -32,6 +32,7 @@ from cbe.limits import (
     numbered_by_tokens,
     truncate_tokens,
 )
+from cbe.tested import is_test_path
 from cbe.token_budget import count_text_tokens
 
 SCHEMA = "cbe-deepen/1"
@@ -50,9 +51,7 @@ LIMIT_TRIES = 6
 
 USE_KINDS = ("call", "references", "extends")
 SKIP_KINDS = ("module_residual",)
-_TEST_DIR = re.compile(r"(?i)^(tests?|__tests__|__mocks__|specs?|fixtures?|testdata|test_data|e2e|"
-                       r"benchmarks?|examples?|samples?|demos?)$|(?i:\.tests?$)")
-_TEST_FILE = re.compile(r"(?i:^test_|_test\.|\.test\.|\.spec\.|^conftest\.py$)|[a-z]Tests?\.cs$")
+_DEMO_DIR = re.compile(r"(?i)^(benchmarks?|examples?|samples?|demos?)$")
 _CITE = re.compile(r"\s?\(L(\d+)(?:\s*[-–]\s*L?(\d+))?\)")
 
 
@@ -64,9 +63,9 @@ def overlay_path(run_dir: Path) -> Path:
     return run_dir / "host" / "deepen.json"
 
 
-def is_test_path(path: str) -> bool:
-    parts = path.split("/")
-    return any(_TEST_DIR.search(part) for part in parts[:-1]) or bool(_TEST_FILE.search(parts[-1]))
+def is_side_path(path: str) -> bool:
+    """Test, example or benchmark code: not what a reader of the product comes for."""
+    return is_test_path(path) or any(_DEMO_DIR.search(part) for part in path.split("/")[:-1])
 
 
 def _unit_paths(unit: dict) -> list[str]:
@@ -123,7 +122,7 @@ def select(catalog: dict, share: float = DEFAULT_SHARE) -> list[dict]:
     ranked = []
     for uid, unit in units.items():
         paths = _unit_paths(unit)
-        if unit.get("kind") in SKIP_KINDS or not paths or all(is_test_path(p) for p in paths):
+        if unit.get("kind") in SKIP_KINDS or not paths or all(is_side_path(p) for p in paths):
             continue
         c = counts.get(uid, {})
         if unit.get("kind") == "group" and not (c.get("users") or c.get("importers")):
@@ -180,7 +179,7 @@ def _neighbors(catalog: dict, uid: str) -> tuple[list[str], list[str]]:
         return f"- `{names.get(other, other)}` ({path}): {_summary(catalog, other)}"
     def ranked(found: dict[str, None]) -> list[str]:
         # Code that uses the unit tells its role; tests only fill the spare places.
-        return sorted(found, key=lambda other: is_test_path(other.split("::", 1)[0]))[:MAX_NEIGHBORS]
+        return sorted(found, key=lambda other: is_side_path(other.split("::", 1)[0]))[:MAX_NEIGHBORS]
     return [line(x) for x in ranked(callers)], [line(x) for x in ranked(callees)]
 
 

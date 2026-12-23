@@ -17,10 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from cbe import third_party
-from cbe.catalog_query import (TEST_PATH, _resolve_live_repo, _short_location, find_ranked, query,
+from cbe.catalog_query import (_resolve_live_repo, _short_location, find_ranked, query,
                                query_catalog, snapshot_metadata)
 from cbe.limits import ASK_SLICE_MAX_TOKENS, slice_lines_by_tokens
 from cbe.live_slice import SourceUnavailableError
+from cbe.tested import is_test_path
 
 LIKELY = 3
 SLICE_TOKENS = ASK_SLICE_MAX_TOKENS
@@ -69,7 +70,7 @@ def likely(rows: list[dict], count: int = LIKELY) -> list[dict]:
     for want_tests in (False, True):
         for row in rows:
             where = _first_range(row)
-            if where is None or where in seen or bool(TEST_PATH.search(where[0])) != want_tests:
+            if where is None or where in seen or is_test_path(where[0]) != want_tests:
                 continue
             seen.add(where)
             picked.append(row)

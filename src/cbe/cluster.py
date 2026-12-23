@@ -791,7 +791,7 @@ def plan_affinity_batches(
     is_test_fn=None,
 ) -> ClusterPlan:
     """Discover functional communities via Leiden, enforce floor, and balance ``prompt_tokens``."""
-    from cbe.batching import is_test_path  # noqa: PLC0415
+    from cbe.tested import is_test_path  # noqa: PLC0415
 
     if not file_tokens:
         empty_report = compute_balance_report(

@@ -14,7 +14,7 @@ from typing import Any
 
 from cbe import catalog_query, docs, layer_tree
 from cbe.detail_answers import BUDGET_MIN_SOURCE, SOURCE_BUDGET, length_counters
-from cbe.run_records import (FALLBACK_CODES, epoch, module_output, module_task, read_accepted, task_order,
+from cbe.run_records import (FALLBACK_CODES, epoch, module_output, module_task, read_accepted, read_files, task_order,
                              task_title)
 from cbe.token_budget import count_text_tokens
 
@@ -175,7 +175,7 @@ def read_budget(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     ``read_tokens`` is every prompt CBE built for a model call; ``source_read_tokens``
     is the part of it that is embedded source (design 2.2). A host subagent reads its
     files itself, so that read is not in this number and the basis says so."""
-    total = sum(row["tokens"] for row in state["files"])
+    total = sum(row["tokens"] for row in read_files(state))
     read = source = 0
     by_kind: Counter = Counter()
     source_by_kind: Counter = Counter()
@@ -423,11 +423,12 @@ def summary(run_dir: Path, state: dict[str, Any], *, units: dict, tree: dict[str
             read_budget: dict[str, Any], basis: dict[str, Any], clustering: dict[str, Any]) -> dict[str, Any]:
     """``summary.json`` after a render; ``state["verify"]`` holds the deterministic checks of that render."""
     pending, open_layers = _open_work(run_dir, state)
-    source_tokens = sum(row["tokens"] for row in state["files"])
+    source_tokens = sum(row["tokens"] for row in read_files(state))
     unexplained_rows = _unexplained(state)
     shape = _layer_shape(run_dir, state)
     result = {"status": state["status"], "driver": state.get("driver", "host"), "host": state["host"],
               "source_files": len(state["files"]), "source_tokens": source_tokens,
+              "test_files_indexed": len(state.get("test_files") or []),
               "modules": len(state["modules"]), "units": meta["units_rendered"],
               "semantic_nodes": meta["nodes"], "published_pages": _published_pages(tree, meta),
               "pending": pending + open_layers + (["overview"] if _overview_missing(run_dir, state) else [])

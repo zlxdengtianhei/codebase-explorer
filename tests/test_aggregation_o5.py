@@ -53,7 +53,7 @@ def test_small_host_keeps_one_tree(tmp_path):
 
 @pytest.mark.parametrize("failed_module", [False, True], ids=["repair", "failed-module"])
 def test_single_tree_waits_for_review_and_repair(tmp_path, failed_module):
-    run = Path(host_run.plan(_repo(tmp_path), tmp_path / "run", review="all", jobs=8)["run_dir"])
+    run = Path(host_run.plan(_repo(tmp_path), tmp_path / "run", review="all", jobs=8, explain_tests=True)["run_dir"])
 
     def submit(item, answer):
         Path(item["output_file"]).write_text(json.dumps(answer))

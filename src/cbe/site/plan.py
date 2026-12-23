@@ -16,21 +16,10 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass, field
 
-from cbe.batching import is_test_path
 from cbe.page_budget import DEFAULT_PAGE_BUDGET
+from cbe.tested import is_test_path
 
-# A path reads as test code under batching's rule or one of the forms it does not cover
-# (fixture folders, `*.test.*` and `*.spec.*` files, `__tests__`). This only decides which
-# sections the sidebar folds; batching keeps its own narrower rule for what it reads.
-_TEST_PARTS = ("/test/", "/tests/", "/__tests__/", "/fixtures/", "/testdata/")
-_TEST_NAMES = (".test.", ".spec.", "_test.")
 TEST_SHARE = 0.5
-
-
-def is_test_file(path: str) -> bool:
-    wrapped = "/" + path
-    return (is_test_path(path) or any(part in wrapped for part in _TEST_PARTS)
-            or any(name in path.rsplit("/", 1)[-1] for name in _TEST_NAMES))
 
 
 def unit_path(uid: str, unit: dict) -> str:
@@ -105,7 +94,7 @@ class SitePlan:
 
     def test_share(self, nid: str) -> float:
         uids = self.units_of(nid)
-        return sum(is_test_file(unit_path(u, self.units[u])) for u in uids) / max(1, len(uids))
+        return sum(is_test_path(unit_path(u, self.units[u])) for u in uids) / max(1, len(uids))
 
 
 def choose_page_level(nodes: dict, depth: dict[str, int], size: dict[str, int], budget: int) -> int:

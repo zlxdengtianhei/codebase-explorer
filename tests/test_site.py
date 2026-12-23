@@ -19,7 +19,8 @@ from cbe import docs
 from cbe.cli import main
 from cbe.site import build_site
 from cbe.site.markdown import block, inline
-from cbe.site.plan import build_plan, choose_page_level, is_test_file
+from cbe.site.plan import build_plan, choose_page_level
+from cbe.tested import is_test_path
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 TEXT = "It reads the incoming value, checks the boundary, and returns the result to the caller. "
@@ -367,6 +368,6 @@ def test_markdown_subset() -> None:
 
 
 def test_test_paths() -> None:
-    assert all(map(is_test_file, ("tests/a.py", "test/fixtures/x.js", "src/__tests__/a.ts", "pkg/a.test.ts",
+    assert all(map(is_test_path, ("tests/a.py", "test/fixtures/x.js", "src/__tests__/a.ts", "pkg/a.test.ts",
                                   "pkg/a.spec.js", "go/x_test.go", "a/test/b.js")))
-    assert not any(map(is_test_file, ("src/latest.py", "src/contest/a.py", "src/attest.js")))
+    assert not any(map(is_test_path, ("src/latest.py", "src/contest/a.py", "src/attest.js")))

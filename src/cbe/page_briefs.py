@@ -26,7 +26,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable
 
-from cbe.deepen import _CITE, USE_KINDS, _numbered, is_test_path
+from cbe.deepen import _CITE, USE_KINDS, _numbered, is_side_path
 from cbe.limits import (
     BRIEF_CALL_MAX_TOKENS,
     BRIEF_ENTRY_MAX_TOKENS,
@@ -136,7 +136,7 @@ def _paths(unit: dict) -> list[str]:
 
 def _is_test(unit: dict) -> bool:
     paths = _paths(unit)
-    return not paths or all(is_test_path(p) for p in paths)
+    return not paths or all(is_side_path(p) for p in paths)
 
 
 def _reach(start: str, nxt: dict[str, list[str]]) -> int:

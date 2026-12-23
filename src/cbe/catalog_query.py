@@ -14,6 +14,7 @@ from typing import Any
 from cbe import guidance, live_slice, verify_facts
 from cbe.live_slice import LiveSlice, SourceUnavailableError
 from cbe.symbols import SemanticError
+from cbe.tested import is_test_path
 
 RUN_VERSION_ERROR = "this run directory was made by a different version of cbe; start a new plan"
 
@@ -311,8 +312,6 @@ FIND_WEIGHTS = {"name": 10.0, "display_name": 10.0, "id": 8.0, "file": 6.0, "fil
                 "signatures": 5.0, "summary": 4.0, "explain": 3.0, "facts": 3.0}
 FIND_NEIGHBOUR_FIELDS = {"outgoing", "incoming", "relations", "reverse_relations", "unit_ranges"}
 FIND_DEFAULT_LIMIT = 10
-#: Test code ranks just below the code it tests for the same field hit (readers ask about behaviour).
-TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+(:|$)|\.(test|spec)\.\w+(:|$)")
 
 
 def _find_weight(field: str) -> float:
@@ -393,8 +392,8 @@ def find_ranked(run_dir: Path, term: str, limit: int = 25) -> dict[str, Any]:
             score += 100.0
         if "residual" in str(row["kind"]):
             score -= 1.0
-        if TEST_PATH.search(row["location"] or sid):
-            score -= 2.0
+        if is_test_path(sid.split("::", 1)[0]):
+            score -= 2.0  # test code ranks just below the code it tests (readers ask about behaviour)
         results.append(((-score, order), row))
     results.sort(key=lambda row: row[0])
     rows, folded, seen, units_seen = [], 0, set(), set()
@@ -692,6 +691,7 @@ def query(
     else:
         raise SemanticError(f"unknown unit, symbol or file: {symbol_id}; "
                             f"first use cbe find --run-dir {run_dir} --term {symbol_id}")
+    _add_tests(catalog, record)
     record.setdefault("name", symbol_id)
     record["display_name"] = catalog.get("short_names", {}).get(symbol_id, record["name"])
     if asked != symbol_id or member_name:
@@ -822,6 +822,20 @@ def query(
     return record
 
 
+def _add_tests(catalog: dict[str, Any], record: dict[str, Any]) -> None:
+    """``tested_by``: the tests that reach this symbol, or any symbol of this unit or file.
+    ``tests``: for test code, the symbols it reaches."""
+    index = catalog.get("tested_by") or {}
+    own = {record["id"], *(record.get("folded_members") or []), *(row["id"] for row in record.get("symbols") or []),
+           *(row["id"] for row in record.get("units") or [])}
+    covering = {row["test"]: row["by"] for sid in sorted(own) for row in reversed(index.get(sid) or [])}
+    if covering:
+        record["tested_by"] = [{"test": test, "by": by} for test, by in sorted(covering.items())]
+    reaches = [{"id": sid, "by": row["by"]} for sid, rows in index.items() for row in rows if row["test"] in own]
+    if reaches:
+        record["tests"] = reaches
+
+
 def node_units_text(run_dir: Path, node: str, depth: int | None = None) -> str:
     """Every unit explanation of one tree node and the nodes below it, in the pages' format.
 
@@ -863,6 +877,8 @@ def query_text(record: dict) -> str:
             lines.extend(f"{field}: {json.dumps(row, ensure_ascii=False)}" for row in value)
         else:
             lines.append(f"{field}: {value}")
+    lines += [f"tested_by: {row['test']} [{row['by']}]" for row in record.get("tested_by") or []]
+    lines += [f"tests: {row['id']} [{row['by']}]" for row in record.get("tests") or []]
     for direction in ("outgoing", "incoming", "imports", "raw_edges"):
         for edge in record.get(direction) or []:
             endpoint = "source" if direction == "incoming" else "target"

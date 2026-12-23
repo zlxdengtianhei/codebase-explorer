@@ -48,14 +48,14 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from cbe import (batching, build_facts, build_page, carry_over, checks, detail_answers, docs, file_groups, layer_tree,
-                 page_budget, parts, prompts, run_report, source_context, symbols)
+                 page_budget, parts, prompts, run_report, source_context, symbols, tested)
 from cbe import __version__
 from cbe.detail_answers import DETAIL_KINDS
 from cbe.grammars import ContextError
 from cbe.graph import read_graph_quality
 from cbe.graph_backends.registry import fallback_warning
 from cbe.run_records import (FALLBACK_CODES, RUN_VERSION_ERROR, HostRunError, RunState, detail_units, done_modules,
-                             epoch, log_event, module_output, module_task, new_task, read_accepted, semantic_units,
+                             epoch, log_event, module_output, module_task, new_task, read_accepted, read_files, semantic_units,
                              settled, state_dir, task_order, task_title, utc_now, verified_context, write_json)
 from cbe.token_budget import count_text_tokens
 
@@ -348,12 +348,16 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
          graph_path: Path | None = None, batch_target_tokens: int = batching.TARGET_TOKENS,
          batch_max_tokens: int = batching.MAX_TOKENS, build_tokens: int | None = None,
          update_from: Path | None = None, build_facts_page: bool = False,
-         groups: str | None = None) -> dict[str, Any]:
+         groups: str | None = None, explain_tests: bool = False) -> dict[str, Any]:
     """Freeze the source and plan the tasks. ``build_tokens`` (off when None) also freezes the
     README, docs and build manifests within that many tokens and queues the ``build`` task.
 
     ``update_from`` names an earlier run of the same repository: what the code change did
-    not touch is kept from it (see ``carry_over.from_previous_run``), so only changed code is read again."""
+    not touch is kept from it (see ``carry_over.from_previous_run``), so only changed code is read again.
+
+    Test files (``cbe.tested``) are indexed and linked to the code they reach, not read by a model.
+    ``explain_tests`` reads and explains them like other code; so does an update of a run that did,
+    and a repository that is all tests."""
     repo = repo.resolve()
     if not repo.is_dir():
         raise HostRunError("repository root is not a directory")
@@ -375,10 +379,14 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     if isinstance(context.get("graph"), dict):
         from cbe.graph_backends.schema import GraphSnapshot
         graph_snapshot = GraphSnapshot.from_dict(context["graph"])
-    total_source_tokens = sum(item.tokens for item in files)
+    test_files = {item.path for item in files if tested.is_test_path(item.path)}
+    if explain_tests or len(test_files) == len(files) or _explained_tests(update_from):
+        test_files = None
+    read = [item for item in files if item.path not in (test_files or ())]
+    total_source_tokens = sum(item.tokens for item in read)
     default_min_batch = 4_000 if (graph_snapshot is not None or total_source_tokens >= 8_000) else None
     modules = batching.plan(
-        files,
+        read,
         target_tokens=batch_target_tokens,
         max_tokens=batch_max_tokens,
         graph_snapshot=graph_snapshot,
@@ -408,6 +416,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         "modules": [{"number": module.number, "bucket": module.bucket, "title": batching.fallback_title(module),
                      "files": [item.path for item in module.files],
                      **({"part": module.part} if module.part else {})} for module in modules],
+        **({} if test_files is None else {"test_files": sorted(test_files)}),
         "tasks": tasks, "rendered": False, "verify": None,
         "runtime_environments": [_runtime_environment()],
     }
@@ -434,7 +443,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     (run_dir / "STATUS.md").write_text(run_report.status_markdown(state), encoding="utf-8")
     log_event(run_dir, "plan", f"{len(files)} files, {len(modules)} modules, {len(tasks)} tasks "
            f"(review {review}, jobs {jobs}, host {host})",
-           modules=len(modules), files=len(files), review=review, jobs=jobs, host=host)
+           modules=len(modules), files=len(files), test_files_indexed=len(test_files or ()),
+           review=review, jobs=jobs, host=host)
     if carried is not None:
         log_event(run_dir, "update", f"from run {carried['from_run_tag']}: kept {carried['units_kept']} of "
                   f"{carried['units_before']} unit(s) and {carried['layer_tasks_kept']} grouping task(s); "
@@ -445,12 +455,19 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     if run_dir.is_relative_to(runs_root):
         (repo / ".codebase-analysis" / "host-latest").write_text(str(run_dir) + "\n", encoding="utf-8")
     return {"run_dir": str(run_dir), "run_tag": state["run_tag"], "source_files": len(files),
-            "source_tokens": sum(item.tokens for item in files), "modules": len(modules),
+            "source_tokens": total_source_tokens, "test_files_indexed": len(test_files or ()),
+            "modules": len(modules),
             "tasks": len(tasks), "review": review, "jobs": jobs,
             **({"build_page_tokens": state["build_page"]["read_tokens"]} if "build_page" in state else {}),
             **({"update": carried} if carried is not None else {}),
             "progress_log": str(run_dir / "progress.log"),
             "next_action": f"cbe host next --run-dir {run_dir}"}
+
+
+def _explained_tests(update_from: Path | None) -> bool:
+    """Whether the run an update starts from explained its test code (as every run up to 4.2 did)."""
+    path = state_dir(Path(update_from)) / "state.json" if update_from is not None else None
+    return path is not None and path.is_file() and "test_files" not in json.loads(path.read_text(encoding="utf-8"))
 
 
 def _freeze_build_facts(repo: Path, host_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
@@ -1173,7 +1190,7 @@ def _render(run_dir: Path, state: dict[str, Any]) -> None:
                            overview=None if groups_by_files(state) else layer_tree.standing_overview(run_dir, state),
                            read_budget=read_budget,
                            clustering=clustering, graph=context.get("graph"), context=context, basis=basis,
-                           source_tokens=sum(row["tokens"] for row in state["files"]),
+                           source_tokens=sum(row["tokens"] for row in read_files(state)),
                            languages={row["path"]: row.get("language") or "unknown" for row in context["files"]},
                            build_page=_build_markdown(run_dir, state),
                            pages=pages_mode, page_budget_tokens=page_budget_tokens)
@@ -1214,7 +1231,7 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
         check("frozen_context_intact", False, str(exc)[:300])
     changed = _drift(state)
     check("sources_unchanged", not changed, changed[:20])
-    planned = [row["path"] for row in state["files"]]
+    planned = [row["path"] for row in read_files(state)]
     assigned = parts.covered_files(state["modules"], state["inventory"])
     duplicates = sorted({path for path in assigned if assigned.count(path) > 1})
     check("each_file_in_exactly_one_module", sorted(assigned) == sorted(planned) and not duplicates,
@@ -1224,7 +1241,7 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     except batching.BatchingError as exc:
         current = set()
         check("rescan", False, str(exc))
-    unplanned = sorted(current - set(planned))
+    unplanned = sorted(current - {row["path"] for row in state["files"]})
     check("no_unplanned_source_files", not unplanned, unplanned[:20])
     if not (run_dir / "docs" / "INDEX.md").is_file() or not (run_dir / "catalog.json").is_file():
         check("semantic_rendered", False, "docs/INDEX.md or catalog.json is missing")
@@ -1235,6 +1252,9 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
         tree = semantic_tree(run_dir, state)
         top_pm = docs.program_made_top_level(tree)
         checks += docs.verify(run_dir, state.get("inventory") or {}, units, dispositions, tree)
+        if "test_files" in state:
+            wrong = _test_index_errors(run_dir, state, units)
+            check("test_code_indexed_not_explained", not wrong, wrong[:20])
     except (symbols.SemanticError, OSError, ValueError) as exc:
         check("semantic_checks", False, str(exc)[:300])
     result: dict[str, Any] = {
@@ -1248,6 +1268,19 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
             + ", ".join(str(item["id"]) for item in top_pm[:12])
         ]
     return result
+
+
+def _test_index_errors(run_dir: Path, state: dict[str, Any], units: dict[str, dict]) -> list[str]:
+    """Test code that got onto a page or out of the catalog, and test links to nothing."""
+    catalog = json.loads((run_dir / "catalog.json").read_text(encoding="utf-8"))
+    symbols_of, tests = catalog["symbols"], set(state["test_files"])
+    owned = {symbol["id"] for path in tests for symbol in state["inventory"][path]["symbols"]}
+    wrong = [f"{sid}: not indexed as test code" for sid in sorted(owned)
+             if symbols_of.get(sid, {}).get("how") != "index_only"]
+    wrong += [f"{uid}: a page explains test code" for uid, unit in units.items()
+              if {uid, *(unit.get("members") or [])} & owned]
+    return wrong + [f"{target}: tested_by names {row['test']}" for target, rows in (catalog.get("tested_by") or {}).items()
+                    for row in rows if target not in symbols_of or target in owned or row["test"] not in owned]
 
 
 def verify(run_dir: Path) -> dict[str, Any]:

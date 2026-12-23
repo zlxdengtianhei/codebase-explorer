@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from cbe import build_page
+from cbe.tested import is_test_path
 from cbe.token_budget import count_text_tokens
 
 TOPIC_ORDER = tuple(build_page.TOPICS)          # install, build, test, package, release, integrate, configure, migrate
@@ -820,9 +821,8 @@ def _env_and_config(repo: Path, files: Iterable[str], facts: list[Fact]) -> None
     for rel in files:
         if Path(rel).suffix not in SOURCE_SUFFIXES:
             continue
-        parts = rel.lower().split("/")
-        if any(re.search(r"^(tests?|spec|__tests__|e2e|fixtures?|examples?|samples?|benchmarks?)$", part)
-               for part in parts[:-1]):
+        if is_test_path(rel) or any(re.search(r"^(examples?|samples?|benchmarks?)$", part)
+                                    for part in rel.lower().split("/")[:-1]):
             continue
         try:
             text = (repo / rel).read_text(encoding="utf-8")

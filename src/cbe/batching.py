@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from cbe import grammars
+from cbe.tested import is_test_path
 from cbe.token_budget import count_text_tokens
 
 
@@ -25,10 +26,6 @@ class BatchingError(ValueError):
 
 TARGET_TOKENS = 20_000
 MAX_TOKENS = 25_000
-
-
-def is_test_path(path: str) -> bool:
-    return path.startswith(("tests/", "test/", "t/")) or "/test_" in path
 
 
 @dataclass

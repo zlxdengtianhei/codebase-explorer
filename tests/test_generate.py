@@ -59,7 +59,7 @@ def test_generate_renders_and_accounts_for_each_physical_call(tmp_path, monkeypa
         return Completion(value, None, json.dumps(value), {"input": 200, "output": 2, "cache": 1}, 0.01)
 
     monkeypatch.setattr(generator, "invoke", fake_invoke)
-    result = generator.generate(repo, run_dir, model="example/model", jobs=2)
+    result = generator.generate(repo, run_dir, model="example/model", jobs=2, explain_tests=True)
     api_config = json.loads((run_dir / "api-completion.json").read_text(encoding="utf-8"))
     assert api_config["api_key_env"] == "OPENAI_API_KEY"
     assert "apiKey" not in json.dumps(api_config)
@@ -213,7 +213,8 @@ def test_generate_renders_partial_run_and_resume_finishes_pending_parts(tmp_path
         return Completion(value, None, json.dumps(value), {"input": 200, "output": 2, "cache": 1}, 0.01)
 
     monkeypatch.setattr(generator, "invoke", fake_invoke)
-    code = cli.main(["generate", str(repo), "--run-dir", str(run_dir), "--model", "example/model", "--jobs", "2"])
+    code = cli.main(["generate", str(repo), "--run-dir", str(run_dir), "--model", "example/model", "--jobs", "2",
+                     "--explain-tests"])
     first = json.loads(capsys.readouterr().out)
     assert code == 3 and first["status"] == "partial" and first["pending"] == ["module_2"]
     assert first["normalized"] == ["overview"]
@@ -263,7 +264,7 @@ def test_script_driver_sends_the_source_text_of_every_module_file(tmp_path, monk
     repo = _tiny_repo(tmp_path)
     prompts: dict[str, str] = {}
     _scripted_model(monkeypatch, input_tokens=1_000, prompts=prompts)
-    result = generator.generate(repo, tmp_path / "run", model="example/model", jobs=2)
+    result = generator.generate(repo, tmp_path / "run", model="example/model", jobs=2, explain_tests=True)
     assert result["status"] == "complete" and "partial_reason" not in result
     bodies = {path: (repo / path).read_text(encoding="utf-8") for path in ("src/pkg/jobs.py", "tests/test_jobs.py")}
     for path, text in bodies.items():
@@ -330,7 +331,7 @@ def test_preflight_refuses_a_source_changed_since_the_plan(tmp_path, monkeypatch
     run_dir = tmp_path / "run"
     called: dict[str, str] = {}
     _scripted_model(monkeypatch, input_tokens=1_000, prompts=called)
-    host_run.plan(repo, run_dir, review="sample", jobs=2, host="api", driver="script")
+    host_run.plan(repo, run_dir, review="sample", jobs=2, host="api", driver="script", explain_tests=True)
     (repo / "tests" / "test_jobs.py").write_text("def test_reserve():\n    assert True\n", encoding="utf-8")
     with pytest.raises(generator.SourceNotEmbedded, match="test_jobs.py"):
         generator.generate(repo, run_dir, model="example/model", jobs=2, resume=True)
@@ -360,7 +361,7 @@ def test_per_call_delivery_failure_fails_the_module(tmp_path, monkeypatch) -> No
     repo = _tiny_repo(tmp_path)
     run_dir = tmp_path / "run"
     _scripted_model(monkeypatch, input_tokens=1, prompts={})
-    result = generator.generate(repo, run_dir, model="example/model", jobs=1)
+    result = generator.generate(repo, run_dir, model="example/model", jobs=1, explain_tests=True)
     state = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))
     for number in (1, 2):
         task = state["tasks"][f"module_{number}"]
@@ -389,7 +390,7 @@ def test_call_without_reported_usage_is_recorded_not_failed(tmp_path, monkeypatc
         return Completion(value, None, json.dumps(value), None, 0.01)
 
     monkeypatch.setattr(generator, "invoke", quiet_invoke)
-    result = generator.generate(repo, run_dir, model="example/model", jobs=2)
+    result = generator.generate(repo, run_dir, model="example/model", jobs=2, explain_tests=True)
     assert result["status"] == "complete"  # unknown usage is recorded, not failed
     state = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))
     assert {row["task"] for row in state["usage_unknown"]} >= {"module_1", "module_2"}

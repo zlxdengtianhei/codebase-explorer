@@ -117,7 +117,7 @@ def _drive(run_dir: Path, *, decision: str = "accepted") -> list[str]:
 
 def test_full_host_run_renders_verifies_and_is_queryable(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
-    planned = host_run.plan(repo, review="sample", jobs=2, host="test")
+    planned = host_run.plan(repo, review="sample", jobs=2, host="test", explain_tests=True)
     run_dir = Path(planned["run_dir"])
     assert planned["source_files"] == 3 and planned["modules"] >= 2
     assert (repo / ".codebase-analysis" / "host-latest").read_text().strip() == str(run_dir)
@@ -171,7 +171,7 @@ def test_concurrency_limit_and_schema_retry_then_failure(tmp_path: Path) -> None
 
 def test_resume_adopts_finished_results_and_releases_lost_leases(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
-    run_dir = Path(host_run.plan(repo, tmp_path / "run", review="none", jobs=4)["run_dir"])
+    run_dir = Path(host_run.plan(repo, tmp_path / "run", review="none", jobs=4, explain_tests=True)["run_dir"])
     batch = host_run.next_tasks(run_dir)["tasks"]
     assert len(batch) >= 2
     done, lost = batch[0], batch[1:]
@@ -201,7 +201,7 @@ def test_review_all_queues_repairs_before_the_overview(tmp_path: Path) -> None:
 
 def test_a_sampled_review_with_findings_escalates_to_every_batch(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
-    run_dir = Path(host_run.plan(repo, tmp_path / "run", review="sample", jobs=8)["run_dir"])
+    run_dir = Path(host_run.plan(repo, tmp_path / "run", review="sample", jobs=8, explain_tests=True)["run_dir"])
     handed = _drive(run_dir, decision="needs_repair")
     state = json.loads((run_dir / "host" / "state.json").read_text())
     modules = state["modules"]
@@ -490,7 +490,7 @@ def test_script_prompt_embeds_source_and_host_task_lists_paths(tmp_path: Path) -
     repo = _repo(tmp_path)
     (repo / "src" / "pkg" / "empty.py").write_text("", encoding="utf-8")
     run_dir = tmp_path / "run"
-    host_run.plan(repo, run_dir, review="none", host="api", driver="script")
+    host_run.plan(repo, run_dir, review="none", host="api", driver="script", explain_tests=True)
     state = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))
     checked = 0
     for item in host_run.next_tasks(run_dir)["tasks"]:
@@ -831,7 +831,7 @@ def test_known_empty_file_is_indexed_without_a_model_call(tmp_path: Path) -> Non
     (repo / "tests").mkdir()
     (repo / "pkg" / "core.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
     (repo / "tests" / "__init__.py").write_text("", encoding="utf-8")
-    run_dir = Path(host_run.plan(repo, tmp_path / "run", review="none", jobs=2)["run_dir"])
+    run_dir = Path(host_run.plan(repo, tmp_path / "run", review="none", jobs=2, explain_tests=True)["run_dir"])
     state = json.loads((run_dir / "host" / "state.json").read_text())
     empty_module = next(row for row in state["modules"] if "tests/__init__.py" in row["files"])
     assert state["inventory"]["tests/__init__.py"]["symbols"] == []
@@ -871,7 +871,7 @@ def test_comment_only_file_still_reaches_the_model(tmp_path: Path) -> None:
 def test_tree_waits_for_repairs_so_new_group_units_get_an_owner(tmp_path: Path) -> None:
     """Repairs can add grp: units; the first ownership tree must include them."""
     repo = _repo(tmp_path)
-    run_dir = Path(host_run.plan(repo, tmp_path / "run", review="all", jobs=8)["run_dir"])
+    run_dir = Path(host_run.plan(repo, tmp_path / "run", review="all", jobs=8, explain_tests=True)["run_dir"])
     handed: list[str] = []
     for _ in range(60):
         batch = host_run.next_tasks(run_dir)

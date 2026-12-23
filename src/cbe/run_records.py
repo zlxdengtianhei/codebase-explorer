@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from cbe import catalog_query, parts
+from cbe import catalog_query, parts, tested
 from cbe.grammars import ContextError
 from cbe.graph import check_graph_source
 
@@ -65,6 +65,12 @@ def _verify_graph_manifest(repo: Path, state: dict[str, Any], context: dict[str,
                            "start a new plan") from exc
 
 
+def read_files(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """The planned files a model reads: all but the test files the run only indexes."""
+    indexed = set(state.get("test_files") or [])
+    return [row for row in state["files"] if row["path"] not in indexed]
+
+
 def verified_context(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     """Return the frozen context only if it is byte-identical to the plan.
 
@@ -100,8 +106,12 @@ def verified_context(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
 
 
 def semantic_units(run_dir: Path, state: dict[str, Any]) -> tuple[dict[str, dict], dict[str, dict]]:
-    """The detail units plus the whole units of cut units (see ``cbe.parts``)."""
+    """The detail units plus the whole units of cut units (see ``cbe.parts``); the symbols of test
+    files the run indexes without explaining are ``index_only``."""
     units, dispositions = detail_units(run_dir, state)
+    for path in state.get("test_files") or []:
+        for symbol in state["inventory"][path]["symbols"]:
+            dispositions[symbol["id"]] = {"how": "index_only", "unit": None, "reason": tested.NOT_EXPLAINED}
     for task in state["tasks"].values():
         answer = read_accepted(run_dir, task["id"]) if task["kind"] == "whole" and task["status"] == "done" else None
         if answer:

@@ -32,8 +32,9 @@ is not checked.
 """
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
+
+from cbe.tested import is_test_path
 
 #: Files that carry types only; a unit there is a declaration, never an implementation.
 TYPE_ONLY_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
@@ -44,9 +45,6 @@ DECLARATION_KINDS = frozenset({"interface", "type_alias"})
 IMPLEMENTATION_KINDS = frozenset({"class", "function", "method"})
 HEADER_SUFFIXES = (".h", ".hpp", ".hh", ".hxx")
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".m", ".mm")
-_TEST_DIRS = frozenset({"test", "tests", "spec", "specs", "__tests__", "testing", "testdata"})
-_TEST_FILE = re.compile(r"(^test_)|(_test\.)|(\.test\.)|(\.spec\.)|(\.tests\.)|(_spec\.)|"
-                        r"(Tests?\.(java|kt|rb|py|ts|js)$)", re.IGNORECASE)
 _TEST_MARKERS = ("tests.", "test.", "spec.", "test_", "_test", "_spec")
 #: A name found in more code files than this is a word, not a module: linking it would
 #: put unrelated work in one candidate (``Options``, ``Config``, ``init``).
@@ -91,13 +89,6 @@ def _stem(path: str) -> str:
             break
     dot = name.rfind(".")
     return name[:dot] if dot > 0 else name
-
-
-def is_test_path(path: str) -> bool:
-    """A path under a test directory, or a file named like a test."""
-    pieces = path.split("/")
-    return (any(piece.lower() in _TEST_DIRS for piece in pieces[:-1])
-            or bool(_TEST_FILE.search(pieces[-1])))
 
 
 def _is_type_only(path: str) -> bool:

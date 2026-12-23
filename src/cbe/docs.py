@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from cbe import concrete_facts, page_budget, treename
+from cbe import concrete_facts, page_budget, tested, treename
 from cbe.catalog_query import query_catalog
 from cbe.symbols import SemanticError, inventory_ids
 from cbe.token_budget import count_text_tokens
@@ -1096,6 +1096,7 @@ def _write_catalog(prep: _RenderPrep) -> dict:
         "relationships": {k: v for k, v in relationships.items() if k not in {"dependencies"}},
         "dispositions": prep.dispositions,
         "symbol_index": symbol_index,
+        **({"tested_by": tests} if (tests := tested.index(prep.inventory, prep.edge_table, prep.sources)) else {}),
         "inventory": prep.inventory,
         "short_names": prep.names,
         "symbols": catalog_symbol_rows,
@@ -1480,7 +1481,8 @@ def verify(run_dir: Path, inventory: dict, units: dict, dispositions: dict,
     # diagnostic soft signals (E4 / R-21) and never fail the run.
     _add_check(checks, "group_sizes_within_bounds", not empty_leaves or not units,
                {"problem_nodes": empty_leaves[:12], "signal_nodes": signal_nodes[:12]})
-    source_tokens = sum(entry.get("tokens", 0) for entry in inventory.values())
+    source_tokens = sum(entry.get("tokens", 0) for entry in inventory.values() if not entry["symbols"] or any(
+        (dispositions.get(symbol["id"]) or {}).get("reason") != tested.NOT_EXPLAINED for symbol in entry["symbols"]))
     pages_tokens = sum(
         count_text_tokens(text) for text in page_texts.values()
         if not treename.is_redirect_stub(text)

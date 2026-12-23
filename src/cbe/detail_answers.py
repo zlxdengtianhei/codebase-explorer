@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from cbe import checks, grounding, prompts, symbols
-from cbe.run_records import (log_event, module_output, partial_path, semantic_units, verified_context,
+from cbe.run_records import (log_event, module_output, partial_path, read_files, semantic_units, verified_context,
                              write_json)
 from cbe.token_budget import count_text_tokens
 
@@ -113,7 +113,7 @@ def _budget_gate(state: dict[str, Any], extra_source: int) -> bool:
 
     The gate is a real-repository budget; below ``BUDGET_MIN_SOURCE`` the fixed prompt
     overhead makes it meaningless, so such a run only reports its ratio."""
-    total = sum(row["tokens"] for row in state["files"])
+    total = sum(row["tokens"] for row in read_files(state))
     if total < BUDGET_MIN_SOURCE:
         return False
     return _source_spent(state) + extra_source > SOURCE_BUDGET * total

@@ -119,7 +119,7 @@ def test_an_update_compares_the_layers_once_all_changed_batches_are_back(tmp_pat
     from test_host_run import _answer, _drive, _repo as host_repo
 
     repo = host_repo(tmp_path)
-    first = Path(host_run.plan(repo, review="none", jobs=4, host="test")["run_dir"])
+    first = Path(host_run.plan(repo, review="none", jobs=4, host="test", explain_tests=True)["run_dir"])
     _drive(first)
     jobs = repo / "src" / "pkg" / "jobs.py"
     jobs.write_text(jobs.read_text(encoding="utf-8").replace("raise ValueError('negative')",
