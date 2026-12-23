@@ -296,10 +296,12 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 | 后端 | 是什么 | 怎样装 | CBE 怎样找到它 |
 |---|---|---|---|
 | `codegraph`（缺省） | [colbymchenry/codegraph](https://github.com/colbymchenry/codegraph)，MIT。本地代码索引，解析内核用 Rust 写；CBE 读它的 SQLite 库。测过 1.6.7。 | `curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh \| sh`（macOS、Linux；自带运行时），或 `npm i -g @colbymchenry/codegraph`。CBE 只要它的命令行：不必跑 `codegraph install`，那一步是把它接进编码 agent。 | `--codegraph-bin PATH`，然后 `CBE_CODEGRAPH_BIN`，然后 `PATH` 上的 `codegraph`，然后 `~/.cache/cbe/tools/codegraph/bin/codegraph` |
-| `cbm` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp)，MIT。单个静态二进制。测过 0.12.1。 | `curl -fsSL https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/install.sh \| bash -s -- --skip-config`（装到 `~/.local/bin`；`--skip-config` 让它不去改你的编码 agent 配置），或从它 GitHub releases 页下载发行包。 | `--cbm-bin PATH`，然后 `CBE_CBM_BIN`，然后 `PATH` 上的 `codebase-memory-mcp`，然后 `~/.cache/cbe/tools/cbm/codebase-memory-mcp` |
+| `cbm` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp)，MIT。单个静态二进制。测过 0.13.0。 | `curl -fsSL https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/install.sh \| bash -s -- --skip-config`（装到 `~/.local/bin`；`--skip-config` 让它不去改你的编码 agent 配置），或从它 GitHub releases 页下载发行包。 | `--cbm-bin PATH`，然后 `CBE_CBM_BIN`，然后 `PATH` 上的 `codebase-memory-mcp`，然后 `~/.cache/cbe/tools/cbm/codebase-memory-mcp` |
 | `ast` | CBE 内置：用 CBE 已装的 tree-sitter 语法建一张小图。不用下载。 | 不用装。 | 总是可用 |
 
 `cbe graph setup --check` 什么都不下载：它列出找到的后端和版本，codegraph 与 cbm 都没找到时退出码为 2。`cbe graph build --backend codegraph`（或 `cbm`、`ast`）指定一个后端，找不到就报错；缺省的 `auto` 顺着上表往下退，退到 `ast` 时在图的 diagnostics 里记 `fallback_backend_used`，建图和用这张图做计划时各在 stderr 上打一行提醒。
+
+**Python 可选：`cbe graph build REPO --output GRAPH --overlay pyright`。** pyright 的语言服务器按类型认名字，订正后端给的边；它要 Node.js 和 `npm install -g pyright`，对仓库只读，缺省关。在 flask、pint、tox 三仓、不装项目依赖时，人工标出的 168 条跨文件引用，只用 codegraph 1.6.7 找到 0.482（精度 0.988），加覆盖层（pyright 1.1.414）找到 0.970（精度 1.000）；标注者一人，抽了 48 个函数。“哪些测试覆盖这个符号”则有好有坏：tox 误连 111→10、漏连 199→4；pint 漏连 407→309，但误连 64→87；flask 漏连 43→16，误连 19→21。建图用时由 2—4 秒变为 18—34 秒。不加 `--overlay` 时，图和以前一样。讲解或回答会不会因此变好，没有测过（[细节](docs/reference.md#optional-pyright-for-python)）。
 
 三个后端在一个小 Python 仓上（`responses`，4 个源码文件；按边的种类数）：
 
