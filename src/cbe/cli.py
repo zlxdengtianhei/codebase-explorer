@@ -77,16 +77,21 @@ class _UsageParser(argparse.ArgumentParser):
 def _found_run_option(parser: argparse.ArgumentParser) -> None:
     parser.set_defaults(usage_parser=parser)
     parser.add_argument("--run-dir", type=_run_dir, default=None,
-                        help="run directory (default: the newest finished run of the repository you are in)")
+                        help="run directory (default: the newest finished run of --repo, else of the repository you are in)")
 
 
 def _find_run(args: argparse.Namespace) -> Path:
-    """The run a lookup without ``--run-dir`` reads; a newer run that was passed over is named on stderr."""
+    """The run a lookup without ``--run-dir`` reads: the newest finished one of ``--repo``, else of the folder it
+    runs in. ``stale`` takes that of ``--repo`` only. A newer run that was passed over is named on stderr."""
     from cbe.host_run import latest_finished
 
-    run, unfinished = latest_finished(Path.cwd())
+    given = getattr(args, "repo", None)
+    places = [place for place in (given, None if given and args.command == "stale" else Path.cwd()) if place]
+    run, unfinished, home = next((found for found in map(latest_finished, places) if found[0]), (None, "", None))
     if run is None:
-        args.usage_parser.error(f"no finished map in {Path.cwd()} or a folder above it; give --run-dir RUN_DIR")
+        args.usage_parser.error(f"no finished map in {' or '.join(map(str, places))} or a folder above it; give --run-dir RUN_DIR")
+    if given and home in given.resolve().parents:
+        args.repo = home  # a folder inside the mapped repository was named
     if unfinished:
         print(f"cbe: reading {run}; the newer run {unfinished} is not finished", file=sys.stderr)
     return run
@@ -144,7 +149,7 @@ def _lookup_parsers(sub) -> None:
                              "source (no model call); exit 3 when something is stale")
     _found_run_option(stale_p)
     stale_p.add_argument("--repo", type=_run_dir, default=None,
-                         help="use this repository's latest run and compare against this checkout")
+                         help="use this repository's newest finished run, unless --run-dir is given, and compare against this checkout")
     stale_p.add_argument("--json", action="store_true", help="machine-readable report")
     source_p = sub.add_parser("source", help="Print live workspace source slice by unit ID, symbol ID, class attribute, or file path")
     _found_run_option(source_p)
@@ -577,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
         if positional is not None and flagged is not None and positional != flagged:
             args.usage_parser.error(f"positional {field} conflicts with --{field}")
         setattr(args, field, flagged if flagged is not None else positional)
-    if args.command in {"find", "query", "ask", "source"} or (args.command == "stale" and args.repo is None):
+    if args.command in {"find", "query", "ask", "source", "stale"}:
         args.run_dir = args.run_dir or _find_run(args)
     try:
         header_language = getattr(args, "header_language", None)
@@ -675,9 +680,7 @@ def main(argv: list[str] | None = None) -> int:
                                        stale, stale_text)
 
         if args.command == "stale":
-            from cbe.host_run import latest_run
-
-            report = stale(args.run_dir or latest_run(args.repo), args.repo)
+            report = stale(args.run_dir, args.repo)
             print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else stale_text(report), end="")
             return 0 if report["fresh"] else 3
 

@@ -1,6 +1,7 @@
 """Inside a mapped repository a lookup needs no --run-dir: it takes the newest finished run."""
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,30 @@ def test_the_newest_of_two_finished_runs_is_taken(mapped):
     _run(second)
     host_run.render(run)  # rendering the older one again does not make it the newest
     assert host_run.latest_finished(repo / "pkg")[0] == second
+
+
+@pytest.mark.parametrize("command", [command for command in COMMANDS if command[0] != "find"], ids=lambda command: command[0])
+@pytest.mark.parametrize("below", ["", "pkg"])
+def test_a_repository_given_by_path_is_looked_up_the_same_way(mapped, tmp_path, monkeypatch, capsys, command, below):
+    """From anywhere, and past a newer run that is only planned."""
+    repo, run = mapped
+    newer = Path(host_run.plan(repo, review="none", jobs=8)["run_dir"])
+    monkeypatch.chdir(tmp_path)
+    assert cli.main([*command, "--repo", str(repo / below)]) == 0
+    found = capsys.readouterr()
+    assert str(run) in found.err and newer.name in found.err
+    assert cli.main([command[0], "--run-dir", str(run), *command[1:]]) == 0
+    assert capsys.readouterr().out == found.out
+
+
+def test_a_checkout_without_a_map_is_read_with_the_map_of_the_current_folder(mapped, tmp_path, capsys):
+    other = tmp_path / "other"
+    shutil.copytree(mapped[0], other, ignore=shutil.ignore_patterns(".codebase-analysis"))
+    assert cli.main(["query", "step_00_0", "--repo", str(other)]) == 0
+    assert "step_00_0" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exc:  # `stale` compares a repository with its own map
+        cli.main(["stale", "--repo", str(other)])
+    assert exc.value.code == 2 and "no finished map" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", COMMANDS, ids=lambda command: command[0])

@@ -243,7 +243,7 @@ $ cbe source --run-dir /absolute/path/to/run --repo /absolute/path/to/missing --
 live repository directory not found or inaccessible: /absolute/path/to/missing [snapshot_commit=…, planned_at=…]. No fallback to frozen context.json was performed; pass a valid --repo path or use --docs-only.
 ```
 
-`cbe stale --run-dir RUN [--repo REPO] [--json]` (or `cbe stale --repo REPO` for the repository's latest run) says which parts of a generated map no longer match the source. It calls no model. It compares each planned file's SHA-256 with the checkout and lists source files added since the plan (by the same rules `plan` uses). Inside a changed file it compares every symbol by three hashes: its signature, its body with comments and whitespace removed (the bodies of nested declarations excluded), and its outgoing calls. Only the symbols whose hashes changed are stale, with the units that hold them and those units' pages; a comment or blank line added at the top of a file marks nothing, and a moved or renamed symbol is reported as moved (`moved_symbols` in `--json`), not as removed and added. It exits 0 when the map is fresh and 3 when something is stale; published examples carry no run state, so it cannot run on them.
+`cbe stale --run-dir RUN [--repo REPO] [--json]` (or `cbe stale --repo REPO` for the repository's newest finished run; a newer run that is planned but not finished is passed over and named on stderr) says which parts of a generated map no longer match the source. It calls no model. It compares each planned file's SHA-256 with the checkout and lists source files added since the plan (by the same rules `plan` uses). Inside a changed file it compares every symbol by three hashes: its signature, its body with comments and whitespace removed (the bodies of nested declarations excluded), and its outgoing calls. Only the symbols whose hashes changed are stale, with the units that hold them and those units' pages; a comment or blank line added at the top of a file marks nothing, and a moved or renamed symbol is reported as moved (`moved_symbols` in `--json`), not as removed and added. It exits 0 when the map is fresh and 3 when something is stale; published examples carry no run state, so it cannot run on them.
 
 After one function body in a 4-file Python repository changed and a comment line was added at the top of its file:
 
@@ -376,7 +376,7 @@ that would turn the facts into a few cited sentences (`build_facts.brief_prompt`
 `cbe find --run-dir "$RUN" LIMIT` accepts the same search term as `--term LIMIT`.
 `cbe query --run-dir "$RUN" "$ID"` accepts the same ID as `--id "$ID"`.
 The flag forms and JSON output remain compatible. If both forms are supplied,
-their values must match; omitting both is an error. Inside a mapped repository `--run-dir` can be left out: the newest finished run is read. An unknown query ID suggests
+their values must match; omitting both is an error. Inside a mapped repository, or with `--repo REPO`, `--run-dir` can be left out: the newest finished run is read. An unknown query ID suggests
 using `cbe find` first.
 
 `summary.json` has a `basis` object, also printed under `Generation basis` in `RUN.md`.
