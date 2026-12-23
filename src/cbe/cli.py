@@ -627,7 +627,7 @@ def main(argv: list[str] | None = None) -> int:
             value = _host(args)
             print(json.dumps(value, ensure_ascii=False, indent=2))
             return 3 if args.host_command == "verify" and not value["ok"] else 0
-        from cbe.catalog_query import (find, find_text, node_units_text, query, query_text, source,
+        from cbe.catalog_query import (find, find_text, no_match_text, node_units_text, query, query_text, source,
                                        stale, stale_text)
 
         if args.command == "stale":
@@ -652,6 +652,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "find":
             results = find(args.run_dir, args.term, limit=args.limit)
+            if not results:
+                print(no_match_text(args.run_dir, args.term), file=sys.stderr)
             print(json.dumps(results, ensure_ascii=False, indent=2) if args.json else find_text(results),
                   end="\n" if args.json else "")
             return 0

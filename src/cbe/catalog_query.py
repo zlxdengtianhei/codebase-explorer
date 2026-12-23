@@ -278,8 +278,14 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
         "stale_units": units,
         "stale_pages": pages,
         "moved_symbols": moved_payload,
+        "new_symbols": [key for key in (delta_report.added if delta_report is not None else ())
+                        if "::" in key and "::module::" not in key],
         **({"delta": delta_payload} if delta_payload is not None else {}),
     }
+
+
+#: New symbols ``cbe stale`` prints; a new large file alone can bring hundreds.
+STALE_NEW_SHOWN = 40
 
 
 def stale_text(report: dict[str, Any]) -> str:
@@ -293,10 +299,16 @@ def stale_text(report: dict[str, Any]) -> str:
               f"pages: {len(report['stale_pages'])} page(s) describe changed code; trust the source there"]
     if report.get("moved_symbols"):
         lines.append(f"moved: {len(report['moved_symbols'])} symbol(s) reconciled across move/rename")
+    new = report.get("new_symbols") or []
+    if new:
+        lines.append(f"symbols: {len(new)} new, not in the map")
     for label, key, prefix in (("changed", "changed_files", ""), ("removed", "removed_files", ""),
                                ("new", "new_files", ""), ("page", "stale_pages", "docs/"),
                                ("unit", "stale_units", "")):
         lines += [f"{label}: {prefix}{value}" for value in report[key]]
+    lines += [f"new symbol: {key}" for key in new[:STALE_NEW_SHOWN]]
+    if len(new) > STALE_NEW_SHOWN:
+        lines.append(f"({len(new) - STALE_NEW_SHOWN} more new symbols: --json lists them all)")
     return "\n".join(lines) + "\n"
 
 
@@ -439,6 +451,12 @@ def find(run_dir: Path, term: str, limit: int = 25) -> list[dict[str, Any]]:
             units_seen.add(unit)
             rows.append(row)
     return rows[:limit]
+
+
+def no_match_text(run_dir: Path, term: str) -> str:
+    """What ``cbe find`` says on stderr when nothing holds the term."""
+    return (f'cbe: nothing in the map holds "{term}". Try one word of it, an identifier or a file name: '
+            f"cbe find --run-dir {run_dir} WORD. Code newer than the map: cbe stale --run-dir {run_dir}")
 
 
 def find_text(results: list[dict]) -> str:
