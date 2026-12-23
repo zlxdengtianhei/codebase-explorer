@@ -12,8 +12,11 @@ import ast
 import hashlib
 import os
 import re
+import subprocess
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Any, Iterable
 
 from cbe import grammars
 from cbe.tested import is_test_path
@@ -78,18 +81,69 @@ def _imports(path: str, source: str) -> set[str]:
     return names
 
 
-def source_paths(repo: Path) -> list[Path]:
-    """Every regular source file outside the excluded directories; symlinks are never followed."""
-    suffixes = grammars.registered_suffixes() | grammars.FALLBACK_SUFFIXES
-    return [path for path in sorted(repo.rglob("*"))
-            if path.is_file() and not path.is_symlink() and path.suffix.lower() in suffixes
-            and not any(part in grammars.DEFAULT_EXCLUDE_DIR_NAMES for part in path.relative_to(repo).parts)]
+def _git(repo: Path, *arguments: str) -> list[str] | None:
+    """The NUL-separated paths a read-only git command prints; ``None`` when git cannot answer."""
+    environment = {key: value for key, value in os.environ.items() if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
+    try:
+        done = subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, env=environment, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return [os.fsdecode(path) for path in done.stdout.split(b"\0") if path] if done.returncode == 0 else None
 
 
-def scan(repo: Path) -> list[SourceFile]:
+def _candidates(repo: Path) -> Iterable[Path]:
+    """Every file that may be source: in a git checkout the tracked files and the new ones git does not
+    ignore, also those of repositories inside it; elsewhere every file. A folder that git itself ignores
+    is read whole: a map of it was asked for by name."""
+    listed = None if _git(repo, "check-ignore", ".") else _git(repo, "ls-files", "-z", "-co", "--exclude-standard")
+    if listed is None:
+        yield from repo.rglob("*")
+        return
+    for path in (repo / name for name in dict.fromkeys(listed)):
+        if path.is_dir() and not path.is_symlink():
+            yield from _candidates(path)
+        else:
+            yield path
+
+
+def _is_source(path: Path, repo: Path, suffixes: frozenset[str]) -> bool:
+    return (path.suffix.lower() in suffixes and path.is_file() and not path.is_symlink()
+            and not any(part in grammars.DEFAULT_EXCLUDE_DIR_NAMES for part in path.relative_to(repo).parts))
+
+
+def excluded(path: str, patterns: Iterable[str]) -> bool:
+    """Whether a ``--exclude`` pattern covers ``path``: the whole path, a folder above it, or, for a pattern
+    without a slash, any one name in it. ``*`` crosses folders."""
+    for pattern in (pattern.rstrip("/") for pattern in patterns):
+        shapes = (pattern, pattern.removeprefix("**/"))
+        if any(fnmatchcase(path, shape) or fnmatchcase(path, shape + "/*") for shape in shapes):
+            return True
+        if "/" not in pattern and any(fnmatchcase(name, pattern) for name in path.split("/")):
+            return True
+    return False
+
+
+def source_paths(repo: Path, exclude: Iterable[str] = ()) -> list[Path]:
+    """Every regular source file outside the excluded directories, what git ignores and ``exclude``;
+    symlinks are never followed."""
+    suffixes, exclude = grammars.registered_suffixes() | grammars.FALLBACK_SUFFIXES, list(exclude)
+    return sorted(path for path in _candidates(repo) if _is_source(path, repo, suffixes)
+                  and not excluded(path.relative_to(repo).as_posix(), exclude))
+
+
+def left_out(repo: Path, exclude: Iterable[str]) -> dict[str, Any]:
+    """How many source files git ignores and how many ``exclude`` covers; empty when there are none."""
+    suffixes, exclude = grammars.registered_suffixes() | grammars.FALLBACK_SUFFIXES, list(exclude)
+    ignored = [] if _git(repo, "check-ignore", ".") else _git(repo, "ls-files", "-z", "-oi", "--exclude-standard") or []
+    counts = {"git_ignored": sum(_is_source(repo / name, repo, suffixes) for name in ignored),
+              "excluded": len(source_paths(repo)) - len(source_paths(repo, exclude)) if exclude else 0}
+    return {**counts, "patterns": exclude} if any(counts.values()) else {}
+
+
+def scan(repo: Path, exclude: Iterable[str] = ()) -> list[SourceFile]:
     """Read and measure every file of ``source_paths``."""
     files: list[SourceFile] = []
-    for path in source_paths(repo):
+    for path in source_paths(repo, exclude):
         raw = path.read_bytes()
         try:
             source = raw.decode("utf-8")
@@ -99,7 +153,7 @@ def scan(repo: Path) -> list[SourceFile]:
         files.append(SourceFile(rel, source, count_text_tokens(source), hashlib.sha256(raw).hexdigest(),
                                 _imports(rel, source)))
     if not files:
-        raise BatchingError("no supported source files")
+        raise BatchingError("no supported source files" + (" are left after --exclude" if exclude else ""))
     return files
 
 

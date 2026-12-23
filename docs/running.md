@@ -242,6 +242,12 @@ Read the table with these conditions:
 - Wall clock was recorded only, on a heavily loaded machine through a shared gateway. For example, the three svelte runs took 2.32, 2.69 and 3.18 hours ([Q-C](../evaluation/README.md#q-c-cost-and-size-e4b-e4c)).
 - The evaluation measured only the API path. A host-agent run spends your subscription instead; `cbe host import-usage` and `cbe host cost` report its usage afterwards.
 
+## Which files are read
+
+In a git checkout CBE reads the tracked files and the new ones git does not ignore. What `.gitignore` leaves out is left out here too; outside a checkout, and in a folder that git itself ignores, every source file is read. Folders such as `.git`, `node_modules` and `.venv` are never read.
+
+`--exclude GLOB` on `cbe host plan` and `cbe generate` leaves out more, for example generated code that is tracked: `--exclude showcase/reader --exclude '*.min.js'`. A pattern covers a whole path, a folder with everything below it, or, without a slash, any one name in a path; `*` crosses folders. The plan prints how many source files git ignored and how many the patterns cover (`files_left_out`). An update keeps the earlier run's patterns unless it is given its own.
+
 ## Test code
 
 A map explains the production code. Test code is indexed, not explained: no model reads it, it is on no page, and it does not change how the production code is grouped. `cbe find` and `cbe source` still find and print it. The program links each test to the code it reaches, and `cbe query` prints those tests as `tested_by:` lines (`[call]`: the code graph resolved the call; `[name]`: the test calls a name that one production symbol has and that is no common word).

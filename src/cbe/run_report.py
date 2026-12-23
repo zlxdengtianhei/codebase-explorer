@@ -422,6 +422,10 @@ def plan_notices(state: dict[str, Any], context: dict[str, Any]) -> list[str]:
     update that goes on explaining tests, and languages read without their parser."""
     told = skipped_tests(state)
     notices = []
+    if left := state.get("files_left_out"):
+        said = [f"{left['git_ignored']} ignored by git"] if left["git_ignored"] else []
+        said += [f"{left['excluded']} by --exclude ({', '.join(left['patterns'])})"] if left["excluded"] else []
+        notices.append(f"{left['git_ignored'] + left['excluded']} source file(s) left out: {', '.join(said)}")
     if "tests_skipped" in told:
         left_out = set(told["tests_skipped_files"])
         saved = sum(row["tokens"] if row["path"] in left_out else row.get("test_tokens", 0) for row in state["files"])

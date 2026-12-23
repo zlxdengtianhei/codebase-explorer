@@ -178,7 +178,7 @@ def _csv_task(task_id: str, review: str) -> str:
 
 def _check_run_request(run_dir: Path, *, model: str, resume: bool, update_from: Path | None,
                        explain_depth: float | None = None, groups: str | None = None,
-                       explain_tests: bool = False) -> None:
+                       at_start: bool = False) -> None:
     """Refuse a run that cannot start: no model, a run directory that does not fit the request,
     or an explain-depth share out of range."""
     if not model:
@@ -190,8 +190,8 @@ def _check_run_request(run_dir: Path, *, model: str, resume: bool, update_from: 
         from cbe import deepen
         if not 0 < explain_depth <= deepen.MAX_SHARE:
             raise GenerateError(f"--explain-depth takes a share of units in (0, {deepen.MAX_SHARE}]")
-    if resume and explain_tests:
-        raise GenerateError("--explain-tests is chosen when a run starts; it cannot be combined with --resume")
+    if resume and at_start:
+        raise GenerateError("--explain-tests and --exclude are chosen when a run starts; they cannot be combined with --resume")
     if resume and update_from is not None:
         raise GenerateError("--update starts a new run; it cannot be combined with --resume")
     if groups is not None and groups not in GROUP_MODES:
@@ -303,7 +303,7 @@ def _write_summary(run_dir: Path, result: dict[str, Any], *, stopped: str | None
 def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
                graph_path: Path | None, build_tokens: int | None, build_facts: bool,
                update_from: Path | None, groups: str | None = None,
-               explain_tests: bool = False) -> tuple[str, bool]:
+               explain_tests: bool = False, exclude: list[str] | None = None) -> tuple[str, bool]:
     """Plan a new run, or resume one (re-reading the build page's or the build facts' inputs first
     when asked). Returns the run's review mode and whether it groups by folders and files.
 
@@ -314,14 +314,14 @@ def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: b
 
     _plan_or_resume(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
                     build_tokens=build_tokens, build_facts=build_facts, update_from=update_from, groups=groups,
-                    explain_tests=explain_tests)
+                    explain_tests=explain_tests, exclude=exclude)
     state = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))
     return state["review"], host_run.groups_by_files(state)
 
 
 def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
                     graph_path: Path | None, build_tokens: int | None, build_facts: bool,
-                    update_from: Path | None, groups: str | None, explain_tests: bool) -> None:
+                    update_from: Path | None, groups: str | None, explain_tests: bool, exclude: list[str] | None) -> None:
     from cbe import host_run
 
     if resume:
@@ -341,7 +341,7 @@ def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resu
                   graph_path=graph_path, build_tokens=build_tokens,
                   batch_target_tokens=settings.get("batch_target_tokens", batching.TARGET_TOKENS),
                   batch_max_tokens=settings.get("batch_max_tokens", batching.MAX_TOKENS),
-                  update_from=update_from, build_facts_page=build_facts, groups=groups, explain_tests=explain_tests,
+                  update_from=update_from, build_facts_page=build_facts, groups=groups, explain_tests=explain_tests, exclude=exclude,
                   say=host_run.run_report.stderr_line)
 
 
@@ -375,8 +375,8 @@ def _after_passes(run_dir: Path, *, model: str, config: Path, timeout: int, jobs
     return host_run.finish(run_dir), extra
 
 
-def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = None,
-             jobs: int = 4, review: str | None = None, timeout: int | None = None,
+def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = None, jobs: int = 4,
+             review: str | None = None, timeout: int | None = None, exclude: list[str] | None = None,
              resume: bool = False, effort: str | None = None,
              graph_path: Path | None = None, api_base_url: str | None = None,
              api_key_env: str | None = None, default_timeout: int = 360,
@@ -408,7 +408,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     if jobs < 1 or default_timeout < 1 or review not in host_run.REVIEW_MODES or (timeout is not None and timeout < 1):
         raise GenerateError("jobs and timeout must be positive; review must be none, sample, or all")
     _check_run_request(run_dir, model=model, resume=resume, update_from=update_from, explain_depth=explain_depth,
-                       groups=(groups := groups or _groups_of(update_from)), explain_tests=explain_tests)
+                       groups=(groups := groups or _groups_of(update_from)), at_start=explain_tests or bool(exclude))
     config = _run_config(run_dir, config)
     settings = load_config(config, model)
     # The Python default (360) and the CLI default (420) stand behind an explicit --timeout or a config one.
@@ -424,7 +424,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     started = time.monotonic()
     review, forms = _start_run(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
                                build_tokens=build_tokens, build_facts=build_facts, update_from=update_from, groups=groups,
-                               explain_tests=explain_tests)
+                               explain_tests=explain_tests, exclude=exclude)
     csv_path = run_dir / "calls.csv"
     stopped: str | None = None
     limit_streak, pause_until = 0, 0.0

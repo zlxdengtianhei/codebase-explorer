@@ -252,6 +252,7 @@ To refresh the stale parts, plan with `--update RUN` ([running.md](running.md#up
 | Host command | Purpose |
 |---|---|
 | `cbe host update-graph --run-dir RUN --graph GRAPH` | Replace the dataflow layer of a completed run's frozen graph without rerunning model tasks. Kept for runs made with 3.x graphs; the 4.0 backends export no dataflow. |
+| `cbe host plan REPO --exclude GLOB` (also on `cbe generate`, repeatable) | Leave source files out by path, folder or name. Files git ignores are left out without it ([running.md](running.md#which-files-are-read)). |
 | `cbe host plan REPO --explain-tests` (also on `cbe generate`) | Explain test code like the rest. Without it a test file is indexed, linked to the code it reaches (`tested_by` in `cbe query`) and named in `docs/SKIPPED_TESTS.md`, which the plan writes before any model is called. An update keeps what the earlier run did. Use it when comparing CBE with a tool that explains test code ([running.md](running.md#test-code)). |
 
 `cbe video --run-dir RUN --out DIR` makes a narrated film from a finished run's map: no model call, the script assembled from the map's own text. Options and outputs are in [videos.md](videos.md).

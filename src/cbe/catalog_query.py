@@ -191,7 +191,7 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
     drifted = _drift({**state, "repo": str(root)})
     removed = sorted(path for path in drifted if not (root / path).is_file())
     changed = sorted(set(drifted) - set(removed))
-    added = sorted(rel for rel in (path.relative_to(root).as_posix() for path in source_paths(root))
+    added = sorted(rel for rel in (path.relative_to(root).as_posix() for path in source_paths(root, state.get("exclude") or ()))
                    if rel not in planned)
     catalog = json.loads(read_catalog_text(run_dir))
 

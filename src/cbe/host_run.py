@@ -359,7 +359,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
          graph_path: Path | None = None, batch_target_tokens: int = batching.TARGET_TOKENS,
          batch_max_tokens: int = batching.MAX_TOKENS, build_tokens: int | None = None,
          update_from: Path | None = None, build_facts_page: bool = False,
-         groups: str | None = None, explain_tests: bool = False, say: Callable[[str], None] | None = None) -> dict[str, Any]:
+         groups: str | None = None, explain_tests: bool = False, exclude: list[str] | None = None,
+         say: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Freeze the source and plan the tasks. ``build_tokens`` (off when None) also freezes the
     README, docs and build manifests within that many tokens and queues the ``build`` task.
 
@@ -368,7 +369,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
 
     Test code (``cbe.tested``) is indexed and linked to the code it reaches, not read by a model.
     ``explain_tests`` reads and explains it like other code; so does an update of a run that did,
-    and a repository that is all tests. ``say`` is told what is left out before a model is paid."""
+    and a repository that is all tests. ``say`` is told what is left out before a model is paid.
+    ``exclude`` holds glob patterns of files to leave out; ``None`` takes those of the run an update starts from."""
     repo = repo.resolve()
     if not repo.is_dir():
         raise HostRunError("repository root is not a directory")
@@ -377,7 +379,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     if jobs < 1:
         raise HostRunError("jobs must be positive")
     run_dir = _fresh_run_dir(repo, run_dir, driver)
-    files = batching.scan(repo)
+    exclude = _earlier(update_from).get("exclude") or [] if exclude is None else exclude
+    files = batching.scan(repo, exclude)
     selected = [item.path for item in files]
     context = _build_context(repo, selected, graph_path=graph_path)
     symbols.ensure_chunk_coverage(context, repo, selected)
@@ -416,7 +419,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         "context": {"schema": context.get("schema"),
                     "graph_present": bool(context.get("graph")),
                     "graph_digest": context_digest(context["graph"]) if context.get("graph") else None},
-        "inventory": inventory,
+        "inventory": inventory, "exclude": exclude, "files_left_out": batching.left_out(repo, exclude),
         "files": [{"path": item.path, "tokens": item.tokens, "digest": item.digest,
                    **({"test_tokens": test_tokens[item.path]} if item.path in test_tokens else {})} for item in files],
         "modules": [{"number": module.number, "bucket": module.bucket, "title": batching.fallback_title(module),
@@ -464,7 +467,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         (repo / ".codebase-analysis" / "host-latest").write_text(str(run_dir) + "\n", encoding="utf-8")
     return {"run_dir": str(run_dir), "run_tag": state["run_tag"], "source_files": len(files),
             "source_tokens": total_source_tokens, **run_report.skipped_tests(state, listed=False),
-            "modules": len(modules),
+            **({"files_left_out": state["files_left_out"]} if state["files_left_out"] else {}), "modules": len(modules),
             "tasks": len(tasks), "review": review, "jobs": jobs,
             **({"build_page_tokens": state["build_page"]["read_tokens"]} if "build_page" in state else {}),
             **({"update": carried} if carried is not None else {}),
@@ -474,8 +477,14 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
 
 def _explained_tests(update_from: Path | None) -> bool:
     """Whether the run an update starts from explained its test code (as every run up to 4.2 did)."""
+    state = _earlier(update_from)
+    return bool(state) and "test_files" not in state
+
+
+def _earlier(update_from: Path | None) -> dict[str, Any]:
+    """The state of the run an update starts from; empty without one."""
     path = state_dir(Path(update_from)) / "state.json" if update_from is not None else None
-    return path is not None and path.is_file() and "test_files" not in json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8")) if path is not None and path.is_file() else {}
 
 
 def _freeze_build_facts(repo: Path, host_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
@@ -1247,7 +1256,7 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     check("each_file_in_exactly_one_module", sorted(assigned) == sorted(planned) and not duplicates,
           {"planned": len(planned), "assigned": len(assigned), "duplicates": duplicates[:20]})
     try:
-        current = {item.path for item in batching.scan(Path(state["repo"]))}
+        current = {item.path for item in batching.scan(Path(state["repo"]), state.get("exclude") or ())}
     except batching.BatchingError as exc:
         current = set()
         check("rescan", False, str(exc))

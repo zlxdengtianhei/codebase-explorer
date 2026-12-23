@@ -1,0 +1,113 @@
+"""Which files a run reads: what git ignores and what ``--exclude`` names stay out, and the run says how many."""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from cbe import batching, cli, host_run
+from test_growth import _repo, _run
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True,
+                   capture_output=True)
+
+
+def _write(repo: Path, *names: str) -> None:
+    for name in names:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(f"def f_{abs(hash(name)) % 997}(a):\n    return a\n", encoding="utf-8")
+
+
+def _paths(repo: Path, exclude=()) -> list[str]:
+    return sorted(item.path for item in batching.scan(repo, exclude))
+
+
+@pytest.fixture()
+def repo(tmp_path) -> Path:
+    root = tmp_path / "repo"
+    _write(root, "src/a.py", "src/new.py", ".state/copy/a.py", "out/gen.py", "src/deep/skip.py", "out/kept.py")
+    (root / ".gitignore").write_text(".state/\nout/*\n!out/kept.py\nskip.py\n")
+    _git(root, "init", "-q")
+    _git(root, "add", "src/a.py", ".gitignore")
+    _git(root, "commit", "-qm", "one")
+    return root
+
+
+def test_ignored_files_are_left_out_and_new_files_are_read(repo):
+    assert _paths(repo) == ["out/kept.py", "src/a.py", "src/new.py"]
+    _git(repo, "add", "-f", "src/deep/skip.py")  # tracked, so not ignored
+    assert "src/deep/skip.py" in _paths(repo)
+    (repo / "src/a.py").unlink()                 # tracked and deleted
+    assert "src/a.py" not in _paths(repo)
+
+
+def test_a_directory_git_does_not_hold_is_scanned_as_before(tmp_path, repo):
+    plain = tmp_path / "plain"
+    _write(plain, "a.py", ".state/b.py")
+    (plain / ".gitignore").write_text(".state/\n")
+    assert _paths(plain) == [".state/b.py", "a.py"]
+    assert _paths(repo / ".state") == ["copy/a.py"]  # a map of a folder the repository ignores was asked for
+
+
+def test_a_part_of_a_repository_and_a_repository_inside_one_are_read(repo):
+    assert _paths(repo / "src") == ["a.py", "new.py"]
+    inner = repo / "vendored"
+    _write(inner, "lib.py", "junk/x.py")
+    (inner / ".gitignore").write_text("junk/\n")
+    _git(inner, "init", "-q")
+    assert {"vendored/lib.py"} == {path for path in _paths(repo) if path.startswith("vendored/")}
+
+
+@pytest.mark.parametrize("pattern, left", [
+    ("src/new.py", ["out/kept.py", "src/a.py"]), ("src", ["out/kept.py"]), ("src/", ["out/kept.py"]), ("*.py", []),
+    ("**/new.py", ["out/kept.py", "src/a.py"]), ("s*/n*", ["out/kept.py", "src/a.py"]), ("new.py", ["out/kept.py", "src/a.py"]),
+    ("rc", ["out/kept.py", "src/a.py", "src/new.py"])])
+def test_what_an_exclude_pattern_covers(repo, pattern, left):
+    if not left:
+        with pytest.raises(batching.BatchingError, match="--exclude"):
+            batching.scan(repo, [pattern])
+    else:
+        assert _paths(repo, [pattern]) == left
+
+
+def test_the_plan_says_how_many_files_it_left_out(repo, tmp_path, capsys):
+    assert cli.main(["host", "plan", str(repo), "--run-dir", str(tmp_path / "run"), "--exclude", "src/new.py",
+                     "--exclude", "nothing/*"]) == 0
+    captured = capsys.readouterr()
+    said = json.loads(captured.out)
+    assert said["source_files"] == 2 and said["files_left_out"] == {"git_ignored": 3, "excluded": 1, "patterns": ["src/new.py", "nothing/*"]}
+    assert "4 source file(s) left out: 3 ignored by git, 1 by --exclude" in captured.err
+
+
+def test_nothing_is_said_when_nothing_is_left_out(tmp_path, capsys):
+    assert cli.main(["host", "plan", str(_repo(tmp_path, files=2)), "--run-dir", str(tmp_path / "run")]) == 0
+    captured = capsys.readouterr()
+    assert "files_left_out" not in json.loads(captured.out) and "left out" not in captured.err
+
+
+def test_the_choice_lives_in_the_run_and_in_its_updates(tmp_path, capsys):
+    repo = _repo(tmp_path)
+    _write(repo, "gen/big.py")
+    first = tmp_path / "first"
+    assert cli.main(["host", "plan", str(repo), "--run-dir", str(first), "--exclude", "gen"]) == 0
+    _run(first)  # complete and verified: the rescan of `verify` leaves the same files out
+    capsys.readouterr()
+    assert cli.main(["stale", "--run-dir", str(first)]) == 0
+    capsys.readouterr()
+    for name, flags, held in (("second", [], False), ("third", ["--exclude", "other"], True)):
+        assert cli.main(["host", "plan", str(repo), "--run-dir", str(tmp_path / name), "--update", str(first), *flags]) == 0
+        state = json.loads((tmp_path / name / "host/state.json").read_text())
+        assert ("gen/big.py" in state["inventory"]) is held
+
+
+def test_exclude_is_chosen_when_a_run_starts(tmp_path):
+    from cbe.generate import GenerateError, generate
+
+    repo = _repo(tmp_path, files=2)
+    host_run.plan(repo, tmp_path / "run")
+    with pytest.raises(GenerateError, match="--exclude"):
+        generate(repo, tmp_path / "run", model="example/model", resume=True, exclude=["pkg"])

@@ -33,6 +33,13 @@ def _explain_tests_option(parser: argparse.ArgumentParser) -> None:
                              "call and no page; --update keeps what the earlier run did")
 
 
+def _exclude_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--exclude", action="append", default=None, metavar="GLOB",
+                        help="leave these source files out (repeatable): a path, a folder, or a name such as '*.min.js'; "
+                             "files git ignores are always left out; --update keeps the earlier run's patterns unless "
+                             "given its own")
+
+
 def _build_facts_option(parser: argparse.ArgumentParser, *, on_resume: bool = False) -> None:
     parser.add_argument("--build-facts", action="store_true",
                         help="write docs/BUILD.md from facts the program reads in build manifests, packaging, "
@@ -152,6 +159,7 @@ def _host_parsers(sub) -> argparse.ArgumentParser:
     _build_page_option(host_plan)
     _build_facts_option(host_plan)
     _explain_tests_option(host_plan)
+    _exclude_option(host_plan)
     for name, text in (("next", "Lease ready tasks up to the concurrency limit and write their instruction files"),
                        ("submit", f"Check one subagent result: detail (module/repair) allows {DETAIL_MAX_ATTEMPTS} answers, "
                                   f"others {MAX_ATTEMPTS}; a detail re-ask lists only the gaps and the last detail answer "
@@ -273,6 +281,7 @@ def build_parser() -> argparse.ArgumentParser:
                                  "are; with --resume, add the pass to an existing run; off unless given")
     _build_facts_option(generate_p, on_resume=True)
     _explain_tests_option(generate_p)
+    _exclude_option(generate_p)
     generate_p.add_argument("--groups", choices=("layers", "files"), default=None,
                             help="files: pages follow the repository's folders and files (a big folder is a "
                                  "section, a big file a page with its classes as headings) and the model writes "
@@ -391,7 +400,7 @@ def _host(args: argparse.Namespace):
         return host_run.plan(args.repo, args.run_dir, review=args.review, jobs=args.jobs, host=args.host,
                              graph_path=args.graph, build_tokens=args.build_page, update_from=args.update,
                              build_facts_page=_facts_wanted(args), explain_tests=args.explain_tests,
-                             say=host_run.run_report.stderr_line)
+                             exclude=args.exclude, say=host_run.run_report.stderr_line)
     if command == "update-graph":
         return host_run.update_graph(args.run_dir, args.graph)
     run_dir = args.run_dir or (host_run.latest_run(args.repo) if args.repo else None)
@@ -607,7 +616,8 @@ def main(argv: list[str] | None = None) -> int:
                              resume=args.resume, graph_path=args.graph, build_tokens=args.build_page,
                              api_base_url=args.base_url, api_key_env=args.api_key_env, update_from=args.update,
                              explain_depth=args.explain_depth,
-                             build_facts=_facts_wanted(args), groups=args.groups, explain_tests=args.explain_tests)
+                             build_facts=_facts_wanted(args), groups=args.groups, explain_tests=args.explain_tests,
+                             exclude=args.exclude)
             print(json.dumps(value, ensure_ascii=False, indent=2))
             # 3 means docs were rendered but some tasks are still pending.
             return 0 if value.get("status") == "complete" else 3
