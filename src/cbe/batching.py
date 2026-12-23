@@ -81,28 +81,49 @@ def _imports(path: str, source: str) -> set[str]:
     return names
 
 
-def _git(repo: Path, *arguments: str) -> list[str] | None:
-    """The NUL-separated paths a read-only git command prints; ``None`` when git cannot answer."""
+def _git(repo: Path, *arguments: str) -> tuple[list[str] | None, str]:
+    """The NUL-separated paths a read-only git command prints; or ``None``, and why git cannot answer."""
     environment = {key: value for key, value in os.environ.items() if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
     try:
         done = subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, env=environment, timeout=120, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return [os.fsdecode(path) for path in done.stdout.split(b"\0") if path] if done.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, str(exc)
+    if done.returncode != 0:
+        return None, done.stderr.decode("utf-8", "replace").strip()
+    return [os.fsdecode(path) for path in done.stdout.split(b"\0") if path], ""
 
 
 def git_lines(repo: Path, *arguments: str) -> list[str] | None:
     """The lines a read-only git command prints; ``None`` when git cannot answer."""
-    said = _git(repo, *arguments)
+    said, _ = _git(repo, *arguments)
     return None if said is None else [line for text in said for line in text.splitlines()]
+
+
+def _has_git(folder: Path) -> bool:
+    """Whether ``folder`` is the top of a checkout, a damaged one too: its ``.git`` is a file or a link, or
+    cannot be read, or holds a part of a repository. An empty ``.git`` never was one."""
+    mark = folder / ".git"
+    return os.path.lexists(mark) and (not mark.is_dir() or not os.access(mark, os.R_OK | os.X_OK) or any(
+        os.path.exists(mark / part) for part in ("HEAD", "objects", "refs", "index", "config")))
+
+
+def _git_files(repo: Path, *which: str) -> list[str] | None:
+    """What ``git ls-files`` lists; ``None`` where git has no say: outside a checkout, and in a folder that git
+    itself ignores (a map of it was asked for by name). In a checkout git must answer: without it nobody knows
+    which files are ignored, and reading them all would put them into the map unnoticed."""
+    if _git(repo, "check-ignore", ".")[0]:
+        return None
+    listed, why = _git(repo, "ls-files", "-z", *which, "--exclude-standard")
+    if listed is None and any(_has_git(folder) for folder in (repo.resolve(), *repo.resolve().parents)):
+        raise BatchingError(f"git cannot list the files of {repo}, so it is not known which ones it ignores: {why}")
+    return listed
 
 
 def candidate_files(repo: Path) -> Iterable[Path]:
     """Every file that may be source: in a git checkout the tracked files and the new ones git does not
-    ignore, also those of repositories inside it; elsewhere every file. A folder that git itself ignores
-    is read whole: a map of it was asked for by name. Nothing behind a linked folder: git still names the
-    tracked files of a folder that a link, perhaps out of the repository, has replaced."""
-    listed = None if _git(repo, "check-ignore", ".") else _git(repo, "ls-files", "-z", "-co", "--exclude-standard")
+    ignore, also those of repositories inside it; elsewhere every file. Nothing behind a linked folder:
+    git still names the tracked files of a folder that a link, perhaps out of the repository, has replaced."""
+    listed = _git_files(repo, "-co")
     if listed is None:
         for folder, inner, names in os.walk(repo):
             inner[:] = [name for name in inner if name not in grammars.DEFAULT_EXCLUDE_DIR_NAMES]
@@ -150,11 +171,11 @@ def left_out(repo: Path, exclude: Iterable[str]) -> dict[str, Any]:
     """How many source files git ignores and how many ``exclude`` covers; empty when there are none. git names a
     repository inside an ignored folder as one entry and not its files, so those are counted as repositories."""
     suffixes, exclude = grammars.registered_suffixes() | grammars.FALLBACK_SUFFIXES, list(exclude)
-    ignored = [] if _git(repo, "check-ignore", ".") else _git(repo, "ls-files", "-z", "-oi", "--exclude-standard") or []
-    inside = sum(name.endswith("/") for name in ignored)
+    ignored = _git_files(repo, "-oi") or []
+    inside = sum(name.endswith("/") and grammars.DEFAULT_EXCLUDE_DIR_NAMES.isdisjoint(name.split("/")) for name in ignored)
     counts = {"git_ignored": sum(_is_source(repo / name, repo, suffixes) for name in ignored),
               **({"ignored_repositories": inside} if inside else {}),
-              "excluded": len(source_paths(repo)) - len(source_paths(repo, exclude)) if exclude else 0}
+              "excluded": sum(excluded(path.relative_to(repo).as_posix(), exclude) for path in source_paths(repo)) if exclude else 0}
     return {**counts, "patterns": exclude} if any(counts.values()) else {}
 
 

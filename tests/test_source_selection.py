@@ -191,6 +191,73 @@ def test_a_linked_folder_inside_the_repository_is_not_read_twice(linked_away):
     assert _paths(linked_away) == ["kept.py", "real/greet.py"]
 
 
+@pytest.fixture()
+def hidden(tmp_path) -> Path:
+    root = tmp_path / "hidden"
+    _write(root, "pkg/a.py", "pkg/b.py")
+    (root / "ignored").mkdir()
+    (root / "ignored/drop.py").write_text("def hidden_marker():\n    return 1\n", encoding="utf-8")
+    (root / ".gitignore").write_text("ignored/\n")
+    _git(root, "init", "-q")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "one")
+    return root
+
+
+def _cut_index(repo: Path, monkeypatch) -> None:
+    index = repo / ".git/index"
+    index.write_bytes(index.read_bytes()[:20])
+
+
+def _no_git(repo: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PATH", "")
+
+
+def _worktree_without_its_repository(repo: Path, monkeypatch) -> None:
+    (repo / ".git").rename(repo.parent / "gone")
+    (repo / ".git").write_text(f"gitdir: {repo.parent / 'nowhere'}\n")
+
+
+def _no_head(repo: Path, monkeypatch) -> None:
+    (repo / ".git/HEAD").unlink()
+
+
+@pytest.mark.parametrize("breaks", [_cut_index, _no_git, _worktree_without_its_repository, _no_head])
+@pytest.mark.parametrize("below", ["", "pkg"])
+def test_a_checkout_git_cannot_list_is_an_error_and_not_a_scan_of_every_file(
+        hidden, tmp_path, monkeypatch, capsys, breaks, below):
+    breaks(hidden, monkeypatch)
+    run, graph = tmp_path / "run", tmp_path / "graph.json"
+    for command in (["host", "plan", str(hidden / below), "--run-dir", str(run)],
+                    ["graph", "build", str(hidden / below), "--backend", "ast", "--output", str(graph)]):
+        assert cli.main(command) == 2
+        captured = capsys.readouterr()
+        assert "git cannot list the files of" in captured.err and "hidden_marker" not in captured.out + captured.err
+    assert not graph.exists() and not (run / "context.json").exists()
+
+
+def test_a_plain_folder_needs_no_git(tmp_path, monkeypatch, capsys):
+    plain = tmp_path / "plain"
+    _write(plain, "a.py", "sub/b.py")
+    monkeypatch.setenv("PATH", "")
+    assert cli.main(["host", "plan", str(plain), "--run-dir", str(tmp_path / "run")]) == 0
+    assert cli.main(["graph", "build", str(plain), "--backend", "ast", "--output", str(tmp_path / "graph.json")]) == 0
+    capsys.readouterr()
+    assert _paths(plain) == ["a.py", "sub/b.py"]
+
+
+def test_what_is_left_out_is_counted_in_one_scan_and_not_inside_folders_that_are_never_read(repo, monkeypatch):
+    (repo / ".gitignore").write_text((repo / ".gitignore").read_text() + "node_modules/\n")
+    for name in ("node_modules/dep", ".state/one"):
+        _write(repo, f"{name}/lib.py")
+        _git(repo / name, "init", "-q")
+    scans, real = [], batching.source_paths
+    monkeypatch.setattr(batching, "source_paths", lambda *args: scans.append(args) or real(*args))
+    assert batching.left_out(repo, ["src/new.py"]) == {
+        "git_ignored": 3, "ignored_repositories": 1, "excluded": 1, "patterns": ["src/new.py"]}
+    assert len(scans) == 1
+
+
 def test_a_submodule_that_is_not_checked_out_has_no_files(tmp_path):
     library, top, clone = (tmp_path / name for name in ("library", "top", "clone"))
     for root in (library, top):
@@ -202,3 +269,9 @@ def test_a_submodule_that_is_not_checked_out_has_no_files(tmp_path):
         _git(root, "commit", "-qm", "one")
     _git(tmp_path, "clone", "-q", str(top), str(clone))
     assert _paths(top) == ["sub/library.py", "top.py"] and _paths(clone) == ["top.py"]
+
+
+def test_an_empty_git_folder_above_makes_no_checkout(tmp_path):
+    (tmp_path / ".git").mkdir()
+    _write(tmp_path / "plain", "a.py")
+    assert _paths(tmp_path / "plain") == ["a.py"]
