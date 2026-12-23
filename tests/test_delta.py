@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from cbe.delta import compute_delta, compute_source_delta, detect_git_renames
+from cbe.delta import REASON_OUT_CALLS, REASON_SIGNATURE, compute_delta, compute_source_delta, detect_git_renames
 from cbe.graph_backends.treesitter_fallback import TreeSitterFallbackBackend
 
 
@@ -52,6 +52,13 @@ def test_edit_single_function_marks_only_that_function_dirty() -> None:
     assert "pkg/svc.py::method::Service.start" in report.unchanged
     assert "pkg/svc.py::class::Service" in report.unchanged
     assert "pkg/svc.py::function::helper" in report.unchanged
+
+
+def test_a_changed_signature_is_its_own_reason() -> None:
+    old = "def scale(value):\n    return value * 2\n"
+    report = compute_source_delta({"a.py": old}, {"a.py": old.replace("(value)", "(value, by=2)")})
+    assert report.dirty_keys == ["a.py::function::scale"]
+    assert REASON_SIGNATURE in report.modified[0].reasons and REASON_OUT_CALLS not in report.modified[0].reasons
 
 
 def test_out_calls_change_marks_caller_dirty() -> None:

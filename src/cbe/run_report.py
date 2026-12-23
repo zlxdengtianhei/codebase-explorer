@@ -14,6 +14,7 @@ from typing import Any
 
 from cbe import catalog_query, docs, layer_tree
 from cbe.detail_answers import BUDGET_MIN_SOURCE, SOURCE_BUDGET, length_counters
+from cbe.group_update import ROUTE
 from cbe.run_records import (FALLBACK_CODES, epoch, module_output, module_task, read_accepted, read_files, task_order,
                              task_title)
 from cbe.token_budget import count_text_tokens
@@ -155,7 +156,7 @@ def _provider_usage(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
             rows = list(csv.DictReader(handle))
         for row in rows:
             name = row.get("task") or ""
-            kind = ("layer" if name.startswith("layer_") else name if name in {"overview", "build"}
+            kind = ("route" if name == ROUTE else "layer" if name.startswith("layer_") else name if name in {"overview", "build"}
                     else "detail")
             try:
                 incoming = int(row.get("input_tokens") or 0) + int(row.get("cache_tokens") or 0)

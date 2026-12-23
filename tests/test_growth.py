@@ -248,6 +248,26 @@ def test_new_files_that_arrive_together_do_not_overfill_the_group_they_join(tmp_
     assert sorted(sizes.values())[-2:] == [6, 11] and sizes["late-work"] == 5
 
 
+def test_what_an_older_file_gained_counts_before_a_new_file_joins_its_group(tmp_path):
+    repo = tmp_path / "repo"
+    for number in range(8):
+        _file(repo, f"part_{number:02}.py", [f"step_{number:02}_{index}" for index in range(6)])
+    first = _first(tmp_path, repo)
+    _file(repo, "alpha.py", [f"alpha_{index}" for index in range(5)])
+    text = {"title": "Late work", "capability": "Does late work.", "summary": "One job."}
+    say = lambda prompt: {"groups": [  # noqa: E731
+        {"group": label, **(text if "no text yet" in rest else {"unchanged": True})}
+        for label, rest in re.findall(r"(?m)^## (G\d+) — (.*)$", prompt)]}
+    probe, _ = _update(tmp_path, repo, first, say, name="probe")
+    where = _where(probe)
+    number = next(int(name[5:7]) for name, node in where.items() if name.startswith("step_") and node == where["alpha_0"])
+    _file(repo, f"part_{number:02}.py", [f"step_{number:02}_{index}" for index in range(10)])
+    second, _ = _update(tmp_path, repo, first, say)
+    # Six and the four its own file gained leave no room for five more: the new file stands beside it.
+    sizes = Counter(_where(second).values())
+    assert sizes[_where(second)[f"step_{number:02}_0"]] == 10 and sizes["late-work"] == 5
+
+
 def test_a_parent_divided_in_place_is_not_asked_about_the_groups_that_left_it(tmp_path, monkeypatch):
     repo = _repo(tmp_path, files=36)
 
@@ -510,3 +530,12 @@ def test_units_that_arrive_together_stay_together():
     assert set(_place(OLD, new, calls).values()) == {("g3", "calls")}
     member = ["a/x.py::class::Bag", "a/x.py::method::Bag.put"]  # a new class in a known file
     assert len(set(_place(OLD, member).values())) == 1
+
+
+def test_the_route_task_has_a_row_of_its_own_in_the_token_report(tmp_path):
+    from cbe import run_report
+
+    rows = ("layer_1_1,100,0,7", "layer_route,40,0,3", "layer_2_1,50,0,5", "module_1,10,0,2", "overview,10,0,1")
+    (tmp_path / "calls.csv").write_text("task,input_tokens,cache_tokens,output_tokens\n" + "\n".join(rows) + "\n")
+    report = run_report._provider_usage(tmp_path, {"tasks": {}})
+    assert report["output_by_kind"] == {"detail": 2, "layer": 12, "overview": 1, "route": 3}

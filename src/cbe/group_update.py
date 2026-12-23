@@ -117,6 +117,7 @@ def update_units(run_dir: Path, state: dict[str, Any], tids: list[str], records:
             for uid in joining:
                 if placed[uid][1] != "moved" and _path(uid, records) not in known_files:
                     arrived.setdefault(_path(uid, records), []).append(uid)
+            staying += len(joining) - sum(map(len, arrived.values()))  # what older files gained is here already
             for units in arrived.values():
                 if len(units) >= layers.MIN_GROUP and staying + len(units) > layers.MAX_GROUP:
                     text = treename.program_record(records, units)
