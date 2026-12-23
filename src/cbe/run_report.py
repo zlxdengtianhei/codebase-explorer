@@ -369,6 +369,13 @@ def skipped_tests(state: dict[str, Any], *, listed: bool = True) -> dict[str, An
                                          if not listed else "")} if files or inside else {})}
 
 
+def _used_note(sources: list[str] | None, shown: int = 3) -> str:
+    if not sources:
+        return ""
+    more = f" and {len(sources) - shown} more" if len(sources) > shown else ""
+    return " — **production code references this file**: " + ", ".join(f"`{path}`" for path in sources[:shown]) + more
+
+
 def skipped_tests_page(state: dict[str, Any]) -> tuple[str, str] | None:
     """The line INDEX.md opens with and the page it links: every file whose test code is not explained."""
     told = skipped_tests(state)
@@ -376,9 +383,14 @@ def skipped_tests_page(state: dict[str, Any]) -> tuple[str, str] | None:
         return None
     lines = ["# Skipped test code", "", told["tests_skipped"], "",
              "A file here that is not test code was misjudged by its name: `--explain-tests` brings it back.", ""]
+    uses = state.get("test_uses") or {}
+    if "test_uses" in state:
+        lines += ["Files here that production code references: "
+                  + ("not checked (no graph)." if state["test_uses"] is None else
+                     f"{len(uses)}, marked below; look at these first." if uses else "none found in the code graph."), ""]
     for title, paths in (("Test files", told["tests_skipped_files"]),
                          ("Files explained without the test code inside them", told["tests_skipped_inside_files"])):
-        lines += [f"## {title} ({len(paths)})", "", *(f"- `{path}`" for path in paths), ""] if paths else []
+        lines += [f"## {title} ({len(paths)})", "", *(f"- `{path}`{_used_note(uses.get(path))}" for path in paths), ""] if paths else []
     return f"{told['tests_skipped']} Every skipped file: [{docs.SKIPPED_TESTS}]({docs.SKIPPED_TESTS}).", "\n".join(lines)
 
 
@@ -413,7 +425,8 @@ def plan_notices(state: dict[str, Any], context: dict[str, Any]) -> list[str]:
     if "tests_skipped" in told:
         left_out = set(told["tests_skipped_files"])
         saved = sum(row["tokens"] if row["path"] in left_out else row.get("test_tokens", 0) for row in state["files"])
-        notices.append(f"{_skipped_what(told)} not explained, {saved:,} source tokens not read. The list: "
+        used = f"; production code references {len(state['test_uses'])} of them" if state.get("test_uses") else ""
+        notices.append(f"{_skipped_what(told)} not explained, {saved:,} source tokens not read{used}. The list: "
                        f"{Path(state['run_dir']) / 'docs' / docs.SKIPPED_TESTS} (--explain-tests explains them too)")
     elif told["explain_tests"] and "update_from" in state:
         if tests := tested.test_paths(row["path"] for row in state["files"]):

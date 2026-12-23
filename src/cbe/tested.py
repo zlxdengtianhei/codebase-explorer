@@ -89,6 +89,21 @@ def leave_out(context: dict) -> tuple[set[str], dict[str, int]] | None:
     return whole, inside
 
 
+def used_by_production(graph: dict | None, test_files: set[str]) -> dict[str, list[str]] | None:
+    """``{test file: the other files whose code the graph resolved a use of it from}``; ``None`` with no graph.
+    Production code seldom uses test code, so such a file may have been taken for a test by its name."""
+    if not graph:
+        return None
+    home = {node["id"]: node.get("path") for node in graph.get("nodes") or []}
+    used: dict[str, set[str]] = defaultdict(set)
+    for edge in graph.get("edges") or []:
+        source, target = home.get(edge.get("source")) or edge.get("path"), home.get(edge.get("target"))
+        if (target in test_files and source and source not in test_files
+                and edge.get("status") == "resolved" and edge.get("kind") != "contains"):
+            used[target].add(source)
+    return {path: sorted(sources) for path, sources in sorted(used.items())}
+
+
 def _subject(path: str) -> str:
     """``tests/test_unit.py`` -> ``unit``: the name of the file a test file is about."""
     stem = path.rsplit("/", 1)[-1].split(".", 1)[0].lower()

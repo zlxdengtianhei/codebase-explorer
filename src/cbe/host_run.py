@@ -344,6 +344,16 @@ def _runtime_environment() -> dict[str, Any]:
             "cbe": __version__, "dependencies": dependencies}
 
 
+def _fresh_run_dir(repo: Path, run_dir: Path | None, driver: str) -> Path:
+    if run_dir is None:
+        run_dir = repo / ".codebase-analysis" / "runs" / (
+            datetime.now(timezone.utc).strftime(f"{driver}-%Y%m%dT%H%M%SZ-") + secrets.token_hex(4))
+    run_dir = run_dir.resolve()
+    if (state_dir(run_dir) / "state.json").exists():
+        raise HostRunError("run directory already has a run; resume it or choose a fresh directory")
+    return run_dir
+
+
 def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIEW, jobs: int = 4,
          host: str = "other", driver: str = "host",
          graph_path: Path | None = None, batch_target_tokens: int = batching.TARGET_TOKENS,
@@ -366,12 +376,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         raise HostRunError("review must be none, sample, or all")
     if jobs < 1:
         raise HostRunError("jobs must be positive")
-    if run_dir is None:
-        run_dir = repo / ".codebase-analysis" / "runs" / (
-            datetime.now(timezone.utc).strftime(f"{driver}-%Y%m%dT%H%M%SZ-") + secrets.token_hex(4))
-    run_dir = run_dir.resolve()
-    if (state_dir(run_dir) / "state.json").exists():
-        raise HostRunError("run directory already has a run; resume it or choose a fresh directory")
+    run_dir = _fresh_run_dir(repo, run_dir, driver)
     files = batching.scan(repo)
     selected = [item.path for item in files]
     context = _build_context(repo, selected, graph_path=graph_path)
@@ -417,7 +422,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         "modules": [{"number": module.number, "bucket": module.bucket, "title": batching.fallback_title(module),
                      "files": [item.path for item in module.files],
                      **({"part": module.part} if module.part else {})} for module in modules],
-        **({} if left_out is None else {"test_files": sorted(test_files)}),
+        **({} if left_out is None else {"test_files": sorted(test_files),
+                                        "test_uses": tested.used_by_production(context.get("graph"), test_files)}),
         "tasks": tasks, "rendered": False, "verify": None,
         "runtime_environments": [_runtime_environment()],
     }
