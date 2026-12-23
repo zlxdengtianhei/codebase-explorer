@@ -73,13 +73,30 @@ class _UsageParser(argparse.ArgumentParser):
         super().error(message)
 
 
+def _found_run_option(parser: argparse.ArgumentParser) -> None:
+    parser.set_defaults(usage_parser=parser)
+    parser.add_argument("--run-dir", type=_run_dir, default=None,
+                        help="run directory (default: the newest finished run of the repository you are in)")
+
+
+def _find_run(args: argparse.Namespace) -> Path:
+    """The run a lookup without ``--run-dir`` reads; a newer run that was passed over is named on stderr."""
+    from cbe.host_run import latest_finished
+
+    run, unfinished = latest_finished(Path.cwd())
+    if run is None:
+        args.usage_parser.error(f"no finished map in {Path.cwd()} or a folder above it; give --run-dir RUN_DIR")
+    if unfinished:
+        print(f"cbe: reading {run}; the newer run {unfinished} is not finished", file=sys.stderr)
+    return run
+
+
 def _lookup_parsers(sub) -> None:
     """The read-side commands: find, ask, query, stale and source."""
     from cbe.ask import SLICE_LINES
 
     find_p = sub.add_parser("find", help="Search the generated symbol catalogue")
-    find_p.set_defaults(usage_parser=find_p)
-    find_p.add_argument("--run-dir", type=_run_dir, required=True)
+    _found_run_option(find_p)
     find_p.add_argument("term_pos", nargs="*", metavar="TERM",
                         help="text to find; several words are one term, quoted or not")
     find_p.add_argument("--term")
@@ -87,8 +104,7 @@ def _lookup_parsers(sub) -> None:
     find_p.add_argument("--json", action="store_true", help="machine-readable locator fields")
 
     ask_p = sub.add_parser("ask", help="Print the few places most likely to answer, with their numbered code")
-    ask_p.set_defaults(usage_parser=ask_p)
-    ask_p.add_argument("--run-dir", type=_run_dir, required=True)
+    _found_run_option(ask_p)
     ask_p.add_argument("term_pos", nargs="*", metavar="WORDS", help="identifiers or words from the question")
     ask_p.add_argument("--term")
     ask_p.add_argument("--repo", type=lambda value: Path(value).expanduser(), default=None,
@@ -101,8 +117,7 @@ def _lookup_parsers(sub) -> None:
     ask_p.add_argument("--limit", type=int, default=10, help="matches to list with --list (default: 10)")
 
     query_p = sub.add_parser("query", help="Return explanation, live workspace source slice, fact check and 1-hop neighbors")
-    query_p.set_defaults(usage_parser=query_p)
-    query_p.add_argument("--run-dir", type=_run_dir, required=True)
+    _found_run_option(query_p)
     query_p.add_argument("id_pos", nargs="?", metavar="ID")
     query_p.add_argument("--id")
     query_p.add_argument("--repo", type=lambda value: Path(value).expanduser(), default=None,
@@ -120,12 +135,12 @@ def _lookup_parsers(sub) -> None:
                          help="with --units: levels below the node to print (0 is the node alone)")
     stale_p = sub.add_parser("stale", help="List the files, units and pages that no longer match the "
                              "source (no model call); exit 3 when something is stale")
-    stale_p.add_argument("--run-dir", type=_run_dir, default=None)
+    _found_run_option(stale_p)
     stale_p.add_argument("--repo", type=_run_dir, default=None,
                          help="use this repository's latest run and compare against this checkout")
     stale_p.add_argument("--json", action="store_true", help="machine-readable report")
     source_p = sub.add_parser("source", help="Print live workspace source slice by unit ID, symbol ID, class attribute, or file path")
-    source_p.add_argument("--run-dir", type=_run_dir, required=True)
+    _found_run_option(source_p)
     source_p.add_argument("--id", required=True)
     source_p.add_argument("--repo", type=lambda value: Path(value).expanduser(), default=None,
                           help="live workspace repository path (never falls back to frozen context.json)")
@@ -547,6 +562,8 @@ def main(argv: list[str] | None = None) -> int:
         if positional is not None and flagged is not None and positional != flagged:
             args.usage_parser.error(f"positional {field} conflicts with --{field}")
         setattr(args, field, flagged if flagged is not None else positional)
+    if args.command in {"find", "query", "ask", "source"} or (args.command == "stale" and args.repo is None):
+        args.run_dir = args.run_dir or _find_run(args)
     try:
         header_language = getattr(args, "header_language", None)
         if header_language:
@@ -645,8 +662,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "stale":
             from cbe.host_run import latest_run
 
-            if args.run_dir is None and args.repo is None:
-                raise ValueError("cbe stale: pass --run-dir, or --repo to use the repository's latest run")
             report = stale(args.run_dir or latest_run(args.repo), args.repo)
             print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else stale_text(report), end="")
             return 0 if report["fresh"] else 3

@@ -39,6 +39,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import secrets
 import sys
 import time
@@ -322,7 +323,6 @@ def _runtime_environment() -> dict[str, Any]:
     """Record declared distribution requirements, including optional dependencies."""
     import importlib.metadata as metadata
     import platform
-    import re
     import sys
 
     try:
@@ -607,6 +607,22 @@ def latest_run(repo: Path) -> Path:
     if not pointer.is_file():
         raise HostRunError(f"no run recorded under {repo}; pass --run-dir")
     return Path(pointer.read_text(encoding="utf-8").strip())
+
+
+def latest_finished(start: Path) -> tuple[Path | None, str]:
+    """The newest finished run of the nearest folder at or above ``start`` that has one, and the name of a
+    newer run there that is not finished. ``host-latest`` is no answer: it is written when a run is planned."""
+    for folder in (start.resolve(), *start.resolve().parents):
+        rows = []
+        for context in (folder / ".codebase-analysis" / "runs").glob("*/context.json"):  # written once, by the plan
+            run, done = context.parent, False
+            with contextlib.suppress(OSError, json.JSONDecodeError):
+                done = json.loads((run / "summary.json").read_text(encoding="utf-8")).get("status") == "complete"
+            rows.append((context.stat().st_mtime_ns, run, done and (run / "catalog.json").is_file()))
+        rows.sort()
+        if finished := [run for _, run, done in rows if done]:
+            return finished[-1], "" if rows[-1][2] else rows[-1][1].name
+    return None, ""
 
 
 # ---------------------------------------------------------------- scheduling
