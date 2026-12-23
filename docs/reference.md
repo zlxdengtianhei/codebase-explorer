@@ -21,7 +21,7 @@ cbe --version
 cbe languages
 ```
 
-`cbe --version` prints `cbe 4.4.0`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
+`cbe --version` prints `cbe 4.5.0`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
 
 The standard installation includes Tree-sitter grammars for C, C++, Python, JavaScript, TypeScript/TSX, Java, and Go. The `languages` extra adds Ruby, Rust, PHP, and C#; `languages-community` adds the community grammars for Kotlin and Swift:
 
@@ -211,7 +211,7 @@ explain: not explained; indexed without prose
 
 What it catches and what it does not, from a replay on the seven example runs (no model call): in the one run where a model had attached explanations to the wrong symbols (27 wrong out of 46), 22 of the 37 explanations of that answer were suspect (21 of the 27 wrong ones), so the answer would have been refused; in the 56 answers of the other six runs at most 14% were suspect, so none would have been refused. Taken one at a time, 53 of the 1,790 explanations in those six runs (3.0%) were suspect, which is why a single suspect is not acted on. The check does not catch an explanation that uses the right names and describes the behaviour wrongly, and it has been measured on one wrong answer only.
 
-`cbe query ID --brief` prints one short card instead: the place, the explanation with its open points, production callers by file, callees, tests by file, and up to 60 lines of code. Every list has a limit and every cut says how much it leaves out. `--full` names the complete text, which is the default.
+`cbe query ID --brief` prints one short card instead: the place, the explanation with its open points, production callers by file, callees, tests by file, and up to 60 lines of code. Every list has a limit and every cut says how much it leaves out. `--full` names the complete text, which is the default: with the card an agent used fewer tokens on 44 questions, but that its answers are as good was not shown by the line set beforehand ([changelog](../CHANGELOG.md)).
 
 **Common mistakes.** Each of these exits 2 and prints the error on stderr (the message text is shortened here):
 
@@ -445,7 +445,7 @@ Four files of [cJSON](https://github.com/DaveGamble/cJSON) at commit `6d9f244`, 
 
    ```sh
    uv tool install codebase-explorer      # or: pipx install codebase-explorer; from a checkout: uv tool install --python 3.13 .
-   cbe --version    # prints: cbe 4.4.0
+   cbe --version    # prints: cbe 4.5.0
    cbe languages    # c, cpp, python, javascript, typescript, tsx, java and go show "available": true
    ```
 

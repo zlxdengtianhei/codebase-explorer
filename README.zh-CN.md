@@ -156,7 +156,7 @@ cbe generate /abs/repo --model MODEL --explain-tests   # 测试代码也讲
 
 从 4.4 起，地图只讲正式代码。测试文件，以及 Rust 文件里 `#[cfg(test)]` 的部分，不交给模型，也不出现在任何一页。（分出 Rust 文件里的测试要有 Rust 解析器：安装 `codebase-explorer[languages]`。没装时，Rust 文件连同测试整份读。）程序把每个测试连到它碰到的代码：`cbe query` 用 `tested_by:` 行列出这些测试，`cbe find` 和 `cbe source` 照样能找到测试本身。只凭名字连上的可能连错，标着 `[name]`。
 
-哪些算测试，是按路径和文件名判的，也可能判错。做计划时会打印跳过了几个文件，并在调模型之前写好 `docs/SKIPPED_TESTS.md`，逐个列出；`INDEX.md` 链到它。加 `--explain-tests` 就照常讲解，之后的更新沿用这个选择。判法见 [docs/running.md](docs/running.md#test-code)。
+哪些算测试，是按路径和文件名判的，也可能判错。做计划时会打印跳过了几个文件，并在调模型之前写好 `docs/SKIPPED_TESTS.md`，逐个列出；`INDEX.md` 链到它。加 `--explain-tests` 就照常讲解，之后的更新沿用这个选择。想把讲过测试的旧图改成不讲，加 `--no-explain-tests`：在一份 4.3.0 代码生成的 pint 旧图副本上，用 DeepSeek V4.1 Flash 实跑过并通过 `cbe host verify`（单仓单遍，[细节](docs/running.md#test-code)）。判法见 [docs/running.md](docs/running.md#test-code)。
 
 **拿 CBE 和别的工具比。** 跳过测试是图方便的默认设置，不能当作工具之间公平比较的口径。对方讲解测试代码时，CBE 要加 `--explain-tests` 跑。每个 CBE 读数都标明 `explain-tests=on` 或 `explain-tests=off`，并写跳过了几个文件。
 

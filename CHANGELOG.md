@@ -1,21 +1,27 @@
 # Changelog
 
-## Unreleased
+## 4.5.0 (2026-12-23)
 
-Looking up one function takes one short command, and a run says before it starts what it leaves out.
+Looking up one function takes one short command, a run says before it starts what it leaves out, and the
+graph of a Python repository can be corrected by type.
 
 ### Changed
 
 - **`cbe find` lists the likeliest match first** and matches the words of a term that no entry holds
   whole; it kept the catalogue's order and searched for the whole term only. On 24 lookup questions over
   tox, pint, flask and walker the right entry came first for 16 of 16 names and 6 of 8 word questions.
-  The questions were written before this change, by us, so this is a check, not a benchmark.
+  The questions were written before this change, by us, so this is a check, not a benchmark. The maps:
+  tox and pint `explain-tests=off` (141 and 45 test files skipped), walker off (the tests
+  inside one file), flask on.
 - **Files git ignores are not read.** In a git checkout the files come from `git ls-files`; elsewhere
-  nothing changes. The plan says how many were left out (`files_left_out`), and how many whole
-  repositories lie in ignored folders: git does not list the files of those.
+  nothing changes. `cbe graph build` reads the same list. The plan says how many were left out
+  (`files_left_out`), and how many whole repositories lie in ignored folders: git does not list the files
+  of those.
 - **An update cuts pages where the earlier run cut them.** Replaying five commits, the units still on
   their page address after the last were 447 of 500 instead of 377 on walker, 2,468 of 2,488 instead of
-  2,435 on tox and 1,382 of 1,418 instead of 1,377 on pint, with no page over its budget.
+  2,435 on tox and 1,382 of 1,418 instead of 1,377 on pint, with no page over its budget
+  (`explain-tests=on`, 0 files skipped; one chain each, rendered again without a model). On walker one of
+  the five steps kept fewer than before, 466 of 515 instead of all.
 - **Fewer wrong links from tests.** A name inside a string or comment, and an attribute call that cannot
   reach the function, link no test any more. On tox 59 of 759 links by name went; on pint 19 fewer of 535.
 - `cbe --help` no longer lists `ask`, `context`, `build-facts`, `graph query`, `graph capabilities`,
@@ -24,21 +30,43 @@ Looking up one function takes one short command, and a run says before it starts
   it on stderr; it marks a skipped file that production code references. Languages without their parser
   are named there too.
 - `cbe stale` names symbols that are new since the map. `cbe find` with no match says so on stderr.
-- The skill an agent loads for a lookup is 741 tokens; the generation procedure is a page of its own.
+- The skill an agent loads for a lookup is 744 tokens; the generation procedure is a page of its own.
 
 ### Added
 
 - `cbe query --brief`: one card with the place, the explanation, production callers and tests by file,
   callees and code. The median on the 24 questions is 613 tokens; the full text, still the default
-  (`--full`), has 1,940. Whether an agent works better with the card has not been measured.
+  (`--full`), has 1,940. **The full text stays the default, because the card did not pass the line set
+  before it was measured.** Claude Sonnet 5.6 answered 44 questions on tox, pint, walker and flask, once told
+  to use each form. With the card, sessions used 8.9% fewer new and output tokens (95% interval -16.0% to
+  -1.4%); model calls (+5.7%, -1.7% to +13.8%) and time (-0.1%, -5.8% to +6.3%) were not clearly
+  different. Two judges, neither a Claude model, scored the answers +0.001 (-0.041 to +0.041) and +0.041
+  (-0.006 to +0.090) on a scale of 0 to 1; both lower ends had to be at least -0.03. On the 12 questions that ask who calls a symbol, the agent chose `--full` every
+  time, so what the cuts of the card cost there is not known. Maps: `explain-tests=on` for 35 questions (no
+  file skipped), off for 9 (skipped: 141 test files in tox, 45 in pint, the tests inside one
+  file in walker).
 - `cbe query` takes words, prints the likeliest entry and names the next five.
 - `find`, `query`, `ask`, `source` and `stale` find the newest finished run when `--run-dir` is left out.
 - `--exclude GLOB` on `host plan` and `generate`, kept by updates.
 - `--update` from another worktree of the same repository, and `--update RUN --no-explain-tests`, which
-  takes a map that explained its tests to one that indexes them (checked with recorded answers, no model).
+  takes a map that explained its tests to one that indexes them. Run once with DeepSeek V4.1 Flash on a
+  copy of a pint map made with the 4.3.0 code (`explain-tests=on`): 45 test files and 1,071 units left the
+  map, the other 963 units kept their explanation word for word, and `cbe host verify` passed. The grouping
+  was written again: 12 calls, 62k input and 58k output tokens. One repository, one run; nobody judged the
+  new grouping.
+- `cbe graph build --overlay pyright`, optional and off by default, for Python: pyright's language server
+  resolves names by type and corrects the backend's edges. On flask, pint and tox, without their
+  dependencies installed, 0.970 of 168 cross-file references marked by hand were in the graph instead of
+  0.482 with codegraph 1.6.7 alone, and precision was 1.000 instead of 0.988 (one annotator, 48 sampled
+  functions). Links from tests: tox wrong 111 to 10 and missed 199 to 4, flask wrong 19 to 21 and missed
+  43 to 16, pint missed 407 to 309 but **wrong 64 to 87**. The build took 18 to 34 s instead of 2 to 4 s.
+  Whether explanations or answers get better was not measured. Without the option the graph is unchanged.
 
 ### Fixed
 
+- With the `cbm` backend, a call lost its line number. It is kept now: the callers of 25 symbols in five
+  repositories (flask, pint, tox, walker, tsdown; hand-made list of 50) went from 10 found to 47, and wrong
+  ones from 3 to 6, with codebase-memory-mcp 0.13.0.
 - One `cbe ask` parsed the catalogue several times; it reads it once, a third of the CPU time on tox.
 - `#[cfg(test)]` followed by further attributes left those attributes in the production text of a Rust file.
 
