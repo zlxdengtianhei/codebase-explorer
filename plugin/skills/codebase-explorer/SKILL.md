@@ -12,15 +12,15 @@ A map is a run directory that holds `docs/INDEX.md` and `catalog.json`: the one 
 **Before you change a function, method or class,** ask for it by name, from any folder of the repository:
 
 ```sh
-cbe query --brief NAME
+cbe query NAME
 ```
 
-One card holds its place, what it does, production callers by file, what it calls, the tests that reach it, and its code. Every cut says how much is left; `cbe query NAME` prints everything, with one line for each call and test. When several symbols share the name, the command lists their IDs: ask again with one.
+It prints its place, what it does, its callers, what it calls and the tests that reach it, with one line for each call and test, and its code. `cbe query --brief NAME` puts the same on one short card, by file; every cut says how much is left. When several symbols share the name, the command lists their IDs: ask again with one.
 
 **When you do not know the name,** give words:
 
 ```sh
-cbe query --brief config file discovery
+cbe query config file discovery
 cbe find config file discovery
 ```
 
@@ -32,7 +32,7 @@ cbe find config file discovery
 - `cbe source --id ID` prints only the code. `query` and `source` read the working tree as it is now; an explanation is as old as the map. Where the two disagree, the source is right.
 - `cbe stale` lists the units and pages whose code changed since the map was made (exit 3 when there are any). For those, read the source.
 - Callers come from static analysis. "No caller found" does not prove that nothing calls it: search the text before you delete or rename.
-- Test code is indexed, not explained, unless the map was made with `--explain-tests`: `find` and `source` reach it, and the tests of a symbol are on its card. For a comparison with a tool that explains test code, use `--explain-tests` and say which mode every number is from.
+- Test code is indexed, not explained, unless the map was made with `--explain-tests`: `find` and `source` reach it, and `query` lists the tests of a symbol. For a comparison with a tool that explains test code, use `--explain-tests` and say which mode every number is from.
 
 ## Make a map, or bring one up to date
 

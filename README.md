@@ -77,8 +77,9 @@ Other agents load the same skill: `cbe-install install --host` takes `claude-cod
 Then look things up. Before you change a function, ask for it by name from inside the repository; the newest finished run is found for you:
 
 ```sh
-cbe query --brief url_for                         # what it does, who calls it, its tests, its code, on one card
-cbe query --brief config file discovery           # words, when you do not know the name
+cbe query url_for                                 # what it does, who calls it, its tests, its code
+cbe query config file discovery                   # words, when you do not know the name
+cbe query --brief url_for                         # the same on one short card; every cut says how much is left
 ```
 
 For a run somewhere else, `RUN` is the absolute run directory, and the ID is the second column of the `find` output:

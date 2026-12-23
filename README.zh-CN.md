@@ -77,8 +77,9 @@ CBE 在 PyPI 上叫 `codebase-explorer`。CBE 需要 Python 3.12 或 3.13。有�
 然后按名字查。改一个函数之前，在仓库里直接按名字问；最近一次完成的运行会自动找到：
 
 ```sh
-cbe query --brief url_for                         # 一张卡：它做什么、谁调用它、哪些测试碰到它、它的代码
-cbe query --brief config file discovery           # 不知道名字时，给几个词
+cbe query url_for                                 # 它做什么、谁调用它、哪些测试碰到它、它的代码
+cbe query config file discovery                   # 不知道名字时，给几个词
+cbe query --brief url_for                         # 同样的内容放在一张短卡上，删掉多少都会写明
 ```
 
 运行目录在别处时，`RUN` 是它的绝对路径，ID 是 `find` 输出的第二列：

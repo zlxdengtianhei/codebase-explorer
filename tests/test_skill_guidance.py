@@ -236,3 +236,13 @@ def test_the_lookup_commands_of_the_skill_run_inside_a_mapped_repository(tmp_pat
     for line in lines:
         words = line.replace("NAME", name).replace("config file discovery", name).split()
         assert cli.main(words[1:]) == 0 and capsys.readouterr().out
+
+
+def test_agents_and_readers_are_shown_the_default_lookup_first():
+    """The short card is an option: it did not pass the line set for making it the default (CHANGELOG, 4.5.0)."""
+    root = Path(__file__).resolve().parents[1]
+    for path in ("plugin/skills/codebase-explorer/SKILL.md", "README.md", "README.zh-CN.md"):
+        text = (root / path).read_text(encoding="utf-8")
+        shown = [line for line in text.splitlines() if line.startswith("cbe query ") and "--run-dir" not in line]
+        assert shown and "--brief" not in shown[0], path
+        assert "cbe query --brief" in text, path
