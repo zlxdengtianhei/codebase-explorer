@@ -24,7 +24,7 @@ https://github.com/zlxdengtianhei/codebase-explorer/releases/download/walkthroug
 - **按 token 预算切页，只有文字。** 树和讲解只写一次；程序在渲染时按 2,500 token 的预算切页，一个组的子树放得下就印成同一页里的小节。页写它负责什么、一段摘要、页上没印的孩子，再给每个函数、方法和类一段讲解。页标题下还写一行成员所在的全部文件，按成员多少排：3.0 的实验里，模型读没写路径的页面时猜错过文件路径。
 - **树从讲解里长出来，一层一层。** 模型聚的是讲解，不是源码；每一层由程序检查。有几层由模型的回答决定：某层不超过八组，就是顶层。
 - **事实来自命令，不来自模型。** `cbe find`、`cbe query` 和 `cbe source` 按页面上的名字查。`cbe source` 与 `cbe query` 打印的是工作区里此刻的代码，不是存下的副本：CBE 用 tree-sitter 重新解析文件，上面的行挪了也找得到这个符号；类属性（如 `Flask.default_config`）只印它自己那条赋值，不印整个类。工作区读不到时命令直说并且不打印，从不退回旧文本。`cbe query` 还拿这份实时源码核对讲解里点到的常量和缺省值。
-- **提交后做更新，不用整份重跑。** `--update RUN` 保留源码未改单元的讲解，只重讲改了和新增的单元；有单元增删时，现行代码会重问第 1 层之上的全部分组层与总览。
+- **提交后做更新，不用整份重跑。** `--update RUN` 保留源码未改单元的讲解，只重讲改了和新增的单元。新单元并进地图里已有的组，只重问这次改动碰到的组；上面的组，只有孩子的文字或名单变了才重问。
 - **一条命令生成讲解视频。** `cbe video` 把一次跑完的结果变成两三分钟带画面和配音的片子。讲稿由程序从地图自己的文字拼出来，所以不调模型，同一份结果每次得到同一支片子。
 
 下面是真实生成的 `docs/INDEX.md` 里那一节 `Modules`（tsdown，最终 3.0 运行，未改动）：
@@ -148,9 +148,11 @@ cbe generate /abs/repo --model MODEL --base-url URL --api-key-env CBE_API_KEY --
 cbe host plan . --update /abs/old-run            # 在编码 agent 里同样加这一项
 ```
 
-`cbe stale` 拿每个符号的签名、函数体（忽略注释与空白）和对外调用与那次运行比，所以一个函数里改了只标这个函数、不标整个文件，文件挪了报“挪了”。`--update RUN` 从旧运行出发做新计划：一段讲解覆盖的每个符号源码文字都没变，就一字不改地保留；一个读取批次全没变就不调模型，部分变了就只问改了的和新加的符号，只给它们的源码。旧的分组与总览也保留，只对单元变了的第 1 层组和它上面的各层重问。什么都没变的运行不调模型。
+`cbe stale` 拿每个符号的签名、函数体（忽略注释与空白）和对外调用与那次运行比，所以一个函数里改了只标这个函数、不标整个文件，文件挪了报“挪了”。`--update RUN` 从旧运行出发做新计划：一段讲解覆盖的每个符号源码文字都没变，就一字不改地保留；一个读取批次全没变就不调模型，部分变了就只问改了的和新加的符号，只给它们的源码。旧的分组与总览也保留。新单元按规则并进已有的组（依次看它的类或文件、声明或测试、调用关系、目录），删掉的单元退出它的组，只重问这样碰到的组。上面的组，只有孩子的文字或名单变了才重问；总览只在顶层组变了时重问。增删的单元超过三分之一时，全部重新分组。保留下来的组都保留页地址；但页面会按 token 预算重新切，小组仍可能换到另一页。什么都没变的运行不调模型。
 
-在 8 个仓上量过（Python、TypeScript、Go、Rust；改到 3—19 个源码文件、16—1,114 行，都是上游接下来真实的 1—2 个提交），DeepSeek V4.1 Flash，同一个提交各做一次更新、一次全量重生成：更新用的 token 中位数是全量的 0.217（输入含缓存读取加输出；按仓自助法 95% 区间 0.115—0.335），墙钟是全量的 0.486（95% 区间 0.354—0.583）。其中 3 个仓上，CodeWiki 2.0 也对同样的提交各更新了一次：CBE 用 42k、33k、81k token，CodeWiki 2.0 用 248k、1.59M、5.91M；三次单跑推不出普遍的倍数。更新后的运行全部过了 `cbe host verify`，diff 改到的单元全部重讲，96%—99.9% 的讲解原样带过来。同一提交全量生成两次，token 差 −8% 到 +13%，远小于省下的 78%。
+4.3.0 在 3 个仓（walker、tox、pint）上量过：每仓取上游连续 5 个真实提交，一个接一个更新，跑 1 次，DeepSeek V4.1 Flash；新旧两版从同一份地图出发。五次更新之后，没改过的生产代码符号还在原来页地址上的比例，三仓中位数是 97.1%，4.2.1 是 9.6%。这 15 次更新用的 token 是 4.2.1 的 7.3%。这不说明新代码归组更准；这次也没有评讲解的质量。
+
+4.3.0 之前在 8 个仓上量过（Python、TypeScript、Go、Rust；改到 3—19 个源码文件、16—1,114 行，都是上游接下来真实的 1—2 个提交），DeepSeek V4.1 Flash，同一个提交各做一次更新、一次全量重生成：更新用的 token 中位数是全量的 0.217（输入含缓存读取加输出；按仓自助法 95% 区间 0.115—0.335），墙钟是全量的 0.486（95% 区间 0.354—0.583）。其中 3 个仓上，CodeWiki 2.0 也对同样的提交各更新了一次：CBE 用 42k、33k、81k token，CodeWiki 2.0 用 248k、1.59M、5.91M；三次单跑推不出普遍的倍数。更新后的运行全部过了 `cbe host verify`，diff 改到的单元全部重讲，96%—99.9% 的讲解原样带过来。同一提交全量生成两次，token 差 −8% 到 +13%，远小于省下的 78%。
 
 ## 可选：讲构建与接入的一页
 
@@ -272,7 +274,7 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 | `cbm` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp)，MIT。单个静态二进制。测过 0.12.1。 | `curl -fsSL https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/install.sh \| bash -s -- --skip-config`（装到 `~/.local/bin`；`--skip-config` 让它不去改你的编码 agent 配置），或从它 GitHub releases 页下载发行包。 | `--cbm-bin PATH`，然后 `CBE_CBM_BIN`，然后 `PATH` 上的 `codebase-memory-mcp`，然后 `~/.cache/cbe/tools/cbm/codebase-memory-mcp` |
 | `ast` | CBE 内置：用 CBE 已装的 tree-sitter 语法建一张小图。不用下载。 | 不用装。 | 总是可用 |
 
-`cbe graph setup --check` 什么都不下载：它列出找到的后端和版本，codegraph 与 cbm 都没找到时退出码为 2。`cbe graph build --backend codegraph`（或 `cbm`、`ast`）指定一个后端，找不到就报错；缺省的 `auto` 顺着上表往下退，退到 `ast` 时在图的 diagnostics 里记 `fallback_backend_used`。
+`cbe graph setup --check` 什么都不下载：它列出找到的后端和版本，codegraph 与 cbm 都没找到时退出码为 2。`cbe graph build --backend codegraph`（或 `cbm`、`ast`）指定一个后端，找不到就报错；缺省的 `auto` 顺着上表往下退，退到 `ast` 时在图的 diagnostics 里记 `fallback_backend_used`，建图和用这张图做计划时各在 stderr 上打一行提醒。
 
 三个后端在一个小 Python 仓上（`responses`，4 个源码文件；按边的种类数）：
 

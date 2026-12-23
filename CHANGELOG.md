@@ -1,5 +1,55 @@
 # Changelog
 
+## 4.3.0 (2026-12-23)
+
+4.3.0 changes how `--update` treats the groups of a finished map: it changes them where the code
+changed instead of asking for the layers again. A first run writes what it wrote before.
+
+### Changed
+
+- **An update changes the grouping in place.** A new unit joins an existing group by rule, without a
+  model: the group of its class or kind in its file, of its declaration, implementation or test, of
+  most of what it calls and is called by, of its directory. A deleted unit leaves its group. Only the
+  groups so touched go back to the model, with the text they have. A parent is asked again only when
+  the text or the list of its children changed, and the overview only when a top-level group did.
+  4.2 put new units in the first grouping task that had a change, and asked for every
+  layer above again whenever a unit was added or removed. When more than a third of the units came
+  or went, everything is still grouped again.
+- **A group keeps its page address through an update**, even under a new title. Pages are still cut
+  again by the token budget, so a small group can move to another page.
+- **The parts of a new file share one parent group.** When only the file's directory says where it
+  belongs, one short task (`layer_route`) picks the parent from the groups' titles.
+- **Measured on 3 repositories** (walker, tox and pint), five consecutive real upstream commits each,
+  one run, DeepSeek V4.1 Flash, both versions from the same map: after the five updates 97.1% of the
+  unchanged production symbols were still at their first page address (median of the three
+  repositories), against 9.6% with 4.2.1, and the 15 updates used 7.3% of the tokens 4.2.1 used. This
+  does not show that new code is grouped better, and nobody judged
+  the quality of the explanations in this test.
+- An update can start from a run made by 4.2.
+
+### Fixed
+
+- **An overview that has to be rewritten and gets no answer stays the earlier one.** `INDEX.md` used
+  to lose its overview; now it keeps the earlier text and `RUN.md` says so. The run stays `partial`
+  until the overview is written.
+- **A missing code graph tool is said on stderr.** When `cbe graph build` finds neither codegraph nor
+  codebase-memory-mcp and uses the built-in parser, it prints one warning line, and so does a plan
+  made with that graph. Standard output and the exit code do not change.
+- `docs/videos.md` shows the film of Flask's code as a player instead of a link that asked for a
+  login.
+
+### Removed
+
+- The two-level early stop that the in-place update replaces (`EarlyStopStats`,
+  `classify_level1_delta` and `evaluate_early_stop` in `cbe.layers`), and the `slice_tokens`
+  parameter of `cbe.ask.ask_report`, which nothing used. `cbe ask --lines` works as before.
+
+### Size budget
+
+- `total_lines` is pinned at the measured 28,501, 416 more than 4.2.2: 352 old lines are removed,
+  536 lines are the new modules `placement.py` and `group_update.py`, and 232 are wiring. The limits
+  on file length, function length and the number of long functions do not change.
+
 ## 4.2.2 (2026-12-23)
 
 4.2.2 fixes a regression that 4.2.1 brought into `cbe ask`, makes the release chain test before it
