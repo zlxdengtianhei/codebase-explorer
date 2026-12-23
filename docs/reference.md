@@ -83,9 +83,22 @@ On one small Python repository (`responses`, 4 source files) the three backends 
 - **Install:** `npm install -g pyright` (needs Node.js; tested with pyright 1.1.414). CBE looks at `--pyright-bin PATH` only when it is given, else at `CBE_PYRIGHT_BIN`, then at `pyright-langserver` on `PATH`.
 - **The repository is only read.** Its dependencies need not be installed, and installed packages are not looked at, so the edges do not depend on what is installed on the machine.
 - **When it cannot run,** the graph is written without it: the command prints a warning that says why and exits 0, the graph has the diagnostic `overlay_unavailable` or `overlay_failed`, and `backend.overlay_sources` is empty.
-- **Limits:** Python only. It adds edges, not nodes, so a name the backend has no node for (a `type X = ...` alias, an instance attribute) gets no edge.
+- **Limits:** Python only. It is for Linux and macOS (tested on Linux); on Windows the graph is written without it. Several uses of one symbol in one function are one added edge, with the line of the first. It adds edges, not nodes, so a name the backend has no node for (a `type X = ...` alias, an instance attribute) gets no edge.
 
 On flask, pint and tox, 163 of 168 cross-file references that one person had marked by hand in 48 sampled functions were in the graph with the overlay, against 81 without it, and none of the edges it had in those functions was wrong. Other repositories can differ.
+
+The other readings on the same three repositories (codegraph 1.6.7, pyright 1.1.414, their dependencies not installed):
+
+- **Which tests reach a symbol: mixed.** Compared with what running the tests reached:
+
+  | Repository | Wrong links, without → with | Missed links, without → with |
+  |---|---|---|
+  | tox | 111 → 10 | 199 → 4 |
+  | flask | 19 → 21 | 43 → 16 |
+  | pint | **64 → 87** | 407 → 309 |
+
+- **Time:** building the graph took 18 to 34 s instead of 2 to 4 s.
+- **Not measured:** whether explanations, or answers given with the map, get better with it.
 
 ## Generate and query code graphs
 
@@ -211,7 +224,9 @@ explain: not explained; indexed without prose
 
 What it catches and what it does not, from a replay on the seven example runs (no model call): in the one run where a model had attached explanations to the wrong symbols (27 wrong out of 46), 22 of the 37 explanations of that answer were suspect (21 of the 27 wrong ones), so the answer would have been refused; in the 56 answers of the other six runs at most 14% were suspect, so none would have been refused. Taken one at a time, 53 of the 1,790 explanations in those six runs (3.0%) were suspect, which is why a single suspect is not acted on. The check does not catch an explanation that uses the right names and describes the behaviour wrongly, and it has been measured on one wrong answer only.
 
-`cbe query ID --brief` prints one short card instead: the place, the explanation with its open points, production callers by file, callees, tests by file, and up to 60 lines of code. Every list has a limit and every cut says how much it leaves out. `--full` names the complete text, which is the default: with the card an agent used fewer tokens on 44 questions, but that its answers are as good was not shown by the line set beforehand ([changelog](../CHANGELOG.md)).
+`cbe query ID --brief` prints one short card instead: the place, the explanation with its open points, production callers by file, callees, tests by file, and up to 60 lines of code. Every list has a limit and every cut says how much it leaves out. `--full` names the complete text, which is the default.
+
+Two instructions to an agent were compared once: use the card (and `--full` when needed), or use `--full`. Claude Sonnet 5.6 answered the same 44 questions on tox, pint, walker and flask with each. Told to use the card, it did so in 24 of the 44 sessions; on the 12 questions about who calls a symbol it chose `--full` every time. Its sessions used 8.9% fewer new input and output tokens (input not read from the cache, plus output; 95% interval −16.0% to −1.4%). With cache reads counted too, the total was 1.7% higher, not clearly different (−12.1% to +17.1%). That the answers are as good was not shown by the line set beforehand, so the full text stays the default and the card an option. Maps: `explain-tests=on` for 35 questions (0 test files skipped), `explain-tests=off` for 9 (skipped: 141 test files in tox, 45 in pint, the tests inside one file in walker). More in the [changelog](../CHANGELOG.md).
 
 **Common mistakes.** Each of these exits 2 and prints the error on stderr (the message text is shortened here):
 

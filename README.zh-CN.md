@@ -122,7 +122,7 @@ flowchart TD
 - **收顶。** 模型读顶层各组，写整仓那一页：谁在用这些代码、它解决什么、从哪读起。
 - **渲染。** 程序写出 `docs/INDEX.md`、各页、`DEPENDENCIES.md` 和 `RUN.md`，以及 `find`、`query`、`source` 读的 `catalog.json`。页在渲染时按 2,500 token 的预算从冻结的讲解切出：同一次运行可以换预算重渲染，或用 `--pages group`（每个树节点一页）、`--pages wide`（同样的预算、更少的导航层级），不调模型；`RUN.md` 记下用的切法。重渲染或更新让某页改名或消失时，`docs/redirects.json` 和旧路径上的一个短页指向新页，旧链接不会断。`RUN.md` 写明有哪几层、程序切过并过什么、读了预算。
 
-复查讲解是可选项，缺省关掉：`--review`（单写 = 抽最大的一批看，那批有问题就全看）或 `--review all` 让第二个模型对着源码检查讲解，被点出的批整批重写一次。在 flask 上抽查一次是这次输入 token 的 14%，全看要多约 80%（两个数都是 2.3.0 量的，复查代码这轮没改）。哪几批看过、看到什么，写在 `RUN.md` 里。
+复查讲解是可选项，缺省关掉：`--review`（单写 = 抽最大的一批看，那批有问题就全看）或 `--review all` 让第二个模型对着源码检查讲解，被点出的批整批重写一次。在 flask 上抽查一次是这次输入 token 的 14%，全看要多约 80%（两个数都是 2.3.0 量的，`explain-tests=on`，跳过 0 个测试文件；复查代码这轮没改）。哪几批看过、看到什么，写在 `RUN.md` 里。
 
 跑完之后，人或编码 agent 这样读结果：
 
@@ -156,7 +156,7 @@ cbe generate /abs/repo --model MODEL --explain-tests   # 测试代码也讲
 
 从 4.4 起，地图只讲正式代码。测试文件，以及 Rust 文件里 `#[cfg(test)]` 的部分，不交给模型，也不出现在任何一页。（分出 Rust 文件里的测试要有 Rust 解析器：安装 `codebase-explorer[languages]`。没装时，Rust 文件连同测试整份读。）程序把每个测试连到它碰到的代码：`cbe query` 用 `tested_by:` 行列出这些测试，`cbe find` 和 `cbe source` 照样能找到测试本身。只凭名字连上的可能连错，标着 `[name]`。
 
-哪些算测试，是按路径和文件名判的，也可能判错。做计划时会打印跳过了几个文件，并在调模型之前写好 `docs/SKIPPED_TESTS.md`，逐个列出；`INDEX.md` 链到它。加 `--explain-tests` 就照常讲解，之后的更新沿用这个选择。想把讲过测试的旧图改成不讲，加 `--no-explain-tests`：在一份 4.3.0 代码生成的 pint 旧图副本上，用 DeepSeek V4.1 Flash 实跑过并通过 `cbe host verify`（单仓单遍，[细节](docs/running.md#test-code)）。判法见 [docs/running.md](docs/running.md#test-code)。
+哪些算测试，是按路径和文件名判的，也可能判错。做计划时会打印跳过了几个文件，并在调模型之前写好 `docs/SKIPPED_TESTS.md`，逐个列出；`INDEX.md` 链到它。加 `--explain-tests` 就照常讲解，之后的更新沿用这个选择。想把讲过测试的旧图改成不讲，加 `--no-explain-tests`：在一份 4.3.0 代码生成的 pint 旧图（`explain-tests=on`，跳过 0 个测试文件）副本上，用 DeepSeek V4.1 Flash 实跑过并通过 `cbe host verify`（单仓单遍，[细节](docs/running.md#test-code)）。判法见 [docs/running.md](docs/running.md#test-code)。
 
 **拿 CBE 和别的工具比。** 跳过测试是图方便的默认设置，不能当作工具之间公平比较的口径。对方讲解测试代码时，CBE 要加 `--explain-tests` 跑。每个 CBE 读数都标明 `explain-tests=on` 或 `explain-tests=off`，并写跳过了几个文件。
 
@@ -170,7 +170,7 @@ cbe generate /abs/repo --model MODEL --base-url URL --api-key-env CBE_API_KEY --
 cbe host plan . --update /abs/old-run            # 在编码 agent 里同样加这一项
 ```
 
-`cbe stale` 拿每个符号的签名、函数体（忽略注释与空白）和对外调用与那次运行比，所以一个函数里改了只标这个函数、不标整个文件，文件挪了报“挪了”。`--update RUN` 从旧运行出发做新计划：一段讲解覆盖的每个符号源码文字都没变，就一字不改地保留；一个读取批次全没变就不调模型，部分变了就只问改了的和新加的符号，只给它们的源码。旧的分组与总览也保留。新单元按规则并进已有的组（依次看它的类或文件、声明或测试、调用关系、目录），删掉的单元退出它的组，只重问这样碰到的组。上面的组，只有孩子的文字或名单变了才重问；总览只在顶层组变了时重问。增删的单元超过三分之一时，全部重新分组。保留下来的组都保留页地址；但页面会按 token 预算重新切，小组仍可能换到另一页。什么都没变的运行不调模型。
+`cbe stale` 拿每个符号的签名、函数体（忽略注释与空白）和对外调用与那次运行比，所以一个函数里改了只标这个函数、不标整个文件，文件挪了报“挪了”。`--update RUN` 从旧运行出发做新计划：一段讲解覆盖的每个符号源码文字都没变，就一字不改地保留；一个读取批次全没变就不调模型，部分变了就只问改了的和新加的符号，只给它们的源码。旧的分组与总览也保留。新单元按规则并进已有的组（依次看它的类或文件、声明或测试、调用关系、目录），删掉的单元退出它的组，只重问这样碰到的组。上面的组，只有孩子的文字或名单变了才重问；总览只在顶层组变了时重问。增删的单元超过三分之一时，全部重新分组。页面先照旧图的切点切，所以保留下来的组还在原来那页、地址不变；只有涨过 token 预算的那一页才会再切，那时页上的组可能换到另一页。什么都没变的运行不调模型。
 
 4.3.0（`explain-tests=on`，跳过 0 个文件）在 3 个仓（walker、tox、pint）上量过：每仓取上游连续 5 个真实提交，一个接一个更新，跑 1 次，DeepSeek V4.1 Flash；新旧两版从同一份地图出发。五次更新之后，没改过的生产代码符号还在原来页地址上的比例，三仓中位数是 97.1%（最低是 walker，75.4%），4.2.1 是 9.6%（最低是 walker，0%）。这 15 次更新用的 token 是 4.2.1 的 7.3%。这不说明新代码归组更准；这次也没有评讲解的质量。
 
@@ -185,9 +185,9 @@ cbe host plan . --build-page        # 在编码 agent 里同样加这一项
 
 CBE 讲的是源码，而怎样安装、构建、接进框架、升到下一个大版本，源码里很少写，写在 README、`docs/` 和构建清单里。`--build-page`（或在 API 配置文件里写 `"build_page": true`）多加一个模型任务：只读这些文件、不读源码，写出 `docs/BUILD.md`，`INDEX.md` 链到它。除 README 与 `docs/` 外，它也读没有这两样时承载构建知识的文件：子包清单、.NET 工程文件、打包与打包工具配置（`electron-builder.yml`、`rollup.config.js`、`Dockerfile`、`*.desktop`）、CI 与发布工作流、变更与迁移记录。页首的事实（包名、版本、入口、exports 子路径、命令、engines、脚本、peer 依赖、console script、extras、CMake 与 Make 目标、MSBuild 目标框架与包引用）由程序从它解析的清单里读（`package.json`、`composer.json`、`pyproject.toml`、`Cargo.toml`、`setup.cfg`、`go.mod`、`CMakeLists.txt`、`Makefile`、`*.csproj` 等 MSBuild 文件），每条写出自哪个键所在的行；它不解析的清单（`pom.xml`、`build.gradle(.kts)`、`Gemfile`、`setup.py`、`meson.build`）只读进任务输入，页上写明这些事实读自哪几份清单。模型写的每一点都引出处的文件与行号，引到没给它看的文件或行，程序就拒收。缺省最多读 48,000 token（`--build-page 60000` 另设上限）；页末列出读了哪些、跳过哪些。`cbe generate --resume --build-page` 在已有运行上只重做这一页。缺省关；不开时，一次运行读的和写的与以前完全一样。
 
-下面是 3.0 时量的，那时缺省预算是 24,000 token、选文件的规则也更窄：在 Chart.js 上量过（源码同 3.0 重跑时的 `src/`，另加它的 README、`package.json`、`composer.json` 和 `docs/` 下的 Markdown；DeepSeek V4.1 Flash；跑 1 次）：这个任务读了 13 份文件、占它 24,000 token 预算里的 23,967 token（README、两份清单和 10 份文档；跳过 128 份），写了 7,275 token。它收到的提示是 24,591 token，多出的 624 是任务说明；这次读入占整次运行 325,137 提示 token 的 7.6%。它和讲解批次并行，这一次用了 65 秒。读入倍数 1.78，不开时是 1.67 和 1.68。用 CodeWikiBench（61 条 rubric，两位判官：DeepSeek V4.1 Flash 和 GLM 5.3 Flash；1 个仓、1 次运行）判，“开发与集成”一项从 0.27 升到 0.87：把这一页加到旧运行的页面上再判，和开着开关重跑一次，都是 0.87；同一项 DeepWiki 是 0.67 和 0.87。其中框架集成、版本迁移两条从 0 变 1，无障碍仍是 0：这一页不讲它。rubric 是照 Chart.js 自己的文档写的，而这一页正好读了这些文档，所以这个分说明这些话题讲到了，不说明这一页写得更好。预算是固定的，小仓上占比更大：24,000 token 是 cJSON 源码的 0.7 倍。
+下面是 3.0 时量的，那时缺省预算是 24,000 token、选文件的规则也更窄：在 Chart.js 上量过（源码同 3.0 重跑时的 `src/`，另加它的 README、`package.json`、`composer.json` 和 `docs/` 下的 Markdown；DeepSeek V4.1 Flash；跑 1 次；这一段里的 CBE 运行都是 `explain-tests=on`，跳过 0 个测试文件）：这个任务读了 13 份文件、占它 24,000 token 预算里的 23,967 token（README、两份清单和 10 份文档；另有 128 份候选的文档与配置没读，这与跳过测试文件无关），写了 7,275 token。它收到的提示是 24,591 token，多出的 624 是任务说明；这次读入占整次运行 325,137 提示 token 的 7.6%。它和讲解批次并行，这一次用了 65 秒。读入倍数 1.78，不开时是 1.67 和 1.68。用 CodeWikiBench（61 条 rubric，两位判官：DeepSeek V4.1 Flash 和 GLM 5.3 Flash；1 个仓、1 次运行）判，“开发与集成”一项从 0.27 升到 0.87：把这一页加到旧运行的页面上再判，和开着开关重跑一次，都是 0.87；同一项 DeepWiki 是 0.67 和 0.87。其中框架集成、版本迁移两条从 0 变 1，无障碍仍是 0：这一页不讲它。rubric 是照 Chart.js 自己的文档写的，而这一页正好读了这些文档，所以这个分说明这些话题讲到了，不说明这一页写得更好。预算是固定的，小仓上占比更大：24,000 token 是 cJSON 源码的 0.7 倍。
 
-在 4 个仓上用 CodeWikiBench 判（Chart.js、graphrag、marktext、FluentValidation，生成前删掉了 README 和 `docs/`；生成模型 DeepSeek V4.1 Flash），同一次 CBE 生成加上 4.0 的这一页、对不加构建页：一位判官（GLM 5.3 Flash）+2.85 [+0.46, +5.94] 分，另一位（MiMo v2.6 Flash）+1.30 [−2.12, +4.75] 分（满分 100）。我们跑前定的线是两位的下界都大于 0；有一位没过，所以加不加这一页分不出，缺省仍关。同一把尺上，旧的、读得更窄的那一页对不加：GLM 5.3 Flash −0.13 [−1.28, +0.84]，Mistral Large 4 +2.44 [−1.02, +6.17]。4.0 这一页补上的是构建类条目（marktext 的文件关联、Linux 打包格式、发布三条，两位判官都从 0 到 1）。新得分的 10 条回源码核：7 条讲对、2 条部分对、1 条讲错（FluentValidation 的 ASP.NET Core 集成程序集写错）。按同一张假设价表，这一页每仓约 0.008 美元。
+在 4 个仓上用 CodeWikiBench 判（Chart.js、graphrag、marktext、FluentValidation，生成前删掉了 README 和 `docs/`；生成模型 DeepSeek V4.1 Flash；CBE 各次运行都是 `explain-tests=on`，跳过 0 个测试文件），同一次 CBE 生成加上 4.0 的这一页、对不加构建页：一位判官（GLM 5.3 Flash）+2.85 [+0.46, +5.94] 分，另一位（MiMo v2.6 Flash）+1.30 [−2.12, +4.75] 分（满分 100）。我们跑前定的线是两位的下界都大于 0；有一位没过，所以加不加这一页分不出，缺省仍关。同一把尺上，旧的、读得更窄的那一页对不加：GLM 5.3 Flash −0.13 [−1.28, +0.84]，Mistral Large 4 +2.44 [−1.02, +6.17]。4.0 这一页补上的是构建类条目（marktext 的文件关联、Linux 打包格式、发布三条，两位判官都从 0 到 1）。新得分的 10 条回源码核：7 条讲对、2 条部分对、1 条讲错（FluentValidation 的 ASP.NET Core 集成程序集写错）。按同一张假设价表，这一页每仓约 0.008 美元。
 
 ## 4.1 的可选项：分节页、讲深、构建事实、`cbe ask`
 
@@ -200,7 +200,7 @@ cbe ask --run-dir RUN 问题里的词                           # 一次给出�
 
 每一项都要你给了才开；不开时，拿 4.1 的运行与查找和 4.0.1 逐字节比过，只差两处：`--pages wide` 每次渲染写入的渲染时刻，以及用法报错里的子命令列表（数目见变更记录）。`--pages sections`（以及先跑 `cbe host name-check` 的 `sections-checked`）只改渲染时怎样切页。`--explain-depth` 是运行之后的加工，`generate --resume` 可以加到已有运行上，页的边界不变。`--build-facts`（试验）不调模型，从构建清单、CI 与变更记录里读事实写 `docs/BUILD.md`，与 `--build-page` 二选一。`cbe ask`（以及只列排序结果、不打代码的 `cbe ask --list`）是只读的查找；`cbe query` 现在也接受几个词，`cbe find` 的排序与 `cbe ask --list` 相同。细节见 [docs/reference.md](docs/reference.md)。
 
-这几项都没进缺省，因为都没过量之前定的线；读数见[变更记录](CHANGELOG.md)。简要说：在 CodeWikiBench 上（4 个仓、两位判官、满分 100），`--build-facts` 加上 4.4 已删掉的 `--page-briefs`，对不加的同一次运行是 +0.58 [−0.74, +1.91] 与 +3.53 [+0.92, +6.57]；同一批判官下对 CodeWiki 2.0 的差距从 −4.54 缩到 −2.48 [−4.22, −1.01]，缩小了、仍落后；这 4 个仓的生成花费是 1.16 倍（量过的 7 个仓合计 1.20 倍）。`--explain-depth` 与 `--pages sections` 和缺省分不出；`sections-checked` 比 `sections` 差；`cbe ask` 只在一组更大的改动里量过，那组改动没到它的 token 线。
+这几项都没进缺省，因为都没过量之前定的线；读数见[变更记录](CHANGELOG.md)，都是 `explain-tests=on`，跳过 0 个测试文件。简要说：在 CodeWikiBench 上（4 个仓、两位判官、满分 100），`--build-facts` 加上 4.4 已删掉的 `--page-briefs`，对不加的同一次运行是 +0.58 [−0.74, +1.91] 与 +3.53 [+0.92, +6.57]；同一批判官下对 CodeWiki 2.0 的差距从 −4.54 缩到 −2.48 [−4.22, −1.01]，缩小了、仍落后；这 4 个仓的生成花费是 1.16 倍（量过的 7 个仓合计 1.20 倍）。`--explain-depth` 与 `--pages sections` 和缺省分不出；`sections-checked` 比 `sections` 差；`cbe ask` 只在一组更大的改动里量过，那组改动没到它的 token 线。
 
 ## 4.2 的可选项：给人看的 HTML 站、按目录与文件分页
 
@@ -211,7 +211,7 @@ cbe generate /abs/repo --model MODEL --groups files       # 页跟着目录与�
 
 `cbe site` 从跑完的运行生成给人看的静态 HTML 站：不调模型，只往 `--out` 里写，给 agent 读的 Markdown 页不变。左栏是完整目录，右栏是这一页调用到的页和调用它的页。两栏都能收起，浏览器记住你的选择；右栏缺省收起，竖屏或宽度不超过 760 px 时左栏也缺省收起。名字搜索覆盖页、单元、文件与 catalog 里的符号。
 
-`--groups files` 让页跟着仓库自己的目录与文件走，不再让模型给单元分组：大目录是一节，大文件是一页、里面的类作小标题，文件之间只在跨过去的调用很少时才切开。之后模型给每页起名、写概述；一句话里的出处全都对得上才印出来。运行里有这种分节与分页时，`cbe site` 就用它。要你给了才开，`generate --resume --groups files` 可以把跑完的运行换过来。两项都不开时，运行、渲染与查找写出的字节和 4.1.1 相同，只差时钟与帮助文字（数目见变更记录）。在后续 11 仓 115 题（双读者）与 4 仓 320 句概述（20 句盲校）实测中，概述撑不住率相对基线的 95% 上界为 +5.625 个百分点（3.75% 对 1.875%），超过 +3 pp 门槛，因此 `--groups files` 维持缺省关。
+`--groups files` 让页跟着仓库自己的目录与文件走，不再让模型给单元分组：大目录是一节，大文件是一页、里面的类作小标题，文件之间只在跨过去的调用很少时才切开。之后模型给每页起名、写概述；一句话里的出处全都对得上才印出来。运行里有这种分节与分页时，`cbe site` 就用它。要你给了才开，`generate --resume --groups files` 可以把跑完的运行换过来。两项都不开时，运行、渲染与查找写出的字节和 4.1.1 相同，只差时钟与帮助文字（数目见变更记录）。在后续 11 仓 115 题（双读者）与 4 仓 320 句概述（20 句盲校）实测中（`explain-tests=on`，跳过 0 个测试文件），概述撑不住率相对基线的 95% 上界为 +5.625 个百分点（3.75% 对 1.875%），超过 +3 pp 门槛，因此 `--groups files` 维持缺省关。
 
 ## 成本
 
@@ -302,7 +302,7 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 
 `cbe graph setup --check` 什么都不下载：它列出找到的后端和版本，codegraph 与 cbm 都没找到时退出码为 2。`cbe graph build --backend codegraph`（或 `cbm`、`ast`）指定一个后端，找不到就报错；缺省的 `auto` 顺着上表往下退，退到 `ast` 时在图的 diagnostics 里记 `fallback_backend_used`，建图和用这张图做计划时各在 stderr 上打一行提醒。
 
-**Python 可选：`cbe graph build REPO --output GRAPH --overlay pyright`。** pyright 的语言服务器按类型认名字，订正后端给的边；它要 Node.js 和 `npm install -g pyright`，对仓库只读，缺省关。在 flask、pint、tox 三仓、不装项目依赖时，人工标出的 168 条跨文件引用，只用 codegraph 1.6.7 找到 0.482（精度 0.988），加覆盖层（pyright 1.1.414）找到 0.970（精度 1.000）；标注者一人，抽了 48 个函数。“哪些测试覆盖这个符号”则有好有坏：tox 误连 111→10、漏连 199→4；pint 漏连 407→309，但误连 64→87；flask 漏连 43→16，误连 19→21。建图用时由 2—4 秒变为 18—34 秒。不加 `--overlay` 时，图和以前一样。讲解或回答会不会因此变好，没有测过（[细节](docs/reference.md#optional-pyright-for-python)）。
+**Python 可选：`cbe graph build REPO --output GRAPH --overlay pyright`。** pyright 的语言服务器按类型认名字，订正后端给的边；它目前只支持 Linux 和 macOS（在 Linux 上测过），不支持 Windows；要 Node.js 和 `npm install -g pyright`，对仓库只读，缺省关。在 flask、pint、tox 三仓、不装项目依赖时，人工标出的 168 条跨文件引用，只用 codegraph 1.6.7 找到 0.482（精度 0.988），加覆盖层（pyright 1.1.414）找到 0.970（精度 1.000）；标注者一人，抽了 48 个函数。“哪些测试覆盖这个符号”则有好有坏：tox 误连 111→10、漏连 199→4；pint 漏连 407→309，但误连 64→87；flask 漏连 43→16，误连 19→21。建图用时由 2—4 秒变为 18—34 秒。不加 `--overlay` 时得到的就是后端自己的图：版本和源码相同时，装没装 pyright 结果都一样。讲解或回答会不会因此变好，没有测过（[细节](docs/reference.md#optional-pyright-for-python)）。
 
 三个后端在一个小 Python 仓上（`responses`，4 个源码文件；按边的种类数）：
 
@@ -324,10 +324,10 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 
 ## 已知限制
 
-- **没有证据表明地图让回答更好或更省读取 token。** 对 CodeWiki 2.0、RepoDoc 和只给源码，115 道题未显示读者得分有差异；两家读者里有一家用 CBE 时比用 CodeWiki 2.0 多读 22% 的输入 token（见[效果怎样](#效果怎样)）。在 CodeWikiBench 上 CBE 比 CodeWiki 2.0 低 3.8 分（开 `--build-page` 低 2.65 分），缺的多是构建、打包和安装。4.2.x 后续实测确认了这些边界：在 3 个大仓 45 题（django、matplotlib、logstash，严格祖先地图）定位对照中，结果判不了且未降低读取 token；在 11 仓 115 题 4k 定额对照中，85 道留出题判不了，扣缓存输入 token 为只读源码的 1.22 倍、中位墙钟时长增 +40.2%；在 8 仓 64 题逐字节同单元走树消融中，`w_dir=0` 对缺省 `w_dir=0.5` 为 4 胜 4 负（5 个留出仓 −1.67 个百分点，判不了），故保留缺省 `w_dir=0.5`。
+- **没有证据表明地图让回答更好或更省读取 token。** 对 CodeWiki 2.0、RepoDoc 和只给源码，115 道题未显示读者得分有差异；两家读者里有一家用 CBE 时比用 CodeWiki 2.0 多读 22% 的输入 token（见[效果怎样](#效果怎样)）。在 CodeWikiBench 上 CBE 比 CodeWiki 2.0 低 3.8 分（开 `--build-page` 低 2.65 分），缺的多是构建、打包和安装。这一条里的 CBE 读数都是 `explain-tests=on`，跳过 0 个测试文件。4.2.x 后续实测确认了这些边界：在 3 个大仓 45 题（django、matplotlib、logstash，严格祖先地图）定位对照中，结果判不了且未降低读取 token；在 11 仓 115 题 4k 定额对照中，85 道留出题判不了，扣缓存输入 token 为只读源码的 1.22 倍、中位墙钟时长增 +40.2%；在 8 仓 64 题逐字节同单元走树消融中，`w_dir=0` 对缺省 `w_dir=0.5` 为 4 胜 4 负（5 个留出仓 −1.67 个百分点，判不了），故保留缺省 `w_dir=0.5`。
 - **尚无真人读者实测。** 上述所有评测读数均来自模型读者，面向人的可读性与上手效率尚未做真人开发者测试。
 - **没测过的。** Codex 与 dsh 只验过安装 skill；Devin 没端到端测过；C++、Java、Ruby、PHP、Kotlin、Swift 和 TSX 的代码图没在真实仓上系统核过。
-- **宿主路会把源码读两遍。** 在编码 agent 里，子代理为了写讲解自己读源码文件，CBE 只数自己发的提示词；上面 1.61 与 1.51 是 API 路的读数。3.0 的宿主运行因此没有 `source_read_tokens`。那边诚实的数是宿主记的提示词总量，它比 2.3.0 少一半。
+- **宿主路会把源码读两遍。** 在编码 agent 里，子代理为了写讲解自己读源码文件，CBE 只数自己发的提示词；上面 1.61 与 1.51 是 API 路的读数（`explain-tests=on`，跳过 0 个测试文件，这里说的 3.0 与 2.3.0 宿主运行也是）。3.0 的宿主运行因此没有 `source_read_tokens`。那边诚实的数是宿主记的提示词总量，它比 2.3.0 少一半。
 - **关掉思考对讲解质量的影响没测。** CBE 让子代理用宿主能开的最低思考强度写讲解，宿主允许就关掉思考；分层与总览两类任务给宿主的低档。开思考时讲解质量怎样，我们没有 A/B 读数。
 - **`cbe source` 与 `cbe query` 读的是工作区。** 它们打印文件此刻的内容，靠重新解析找到符号；代码在那次运行之后改过的话，讲解可能还在讲旧代码（`cbe stale` 列出哪些）。它们要仓库在磁盘上：发布的示例只有在你用 `--repo` 指向那个仓的 checkout 时才打印源码；`cbe query --docs-only` 只读目录。
 - 图的边来自 codegraph、codebase-memory-mcp 或内置的小退路，不来自编译器。经动态派发、反射或回调的调用可能缺；后端连不上的调用直接不记，也不标。
