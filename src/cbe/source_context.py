@@ -57,6 +57,7 @@ from cbe.grammars import (
 )
 from cbe.declarations import _Declaration, _body_start, _extract_declarations
 from cbe.graph import _prune_graph, check_graph_source
+from cbe.tested import is_test_attribute
 from cbe.token_budget import count_text_tokens
 
 
@@ -276,6 +277,7 @@ class _ChunkPlan:
     segment_index: int
     segment_count: int
     scope_anchor: int | None = None
+    inline_test: bool = False
 
 
 def _residual_id(raw: bytes, path: str, language: str, start: int, end: int, used: set[str]) -> str:
@@ -296,6 +298,12 @@ def _residual_id(raw: bytes, path: str, language: str, start: int, end: int, use
             res_fp = hashlib.sha256(f"{res_fp}:{len(used)}".encode()).hexdigest()[:8]
             residual_id = canonical_symbol_id(path, "module_residual", "residual", res_fp)
     return residual_id
+
+
+def _is_only_test_attribute(region: bytes) -> bool:
+    """The attribute of a test module stands before it, outside its node: a leftover region of its own."""
+    text = region.decode("utf-8").strip()
+    return "\n" not in text and is_test_attribute(text)
 
 
 def _plan_chunks(
@@ -371,6 +379,7 @@ def _plan_chunks(
                 segment_index=index,
                 segment_count=count,
                 scope_anchor=decl.scope_anchor,
+                inline_test=decl.inline_test,
             )
         )
 
@@ -412,6 +421,7 @@ def _plan_chunks(
                     full_end_byte=rng_end,
                     segment_index=index,
                     segment_count=count,
+                    inline_test=_is_only_test_attribute(offsets.raw[rng_start:rng_end]),
                 )
             )
 
@@ -489,6 +499,8 @@ def _chunk_from_plan(plan: _ChunkPlan, offsets: OffsetMap, starts: tuple[int, ..
     if plan.scope_anchor is not None:
         # Only a declaration inside an object literal carries it: the literal is its scope.
         chunk["scope_anchor"] = plan.scope_anchor
+    if plan.inline_test:
+        chunk["inline_test"] = True
     return chunk
 
 

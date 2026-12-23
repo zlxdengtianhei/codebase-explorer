@@ -28,6 +28,10 @@ DEPENDENCY_STYLES = {"graph_confirmed": ("graph-confirmed", "-->"),
                      "graph_only": ("graph-only", "==>")}
 
 
+#: The page that lists the test files a run did not explain.
+SKIPPED_TESTS = "SKIPPED_TESTS.md"
+
+
 def unit_ranges(uid: str, unit: dict, inventory: dict[str, dict]) -> list[dict]:
     """Program-derived ``[{path, lines:[[start,end],...]}]`` from the inventory.
 
@@ -1113,10 +1117,12 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
            graph: dict | None = None, context: dict | None = None, basis: dict | None = None,
            source_tokens: int | None = None, read_budget: dict | None = None,
            clustering: dict | None = None, build_page: str | None = None,
+           skipped_tests: tuple[str, str] | None = None,
            pages: str = page_budget.DEFAULT_PAGE_MODE,
            page_budget_tokens: int = page_budget.DEFAULT_PAGE_BUDGET) -> dict:
     """Render node pages, INDEX.md, DEPENDENCIES.md, RUN.md and a catalog under ``run_dir/docs``,
-    and BUILD.md when ``build_page`` holds its text (``--build-page``).
+    BUILD.md when ``build_page`` holds its text (``--build-page``), and the line of INDEX.md and the
+    page about test code that is not explained (``skipped_tests``).
 
     ``languages`` maps each path to the language frozen in the source context,
     so the catalog agrees with the plan even when it remapped a suffix.
@@ -1140,6 +1146,11 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
         (prep.docs_dir / "BUILD.md").write_text(build_page, encoding="utf-8")
     _write_node_pages(prep)
     index_meta = _write_index(prep, build=build_page is not None)
+    index_path, listing = prep.docs_dir / "INDEX.md", prep.docs_dir / SKIPPED_TESTS
+    listing.unlink(missing_ok=True)
+    if skipped_tests is not None:
+        index_path.write_text(index_path.read_text(encoding="utf-8").replace(
+            "\n## ", f"\n{skipped_tests[0]}\n\n## ", 1), encoding="utf-8")
     _write_dependencies(prep)
     _write_run(prep)
     symbol_index = _write_catalog(prep)
@@ -1148,6 +1159,8 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
         for path in sorted(prep.docs_dir.rglob("*.md"))
         if not treename.is_redirect_stub(text := path.read_text(encoding="utf-8"))
     )
+    if skipped_tests is not None:  # a list of files, not text to read: outside the page budget
+        listing.write_text(skipped_tests[1], encoding="utf-8")
     return {"units_rendered": len(prep.units), "nodes": len(prep.nodes), "owner": prep.owner,
             "pages": plan.report(), "page_count": len(plan.pages),
             "relationship_counts": prep.relationships["counts"],
@@ -1484,8 +1497,8 @@ def verify(run_dir: Path, inventory: dict, units: dict, dispositions: dict,
     source_tokens = sum(entry.get("tokens", 0) for entry in inventory.values() if not entry["symbols"] or any(
         (dispositions.get(symbol["id"]) or {}).get("reason") != tested.NOT_EXPLAINED for symbol in entry["symbols"]))
     pages_tokens = sum(
-        count_text_tokens(text) for text in page_texts.values()
-        if not treename.is_redirect_stub(text)
+        count_text_tokens(text) for name, text in page_texts.items()
+        if name != SKIPPED_TESTS and not treename.is_redirect_stub(text)
     )
     page_ratio = pages_tokens / source_tokens if source_tokens else None
     _add_check(checks, "pages_within_budget",

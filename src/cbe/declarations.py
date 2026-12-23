@@ -14,6 +14,7 @@ from cbe.grammars import (
     canonical_symbol_id,
 )
 from cbe.limits import SIGNATURE_MAX_TOKENS, truncate_tokens
+from cbe.tested import is_test_attribute
 
 
 _IDENTIFIER_TYPES = frozenset(
@@ -53,6 +54,8 @@ class _Declaration:
     #: start byte of the anonymous scope that holds this declaration (an object literal, an
     #: anonymous class, an unnamed class), inherited from the parent; ``None`` in a named scope
     scope_anchor: int | None = None
+    #: marked as test code in a production file, or inside such a declaration
+    inline_test: bool = False
 
 
 def _text(offsets: OffsetMap, start_byte: int, end_byte: int) -> str:
@@ -275,7 +278,12 @@ class _DeclarationExtractor:
 
     def _add(self, decl: _Declaration, parent: _Declaration | None) -> None:
         self.declarations.append(decl)
+        before = decl.node.prev_named_sibling if self.spec.attribute_kind else None
+        while before is not None and (before.type == self.spec.attribute_kind or "comment" in before.type):
+            decl.inline_test |= is_test_attribute(_text(self.offsets, before.start_byte, before.end_byte))
+            before = before.prev_named_sibling
         if parent is not None:
+            decl.inline_test |= parent.inline_test
             parent.children.append(decl)
 
     def header_scope_matches(self, node: Any, name: str) -> bool:

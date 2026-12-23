@@ -43,6 +43,7 @@ import secrets
 import sys
 import time
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -55,8 +56,8 @@ from cbe.grammars import ContextError
 from cbe.graph import read_graph_quality
 from cbe.graph_backends.registry import fallback_warning
 from cbe.run_records import (FALLBACK_CODES, RUN_VERSION_ERROR, HostRunError, RunState, detail_units, done_modules,
-                             epoch, log_event, module_output, module_task, new_task, read_accepted, read_files, semantic_units,
-                             settled, state_dir, task_order, task_title, utc_now, verified_context, write_json)
+                             epoch, indexed_tests, log_event, module_output, module_task, new_task, read_accepted, read_files,
+                             semantic_units, settled, state_dir, task_order, task_title, utc_now, verified_context, write_json)
 from cbe.token_budget import count_text_tokens
 
 
@@ -181,7 +182,7 @@ def _module_inventory_ids(state: dict[str, Any], module: dict[str, Any]) -> list
     keep = (module.get("part") or {}).get("ids")
     return [symbol["id"]
             for path in module["files"]
-            for symbol in (inventory.get(path) or {}).get("symbols") or []
+            for symbol in symbols.read_symbols(inventory.get(path) or {"symbols": []})
             if keep is None or symbol["id"] in keep]
 
 
@@ -355,8 +356,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     ``update_from`` names an earlier run of the same repository: what the code change did
     not touch is kept from it (see ``carry_over.from_previous_run``), so only changed code is read again.
 
-    Test files (``cbe.tested``) are indexed and linked to the code they reach, not read by a model.
-    ``explain_tests`` reads and explains them like other code; so does an update of a run that did,
+    Test code (``cbe.tested``) is indexed and linked to the code it reaches, not read by a model.
+    ``explain_tests`` reads and explains it like other code; so does an update of a run that did,
     and a repository that is all tests."""
     repo = repo.resolve()
     if not repo.is_dir():
@@ -379,10 +380,9 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     if isinstance(context.get("graph"), dict):
         from cbe.graph_backends.schema import GraphSnapshot
         graph_snapshot = GraphSnapshot.from_dict(context["graph"])
-    test_files = {item.path for item in files if tested.is_test_path(item.path)}
-    if explain_tests or len(test_files) == len(files) or _explained_tests(update_from):
-        test_files = None
-    read = [item for item in files if item.path not in (test_files or ())]
+    left_out = None if explain_tests or _explained_tests(update_from) else tested.leave_out(context)
+    test_files, test_tokens = left_out or (set(), {})
+    read = [replace(item, tokens=item.tokens - test_tokens.get(item.path, 0)) for item in files if item.path not in test_files]
     total_source_tokens = sum(item.tokens for item in read)
     default_min_batch = 4_000 if (graph_snapshot is not None or total_source_tokens >= 8_000) else None
     modules = batching.plan(
@@ -412,11 +412,12 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
                     "graph_present": bool(context.get("graph")),
                     "graph_digest": context_digest(context["graph"]) if context.get("graph") else None},
         "inventory": inventory,
-        "files": [{"path": item.path, "tokens": item.tokens, "digest": item.digest} for item in files],
+        "files": [{"path": item.path, "tokens": item.tokens, "digest": item.digest,
+                   **({"test_tokens": test_tokens[item.path]} if item.path in test_tokens else {})} for item in files],
         "modules": [{"number": module.number, "bucket": module.bucket, "title": batching.fallback_title(module),
                      "files": [item.path for item in module.files],
                      **({"part": module.part} if module.part else {})} for module in modules],
-        **({} if test_files is None else {"test_files": sorted(test_files)}),
+        **({} if left_out is None else {"test_files": sorted(test_files)}),
         "tasks": tasks, "rendered": False, "verify": None,
         "runtime_environments": [_runtime_environment()],
     }
@@ -443,7 +444,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     (run_dir / "STATUS.md").write_text(run_report.status_markdown(state), encoding="utf-8")
     log_event(run_dir, "plan", f"{len(files)} files, {len(modules)} modules, {len(tasks)} tasks "
            f"(review {review}, jobs {jobs}, host {host})",
-           modules=len(modules), files=len(files), test_files_indexed=len(test_files or ()),
+           modules=len(modules), files=len(files), tests_skipped=len(test_files),
            review=review, jobs=jobs, host=host)
     if carried is not None:
         log_event(run_dir, "update", f"from run {carried['from_run_tag']}: kept {carried['units_kept']} of "
@@ -455,7 +456,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     if run_dir.is_relative_to(runs_root):
         (repo / ".codebase-analysis" / "host-latest").write_text(str(run_dir) + "\n", encoding="utf-8")
     return {"run_dir": str(run_dir), "run_tag": state["run_tag"], "source_files": len(files),
-            "source_tokens": total_source_tokens, "test_files_indexed": len(test_files or ()),
+            "source_tokens": total_source_tokens, **run_report.skipped_tests(state, listed=False),
             "modules": len(modules),
             "tasks": len(tasks), "review": review, "jobs": jobs,
             **({"build_page_tokens": state["build_page"]["read_tokens"]} if "build_page" in state else {}),
@@ -1187,6 +1188,7 @@ def _render(run_dir: Path, state: dict[str, Any]) -> None:
                            inventory=state.get("inventory") or {}, units=units,
                            dispositions=dispositions, tree=tree,
                            index_notes=run_report.index_notes(run_dir, state, units, tree),
+                           skipped_tests=run_report.skipped_tests_page(state),
                            overview=None if groups_by_files(state) else layer_tree.standing_overview(run_dir, state),
                            read_budget=read_budget,
                            clustering=clustering, graph=context.get("graph"), context=context, basis=basis,
@@ -1273,8 +1275,7 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
 def _test_index_errors(run_dir: Path, state: dict[str, Any], units: dict[str, dict]) -> list[str]:
     """Test code that got onto a page or out of the catalog, and test links to nothing."""
     catalog = json.loads((run_dir / "catalog.json").read_text(encoding="utf-8"))
-    symbols_of, tests = catalog["symbols"], set(state["test_files"])
-    owned = {symbol["id"] for path in tests for symbol in state["inventory"][path]["symbols"]}
+    symbols_of, owned = catalog["symbols"], indexed_tests(state)
     wrong = [f"{sid}: not indexed as test code" for sid in sorted(owned)
              if symbols_of.get(sid, {}).get("how") != "index_only"]
     wrong += [f"{uid}: a page explains test code" for uid, unit in units.items()

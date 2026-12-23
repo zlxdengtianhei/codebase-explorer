@@ -38,7 +38,7 @@ def _id_index(state: dict[str, Any], symbol_digests: dict[str, str]) -> dict[str
         only = (module.get("part") or {}).get("ids")
         keep = None if only is None else set(only)
         for path in module["files"]:
-            for symbol in state["inventory"][path]["symbols"]:
+            for symbol in symbols.read_symbols(state["inventory"][path]):
                 if keep is None or symbol["id"] in keep:
                     index[symbol["id"]] = {"module": module["number"], "path": path,
                                            "digest": symbol_digests.get(symbol["id"])}

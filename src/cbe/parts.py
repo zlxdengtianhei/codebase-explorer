@@ -66,6 +66,13 @@ def source_text(path: str, chunks: list[dict], ids: set[str]) -> str:
     return "".join(_header(path, run[0], run[-1]) + "".join(c["text"] for c in run) + "\n" for run in runs)
 
 
+def without_tests(path: str, chunks: list[dict]) -> str | None:
+    """The source of a file whose own test code is only indexed; ``None`` for a file read whole."""
+    own = [chunk for chunk in chunks if chunk["path"] == path]
+    kept = {chunk["id"] for chunk in own if not chunk.get("index_only")}
+    return source_text(path, own, kept) if len(kept) < len(own) else None
+
+
 def _pieces(text: str, budget: int) -> list[str]:
     """Lines of ``text`` (a line over the budget becomes character spans)."""
     lines = text.split("\n")
@@ -180,7 +187,8 @@ def split_file(path: str, context: dict, limit: int, taken: set[str] | None = No
     Part tokens (source text with headers plus note) are at most ``limit``: if a joint
     merges tokens and one part passes it, the budget shrinks by the excess and the file
     is planned again. Returns ``[]`` when the file fits one part."""
-    own = [dict(c) for c in context["chunks"] if c["path"] == path]
+    own = [dict(c) for c in context["chunks"] if c["path"] == path and not c.get("index_only")]
+    left_out = [c for c in context["chunks"] if c["path"] == path and c.get("index_only")]
     margin, taken = limit // MARGIN_SHARE, set() if taken is None else taken
     for _ in range(50):
         used = set(taken)
@@ -193,7 +201,7 @@ def split_file(path: str, context: dict, limit: int, taken: set[str] | None = No
             taken |= used
             first = next(i for i, c in enumerate(context["chunks"]) if c["path"] == path)
             rest = [c for c in context["chunks"] if c["path"] != path]
-            context["chunks"] = rest[:first] + chunks + rest[first:]
+            context["chunks"] = rest[:first] + chunks + left_out + rest[first:]
             return parts
         margin += excess + 1
     raise batching.BatchingError(f"cannot fit the parts of {path} within {limit} tokens")
@@ -210,7 +218,7 @@ def covered_files(modules: list[dict], inventory: dict) -> list[str]:
             else:
                 out.append(path)
     return out + [path for path, ids in held.items() if sorted(ids) == sorted(
-        symbol["id"] for symbol in inventory[path]["symbols"])]
+        symbol["id"] for symbol in symbols.read_symbols(inventory[path]))]
 
 
 def split_modules(modules: list[batching.Module], context: dict, limit: int) -> list[batching.Module]:

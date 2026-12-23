@@ -50,7 +50,7 @@ def inventory_from_context(context: dict, paths: list[str] | None = None) -> dic
             "qualified_name": chunk.get("qualified_name") or name,
             "scope_anchor": chunk.get("scope_anchor"),
             "lines": [[int(chunk["start_line"]), int(chunk["end_line"])]],
-            **({"piece": chunk["piece"]} if chunk.get("piece") else {}),
+            **{key: chunk[key] for key in ("piece", "inline_test", "index_only") if chunk.get(key)},
         })
     for row in context.get("files") or []:
         path = row["path"]
@@ -63,7 +63,7 @@ def inventory_from_context(context: dict, paths: list[str] | None = None) -> dic
                                for pair in sym["lines"]), default=1)
         entry["tokens"] = sum(count_text_tokens(chunk.get("text") or "")
                               for chunk in (context.get("chunks") or [])
-                              if chunk.get("path") == path)
+                              if chunk.get("path") == path and not chunk.get("index_only"))
         # No symbols after blank chunks means the file is known-empty; the
         # catalogue still lists it, but no unit or disposition is invented.
         entry["known_empty"] = not entry["symbols"]
@@ -73,6 +73,11 @@ def inventory_from_context(context: dict, paths: list[str] | None = None) -> dic
             raise SemanticError("source context has no chunks or file entry for: "
                                  + ", ".join(missing[:10]))
     return by_path
+
+
+def read_symbols(entry: dict) -> list[dict]:
+    """A file's symbols a model reads: all but the test code inside it that the run only indexes."""
+    return [symbol for symbol in entry["symbols"] if not symbol.get("index_only")]
 
 
 def inventory_ids(inventory: dict[str, dict]) -> list[str]:
@@ -173,6 +178,6 @@ def batch_table(paths: Iterable[str], inventory: dict[str, dict],
     rows: list[dict] = []
     keep = None if only is None else set(only)
     for path in paths:
-        for row in symbol_rows(path, [s for s in inventory[path]["symbols"] if keep is None or s["id"] in keep]):
+        for row in symbol_rows(path, [s for s in read_symbols(inventory[path]) if keep is None or s["id"] in keep]):
             rows.append({"n": len(rows) + 1, **row})
     return rows

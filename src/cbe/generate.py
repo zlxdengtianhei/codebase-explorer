@@ -132,11 +132,12 @@ def _verify_embedded_source(run_dir: Path, task_id: str, prompt: str,
         body = raw.decode("utf-8")
         if not body and not row["tokens"]:
             continue  # an empty file embeds nothing by design
-        if part:  # one part of a long file: every chunk of the part, verbatim
+        if part or "test_tokens" in row:  # not the whole file: every chunk it has to hold, verbatim
             context = json.loads((run_dir / "context.json").read_text(encoding="utf-8"))
-            missing = [c["id"] for c in context["chunks"] if c["id"] in set(part["ids"]) and c["text"] not in prompt]
+            missing = [c["id"] for c in context["chunks"] if (c["id"] in set(part["ids"]) if part else
+                       c["path"] == path and not c.get("index_only")) and c["text"] not in prompt]
             if missing:
-                raise SourceNotEmbedded(f"{path}: part {part['index']} of {part['count']} lacks "
+                raise SourceNotEmbedded(f"{path}: {'part %(index)s of %(count)s' % part if part else 'the prompt'} lacks "
                                         f"{len(missing)} chunk(s) in the prompt, e.g. {missing[0]}; the model was not called")
             continue
         if body not in prompt:

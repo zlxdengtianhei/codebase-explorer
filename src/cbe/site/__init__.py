@@ -31,7 +31,7 @@ def read_text(run_dir: Path, catalog: dict) -> SiteText:
     title, _, body = index_text.partition("\n")
     project = re.sub(r":\s*code map\s*$", "", title.lstrip("# ").strip()) or \
         Path(str((catalog.get("snapshot") or {}).get("repo") or run_dir.name)).name
-    build = run_dir / "docs" / "BUILD.md"
+    build, skipped = run_dir / "docs" / "BUILD.md", run_dir / "docs" / docs.SKIPPED_TESTS
     by_files = any(isinstance(row, dict) and row.get("fg") for row in (catalog.get("nodes") or {}).values())
     return SiteText(
         project=project,
@@ -39,6 +39,7 @@ def read_text(run_dir: Path, catalog: dict) -> SiteText:
         briefs={} if by_files else page_briefs.briefs(run_dir),
         flows=[] if by_files else list(((page_briefs.load(run_dir) or {}).get("flows")) or []),
         build=build.read_text(encoding="utf-8") if build.is_file() else "",
+        skipped=skipped.read_text(encoding="utf-8") if skipped.is_file() else "",
         short_names=catalog.get("short_names") or {},
         dependencies=catalog.get("node_dependencies") or [],
         symbols=catalog.get("symbol_index") or {},
@@ -108,8 +109,9 @@ def build_site(run_dir: Path, out: Path, *, budget: int = DEFAULT_PAGE_BUDGET,
     files: dict[str, str] = {"index.html": pages.entry()}
     for nid in plan.pages():
         files[f"pages/{nid}.html"] = pages.section(nid) if plan.kind[nid] == "section" else pages.page(nid)
-    if text.build:
-        files["BUILD.html"] = pages.build_page()
+    for name, body in (("BUILD.html", text.build), ("SKIPPED_TESTS.html", text.skipped)):
+        if body:
+            files[name] = pages.document(body)
     index = pages.search_index()
     files["search-index.js"] = "window.CBE_SITE_INDEX=" + json.dumps(index, ensure_ascii=False,
                                                                        separators=(",", ":")) + ";\n"

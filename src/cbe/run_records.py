@@ -66,9 +66,17 @@ def _verify_graph_manifest(repo: Path, state: dict[str, Any], context: dict[str,
 
 
 def read_files(state: dict[str, Any]) -> list[dict[str, Any]]:
-    """The planned files a model reads: all but the test files the run only indexes."""
+    """The planned files a model reads, with the tokens it reads of each: all but the test files, and
+    the test code inside other files, that the run only indexes."""
     indexed = set(state.get("test_files") or [])
-    return [row for row in state["files"] if row["path"] not in indexed]
+    return [{**row, "tokens": row["tokens"] - row.get("test_tokens", 0)} for row in state["files"] if row["path"] not in indexed]
+
+
+def indexed_tests(state: dict[str, Any]) -> set[str]:
+    """The symbols of the test code a run indexes without explaining it."""
+    whole = set(state.get("test_files") or [])
+    return {symbol["id"] for path, entry in state["inventory"].items() for symbol in entry["symbols"]
+            if path in whole or symbol.get("index_only")}
 
 
 def verified_context(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
@@ -106,12 +114,11 @@ def verified_context(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
 
 
 def semantic_units(run_dir: Path, state: dict[str, Any]) -> tuple[dict[str, dict], dict[str, dict]]:
-    """The detail units plus the whole units of cut units (see ``cbe.parts``); the symbols of test
-    files the run indexes without explaining are ``index_only``."""
+    """The detail units plus the whole units of cut units (see ``cbe.parts``); the test code
+    the run indexes without explaining is ``index_only``."""
     units, dispositions = detail_units(run_dir, state)
-    for path in state.get("test_files") or []:
-        for symbol in state["inventory"][path]["symbols"]:
-            dispositions[symbol["id"]] = {"how": "index_only", "unit": None, "reason": tested.NOT_EXPLAINED}
+    dispositions.update({sid: {"how": "index_only", "unit": None, "reason": tested.NOT_EXPLAINED}
+                         for sid in indexed_tests(state)})
     for task in state["tasks"].values():
         answer = read_accepted(run_dir, task["id"]) if task["kind"] == "whole" and task["status"] == "done" else None
         if answer:

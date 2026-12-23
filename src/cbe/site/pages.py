@@ -27,6 +27,7 @@ class SiteText:
     briefs: dict[str, str]   # node -> "How it works"
     flows: list[dict]        # [{name, text with [[node]] links}]
     build: str               # BUILD.md, or ""
+    skipped: str             # SKIPPED_TESTS.md, or ""
     short_names: dict[str, str]
     dependencies: list[dict]
     symbols: dict             # catalog symbol_index: symbol id -> {node, unit, ...}
@@ -52,8 +53,8 @@ class Pages:
             match = re.match(r"^(?:\.\./|nodes/)*([\w.\-]+)\.md(#.*)?$", target)
             if match and match.group(1) in self.plan.nodes:
                 return self.plan.href(match.group(1), from_root)
-            if match and match.group(1) in ("BUILD", "INDEX"):
-                name = "index" if match.group(1) == "INDEX" else "BUILD"
+            if match and match.group(1) in ("BUILD", "INDEX", "SKIPPED_TESTS"):
+                name = "index" if match.group(1) == "INDEX" else match.group(1)
                 return ("" if from_root else "../") + f"{name}.html"
             return target
         return href
@@ -301,9 +302,10 @@ class Pages:
         return (f'<h2 class="pf-rail-title">Calls into</h2><ul class="pf-rail">{rows(into)}</ul>'
                 f'<h2 class="pf-rail-title">Called from</h2><ul class="pf-rail">{rows(came)}</ul>')
 
-    def build_page(self) -> str:
-        first = self.text.build.split("\n", 1)[0].lstrip("# ").strip() or "Build facts"
-        return self.shell(first, block(self.text.build, self.md_href(True)), True, None)
+    def document(self, text: str) -> str:
+        """One of the run's own documents (BUILD.md, SKIPPED_TESTS.md) as a page."""
+        first = text.split("\n", 1)[0].lstrip("# ").strip() or "Build facts"
+        return self.shell(first, block(text, self.md_href(True)), True, None)
 
     def search_index(self) -> list[list[str]]:
         """``[name, what (file path, "page" or "section"), href from the site root]`` rows:

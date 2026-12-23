@@ -182,8 +182,8 @@ def _source_blocks(paths: list[str], inventory: dict[str, dict], chunks: list[di
         out = ["SOURCE (verbatim; the program derives all line ranges, so the model "
                "never needs to emit one):"]
         for path in paths:
-            text = ""
-            if source_root is not None:
+            text = parts.without_tests(path, chunks or []) or ""
+            if source_root is not None and not text:
                 try:
                     text = (source_root / path).read_bytes().decode("utf-8")
                 except (OSError, UnicodeDecodeError):
@@ -202,10 +202,12 @@ def _source_blocks(paths: list[str], inventory: dict[str, dict], chunks: list[di
     for path in paths:
         rows = [chunk for chunk in (chunks or []) if chunk.get("path") == path
                 and (only is None or chunk["id"] in only)]
+        shown = [chunk for chunk in rows if not chunk.get("index_only")]
         target = str((source_root or Path(".")) / path)
         if rows:
-            spans = ", ".join(f"L{chunk['start_line']}-L{chunk['end_line']}" for chunk in rows)
-            out.append(f"- {target} ({spans})")
+            spans = ", ".join(f"L{chunk['start_line']}-L{chunk['end_line']}" for chunk in shown)
+            out.append(f"- {target} ({spans})" + ("" if part or len(shown) == len(rows) else
+                       ": read only these lines; the rest of the file is test code, which is not explained"))
         else:
             out.append(f"- {target}")
     return out
@@ -219,8 +221,8 @@ def embedded_source_tokens(paths: list[str], chunks: list[dict] | None,
         return count_text_tokens(parts.source_text(paths[0], chunks or [], set(part["ids"])))
     total = 0
     for path in paths:
-        text = ""
-        if source_root is not None:
+        text = (parts.without_tests(path, chunks or []) or "") if only is None else ""
+        if source_root is not None and not text:
             try:
                 text = (source_root / path).read_bytes().decode("utf-8")
             except (OSError, UnicodeDecodeError):

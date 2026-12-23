@@ -347,6 +347,35 @@ def _normalized(state: dict[str, Any]) -> list[str]:
                   if task["flags"] and "known_empty" not in task["flags"])
 
 
+def skipped_tests(state: dict[str, Any], *, listed: bool = True) -> dict[str, Any]:
+    """What the run says about test code: whether it explains it and, when not, what it left out."""
+    files = state.get("test_files")
+    if files is None:
+        return {"explain_tests": True, "tests_skipped_count": 0, **({"tests_skipped_files": []} if listed else {})}
+    inside = sorted(row["path"] for row in state["files"] if "test_tokens" in row)
+    said = [f"{len(files)} test file(s)"] if files or not inside else []
+    said += [f"the test code inside {len(inside)} other file(s)"] if inside else []
+    note = (f"Skipped by default: {' and '.join(said)} (not explained on any page; indexed, and linked to the code "
+            "they reach as `tested_by`). To explain test code too, start a run with `--explain-tests`.")
+    return {"explain_tests": False, "tests_skipped_count": len(files),
+            **({"tests_skipped_files": files, "tests_skipped_inside_files": inside} if listed else {}),
+            **({"tests_skipped": note + (f" The list: {Path(state['run_dir']) / 'docs' / docs.SKIPPED_TESTS}"
+                                         if not listed else "")} if files or inside else {})}
+
+
+def skipped_tests_page(state: dict[str, Any]) -> tuple[str, str] | None:
+    """The line INDEX.md opens with and the page it links: every file whose test code is not explained."""
+    told = skipped_tests(state)
+    if "tests_skipped" not in told:
+        return None
+    lines = ["# Skipped test code", "", told["tests_skipped"], "",
+             "A file here that is not test code was misjudged by its name: `--explain-tests` brings it back.", ""]
+    for title, paths in (("Test files", told["tests_skipped_files"]),
+                         ("Files explained without the test code inside them", told["tests_skipped_inside_files"])):
+        lines += [f"## {title} ({len(paths)})", "", *(f"- `{path}`" for path in paths), ""] if paths else []
+    return f"{told['tests_skipped']} Every skipped file: [{docs.SKIPPED_TESTS}]({docs.SKIPPED_TESTS}).", "\n".join(lines)
+
+
 def index_notes(run_dir: Path, state: dict[str, Any], units: dict, tree: dict[str, Any]) -> list[str]:
     """The lines INDEX.md prints about what is unfinished, program-made, repaired or left without prose."""
     pending, open_layers = _open_work(run_dir, state)
@@ -428,7 +457,7 @@ def summary(run_dir: Path, state: dict[str, Any], *, units: dict, tree: dict[str
     shape = _layer_shape(run_dir, state)
     result = {"status": state["status"], "driver": state.get("driver", "host"), "host": state["host"],
               "source_files": len(state["files"]), "source_tokens": source_tokens,
-              "test_files_indexed": len(state.get("test_files") or []),
+              **skipped_tests(state),
               "modules": len(state["modules"]), "units": meta["units_rendered"],
               "semantic_nodes": meta["nodes"], "published_pages": _published_pages(tree, meta),
               "pending": pending + open_layers + (["overview"] if _overview_missing(run_dir, state) else [])

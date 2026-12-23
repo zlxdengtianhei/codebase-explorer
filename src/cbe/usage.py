@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from cbe.host_run import HostRunError, epoch, log_event, state_dir, locked_state, write_json
+from cbe.run_records import read_files
 from cbe.token_budget import count_text_tokens
 
 
@@ -198,7 +199,7 @@ def _estimate(run_dir: Path, state: dict[str, Any], task: dict[str, Any], overhe
         module = state["modules"][task["module"]]
         paths = set(module["files"])
         source = module["part"]["tokens"] if "part" in module else sum(
-            row["tokens"] for row in state["files"] if row["path"] in paths)
+            row["tokens"] for row in read_files(state) if row["path"] in paths)
         files = len(paths)
     accepted = state_dir(run_dir) / "accepted" / f"{task['id']}.json"
     output = count_text_tokens(accepted.read_text(encoding="utf-8")) if accepted.is_file() else 1_000

@@ -140,6 +140,8 @@ class GrammarSpec:
     property_kinds: frozenset[str] = frozenset()
     #: class-like node types that are a unit only when they have a body (``namespace N {}``, not ``namespace N;``)
     bodied_kinds: frozenset[str] = frozenset()
+    #: attribute node type written before a declaration (Rust ``#[cfg(test)]``)
+    attribute_kind: str = ""
     #: field of a method declaration that names the type it belongs to (a Go receiver)
     receiver_field: str = ""
     #: node type -> fields that spell the declared name (a Rust impl is ``Trait for Type``, not ``Trait``)
@@ -351,6 +353,7 @@ GRAMMARS: tuple[GrammarSpec, ...] = (
         wrappers=frozenset(),
         value_function_kinds=frozenset(),
         name_fields={"impl_item": ("trait", "type")},
+        attribute_kind="attribute_item",
     ),
     GrammarSpec(
         name="php",

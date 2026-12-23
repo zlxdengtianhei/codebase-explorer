@@ -244,9 +244,19 @@ Read the table with these conditions:
 
 ## Test code
 
-A map explains the production code. A test file (under `tests/`, `testsuite/`, `__tests__/`, `spec/` and the like, or named `test_*.py`, `*_test.go`, `*.test.ts`, `*.spec.ts`, `tests.rs`) is indexed, not explained: no model reads it, it is on no page, and it does not change how the production code is grouped. `cbe find` and `cbe source` still find and print it. The program links each test to the code it reaches, from the resolved calls of the graph and from the names in the test; `cbe query --run-dir RUN --id SYMBOL` prints them as `tested_by:` lines (`[call]` or `[name]`), and on a test, `tests:` lines. The same table is `tested_by` in `catalog.json`. A link says that the test reaches the symbol, not that it checks it well.
+A map explains the production code. Test code is indexed, not explained: no model reads it, it is on no page, and it does not change how the production code is grouped. `cbe find` and `cbe source` still find and print it. The program links each test to the code it reaches, and `cbe query` prints those tests as `tested_by:` lines (`[call]`: the code graph resolved the call; `[name]`: the test calls a name that one production symbol has and that is no common word).
 
-`--explain-tests` on `cbe generate` or `cbe host plan` explains test code like the rest. An update keeps what the earlier run did, and so does a run made before this setting existed. A repository that holds only tests is always explained.
+The run says what it left out: `cbe host plan` prints the count, `summary.json` lists the files (`explain_tests`, `tests_skipped_count`, `tests_skipped_files`, `tests_skipped_inside_files`), and `docs/INDEX.md` and the entry page of `cbe site` say it and link the full list, `docs/SKIPPED_TESTS.md`. Look there first when a file you expect is on no page.
+
+Test code is:
+
+- a file under `test/`, `tests/`, `testsuite/`, `testdata/`, `__tests__/` and the like, or under a top-level `e2e/` or `t/`; a top-level `testing/` that holds tests and is not a package;
+- a file named the way a test tool finds it: `test_*.py`, `*_test.go`, `conftest.py`, `*.test.ts`, `*.spec.ts`, `*_spec.rb`, `OrderTest.java`, `HTTPTest.java`, `JSONTests.swift`, `OrderIT.java`, `tests.rs`;
+- in a Rust file, what `#[cfg(test)]` or `#[test]` marks. The rest of the file is explained.
+
+`spec/`, `fixtures/`, `response_spec.py`, `test_runner.py`, `test_utils.py` and `PodSpec.java` are ordinary names and count as production code, unless they sit under a test directory. Test code inside production files of other languages is not recognised and is explained.
+
+`--explain-tests` on `cbe generate` or `cbe host plan` explains test code like the rest. An update keeps what the earlier run did, and so does an update of a run made before this setting existed. A repository that holds only tests is always explained.
 
 ## Update a map after the code changed
 
