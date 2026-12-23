@@ -301,9 +301,23 @@ def _residual_id(raw: bytes, path: str, language: str, start: int, end: int, use
 
 
 def _is_only_test_attribute(region: bytes) -> bool:
-    """The attribute of a test module stands before it, outside its node: a leftover region of its own."""
-    text = region.decode("utf-8").strip()
-    return "\n" not in text and is_test_attribute(text)
+    """The attributes of a test module stand before it, outside its node: a leftover region of its own.
+    Every attribute in it belongs to that module, whichever of them says ``test``."""
+    rest, marked = region.decode("utf-8").strip(), False
+    while rest:
+        if rest.startswith("//"):
+            rest = rest.partition("\n")[2].lstrip()
+            continue
+        depth, end = 0, 0
+        for end, char in enumerate(rest if rest.startswith("#[") else "", 1):
+            depth += (char == "[") - (char == "]")
+            if char == "]" and depth == 0:
+                break
+        if not end or depth:
+            return False
+        marked |= is_test_attribute(rest[:end])
+        rest = rest[end:].lstrip()
+    return marked
 
 
 def _plan_chunks(
