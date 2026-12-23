@@ -74,3 +74,68 @@ def test_a_module_that_passes_the_function_on_reaches_it_too(line):
     body = "def test_x():\n    facade.parse_expression('m')\n"
     assert list(tested.index(files, {}, {"lib/facade.py": line + "\n", "tests/test_flow.py": body})) == [
         "lib/plain.py::function::parse_expression"]
+
+
+JS = {"src/amount.js": [("function", "computeAmount")]}
+REACHED = ["src/amount.js::function::computeAmount"]
+
+
+@pytest.mark.parametrize("comment", [
+    "/* computeAmount(7) */", "/*\n * computeAmount(7)\n */", "/** see computeAmount(7) */", "/* it's \"x */ /* computeAmount(7) */",
+    "// computeAmount(7)", "done();// computeAmount(7)", "// src/*.js\n  /* computeAmount(7) */"])
+def test_a_name_inside_a_comment_of_another_language_links_nothing(comment):
+    assert _links(JS, f"it('x', () => {{\n  {comment}\n  return 3;\n}});\n", "src/amount.test.js") == []
+
+
+@pytest.mark.parametrize("before", [
+    "", "/* a */ ", "glob('src/*.js'); ", 'glob("/*"); ', "glob(`${dir}/*.js`); ", "const half = total / 2 / count; ",
+    "const slashes = /[/*]+/g; ", "const star = /\\/*x/; ", "const url = 'http://x/*'; ", "f(`${computeAmount(7)} text`); // "])
+def test_a_call_beside_what_looks_like_a_comment_still_links(before):
+    """Every body ends in a real comment, so an opening that is none would swallow the call."""
+    body = f"it('x', () => {{\n  {before}computeAmount(7);\n  /* end */\n}});\n"
+    assert _links(JS, body, "src/amount.test.js") == REACHED
+
+
+def test_the_text_of_a_template_is_no_code_and_its_expressions_are():
+    assert _links(JS, "it('x', () => { say(`computeAmount(7)`); });\n", "src/amount.test.js") == []
+    assert _links(JS, "it('x', () => { say(`a\n ${computeAmount(7)} b`); });\n", "src/amount.test.js") == REACHED
+
+
+def test_a_comment_over_several_lines_keeps_the_lines_of_what_follows():
+    lines = tested._code_only("src/amount.test.js", "a();\n/* b();\n\n c(); */ d();\ne(`\n`);\nf();\n")
+    assert [line.split("(")[0].strip() for line in lines] == ["a", "", "", "d", "e", ");", "f", ""]
+
+
+@pytest.mark.parametrize("name, body", [
+    ("go", 'func TestX(t *testing.T) {\n\tglob(`src/*.go`)\n\tcomputeAmount(7)\n\t/* end */\n}\n'),
+    ("java", 'void testX() {\n  char c = \'"\'; glob("a/*"); computeAmount(7);\n  /* "end" */\n}\n'),
+    ("kt", 'fun testX() {\n  val s = """a /* "b\n"""\n  computeAmount(7)\n  /* end */\n}\n'),
+    ("rs", "fn test_x<'a>(s: &'a str) { let c = '\"'; computeAmount(s); /* \"end\" */ }\n")])
+def test_other_languages_keep_their_calls_and_lose_their_comments(name, body):
+    code, test = {f"src/amount.{name}": [("function", "computeAmount")]}, f"tests/amount.{name}"
+    assert _links(code, body, test) == [f"src/amount.{name}::function::computeAmount"]
+    assert _links(code, body.replace("computeAmount", "/* computeAmount").replace("(7)", "(7) */").replace("(s);", "(s); */"), test) == []
+
+
+def test_a_ruby_glob_is_no_comment():
+    code = {"lib/amount.rb": [("function", "compute_amount")]}
+    assert _links(code, "def test_x\n  a = b /*c\n  compute_amount(7)\n  d = %w[x */ y]\nend\n", "test/amount_test.rb") == [
+        "lib/amount.rb::function::compute_amount"]
+
+
+def test_a_block_comment_makes_no_tested_by_line_in_a_map(tmp_path, capsys):
+    """The whole way: a repository without a graph, a finished run, and what `cbe query` prints."""
+    from cbe import cli, host_run
+    from test_growth import _run
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "amount.js").write_text("function computeAmount(n) {\n  return n;\n}\n")
+    for number, inside in enumerate(("/* computeAmount(7) */ return 3;", "return computeAmount(7);")):
+        (repo / "amount.test.js").write_text(f"function testCase() {{\n  {inside}\n}}\n")
+        run = tmp_path / f"run{number}"
+        host_run.plan(repo, run, review="none", jobs=8)
+        _run(run)
+        capsys.readouterr()
+        assert cli.main(["query", "--run-dir", str(run), "computeAmount"]) == 0
+        assert ("tested_by: amount.test.js::function::testCase [name]" in capsys.readouterr().out) is bool(number)

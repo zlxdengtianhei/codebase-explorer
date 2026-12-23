@@ -93,7 +93,8 @@ def brief_text(record: dict[str, Any]) -> str:
     used = [edge for edge in incoming if edge.get("kind") != "import"]
     from_tests = [edge for edge in used if is_test_path(edge.get("path") or "")]
     imports = [edge for edge in incoming if edge.get("kind") == "import" and not is_test_path(edge.get("path") or "")]
-    lists = [*_callers([edge for edge in used if edge not in from_tests], imports, record.get("graph_state") != "absent"),
+    lists = [*_callers([edge for edge in used if not is_test_path(edge.get("path") or "")], imports,
+                       record.get("graph_state") != "absent"),
              _callees([edge for edge in record.get("outgoing") or [] if edge.get("kind") not in {"contains", "import"}]),
              _tests(record, from_tests)]
     if record.get("tests"):

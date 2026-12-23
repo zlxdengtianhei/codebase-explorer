@@ -47,8 +47,14 @@ _METHODS = {name for kind in (str, bytes, list, dict, set, int, float, Path) for
 _BUILTINS = set(dir(builtins))
 #: A shorter name is linked only when it is called as a function of a file the test file imports.
 TELLING_NAME = 6
-#: Languages that write text between single quotes too.
-_QUOTED = (".py", ".rb", ".php", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+_JS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+#: Languages that write text between single quotes too; elsewhere ' marks a character or a lifetime.
+_QUOTED = (".py", ".rb", ".rake", ".php", ".phtml", *_JS)
+#: Languages with ``#`` comments and no ``/* */``.
+_HASH = (".py", ".rb", ".rake", ".gemspec", ".ru")
+_STRING = r'"""(?s:.*?)"""|"(?:\\.|[^"\\\n])*"'
+#: A JavaScript regular expression, told from a division by what stands before it.
+_REGEX = r"(?:(?<=[(=,:\[!&|?{;])|(?<=\breturn))\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/"
 #: ``to_root = util.to_root`` in a class body, and ``import lib.plain as p``.
 _TAKEN = re.compile(r"(?m)^[ \t]+(\w+)[ \t]*=[ \t]*(?:staticmethod\()?(?:\w+\.)*\1\)?[ \t]*$")
 _IMPORTED = re.compile(r"(?m)^\s*from\s+[\w.]+\s+import\s+(\([^)]*\)|[^\n]*)")
@@ -150,9 +156,20 @@ def _code_only(path: str, source: str) -> list[str]:
                 if last <= len(lines):  # one blank for the text, and the line count stays
                     lines[first - 1:last] = [lines[first - 1][:left] + " " + lines[last - 1][right:]] + [""] * (last - first)
             return lines
-    quotes = r"""|'(?:\\.|[^'\\\n])*'""" if path.endswith(_QUOTED) else ""  # elsewhere ' marks a character or a lifetime
-    comment = "#" if path.endswith((".py", ".rb")) else "//"
-    return re.sub(rf"""(?m)"(?:\\.|[^"\\\n])*"{quotes}|(?<!\S){comment}.*$""", " ", "\n".join(lines)).split("\n")
+    # Whatever opens first wins: a quote inside a comment is comment, and ``/*`` inside a string is string.
+    kinds = [_STRING, r"'(?:\\.|[^'\\\n])" + ("*'" if path.endswith(_QUOTED) else "'"),
+             rf"(?<![^\s;,(){{}}]){'#' if path.endswith(_HASH) else '//'}.*"]
+    if not path.endswith(_HASH):
+        kinds.append(r"/\*(?s:.*?)\*/")
+    if path.endswith(_JS):
+        kinds += [r"`(?:\\(?s:.)|[^`\\])*`", _REGEX]
+    elif path.endswith(".go"):
+        kinds.append("`[^`]*`")
+
+    def blank(found: re.Match) -> str:  # the line count stays, and so do the expressions in a template
+        kept = " ".join(re.findall(r"\$\{([^}]*)", found[0])) if found[0][0] == "`" else ""
+        return f" {kept} ".replace("\n", " ") + "\n" * found[0].count("\n")
+    return re.sub("|".join(kinds), blank, source).split("\n")
 
 
 def index(inventory: dict[str, dict], edges: dict[str, dict], sources: dict[str, str]) -> dict[str, list[dict]]:
