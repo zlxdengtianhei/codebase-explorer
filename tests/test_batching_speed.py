@@ -41,3 +41,22 @@ def test_a_path_is_taken_apart_once(monkeypatch):
     merged = cluster._merge_small_batches(groups, nx.Graph(), sizes, min_floor=300, target_tokens=1_000, max_tokens=2_000)
     assert sorted(path for group in merged for path in group) == sorted(sizes)
     assert len(parsed) <= len(sizes)
+
+
+def test_the_inventory_reads_the_chunks_once_not_for_each_file():
+    from cbe import symbols
+    from cbe.token_budget import count_text_tokens
+
+    class Chunks(list):
+        passes = 0
+
+        def __iter__(self):
+            Chunks.passes += 1
+            return super().__iter__()
+
+    paths = [f"pkg/m{number}.py" for number in range(30)]
+    chunks = Chunks({"id": f"{path}::{k}", "path": path, "name": f"f{k}", "kind": "function", "start_line": k + 1,
+                     "end_line": k + 1, "text": f"def f{k}(): return {k}", "index_only": k == 2} for path in paths for k in range(3))
+    found = symbols.inventory_from_context({"chunks": chunks, "files": [{"path": path, "sha256": ""} for path in paths]})
+    assert {entry["tokens"] for entry in found.values()} == {sum(count_text_tokens(f"def f{k}(): return {k}") for k in range(2))}
+    assert Chunks.passes <= 3

@@ -52,6 +52,10 @@ def inventory_from_context(context: dict, paths: list[str] | None = None) -> dic
             "lines": [[int(chunk["start_line"]), int(chunk["end_line"])]],
             **{key: chunk[key] for key in ("piece", "inline_test", "index_only") if chunk.get(key)},
         })
+    tokens: dict[str, int] = {}
+    for chunk in context.get("chunks") or []:
+        if not chunk.get("index_only"):
+            tokens[chunk["path"]] = tokens.get(chunk["path"], 0) + count_text_tokens(chunk.get("text") or "")
     for row in context.get("files") or []:
         path = row["path"]
         if wanted is not None and path not in wanted:
@@ -61,9 +65,7 @@ def inventory_from_context(context: dict, paths: list[str] | None = None) -> dic
         entry["sha256"] = row.get("sha256", "")
         entry["nlines"] = max((pair[1] for sym in entry["symbols"]
                                for pair in sym["lines"]), default=1)
-        entry["tokens"] = sum(count_text_tokens(chunk.get("text") or "")
-                              for chunk in (context.get("chunks") or [])
-                              if chunk.get("path") == path and not chunk.get("index_only"))
+        entry["tokens"] = tokens.get(path, 0)
         # No symbols after blank chunks means the file is known-empty; the
         # catalogue still lists it, but no unit or disposition is invented.
         entry["known_empty"] = not entry["symbols"]
