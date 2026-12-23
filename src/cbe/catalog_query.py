@@ -360,23 +360,31 @@ def _locator(catalog: dict, inventory: dict, sid: str, record: dict, is_file: bo
             "summary": summary, "matched_fields": matched}
 
 
-def find_ranked(run_dir: Path, term: str, limit: int = 25) -> dict[str, Any]:
+def _searched(catalog: dict) -> tuple[dict, list[tuple[str, dict, bool]], list[dict[str, str]]]:
+    """``_find_candidates`` and the case-folded text of every field of each candidate; made once for a
+    catalogue, because one question can search it several times."""
+    if "_searched" not in catalog:
+        inventory, candidates = _find_candidates(catalog)
+        catalog["_searched"] = inventory, candidates, [
+            {field: json.dumps(value, ensure_ascii=False).casefold()
+             for field, value in ({"facts": record["facts"]} if is_file else {"id": sid, **record}).items()}
+            for sid, record, is_file in candidates]
+    return catalog["_searched"]
+
+
+def find_ranked(run_dir: Path, term: str, limit: int = 25, *, catalog: dict[str, Any] | None = None) -> dict[str, Any]:
     """Matches for ``term``, best first, with the count before ``limit``.
 
     The whole term is matched first. When nothing holds it and it has several words, a record
     matches when every word occurs in it (fields may differ). Score: the weight of the best field
     each word hits; an exact name or ID wins outright. A unit shows once: a match whose symbol
     belongs to a unit already listed (another segment of the same class, a member folded into it)
-    is folded into it, and so are module-code pieces of one file that share a summary."""
-    catalog = query_catalog(run_dir)
-    inventory, candidates = _find_candidates(catalog)
+    is folded into it, and so are module-code pieces of one file that share a summary. ``catalog`` is
+    the run's catalogue when the caller has read it."""
+    catalog = query_catalog(run_dir) if catalog is None else catalog
+    inventory, candidates, texts = _searched(catalog)
     needle = term.casefold().strip()
     words = [word for word in re.split(r"\s+", needle) if word]
-    texts = []
-    for sid, record, is_file in candidates:
-        searchable = {"facts": record["facts"]} if is_file else {"id": sid, **record}
-        texts.append({field: json.dumps(value, ensure_ascii=False).casefold()
-                      for field, value in searchable.items()})
 
     def scored(groups: list[str]) -> list[tuple[float, int, list[str]]]:
         hits = []
@@ -651,6 +659,7 @@ def query(
     docs_only: bool = False,
     context_lines: int = 0,
     whole_file: bool = False,
+    catalog: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Single-hop closed-loop query: explanation + live workspace source slice + fact check + 1-hop neighbors.
 
@@ -659,12 +668,13 @@ def query(
     A file ID lists the file's units and symbols with their lines; its whole text is read
     only with ``whole_file=True``.
     NEVER silently falls back to frozen ``context.json`` source text: missing/inaccessible
-    repo or source files raise ``SourceUnavailableError``.
+    repo or source files raise ``SourceUnavailableError``. ``catalog`` is the run's catalogue when the
+    caller has read it.
     """
     if edges is not None and edges != "all" and (
             not edges or set(edges.split(",")) - {"import", "call", "cfg", "dataflow"}):
         raise SemanticError("--edges must be all or comma-separated import,call,cfg,dataflow")
-    catalog = query_catalog(run_dir)
+    catalog = query_catalog(run_dir) if catalog is None else catalog
     snap = snapshot_metadata(run_dir, catalog)
     asked = symbol_id
     member_name: str | None = None
@@ -916,7 +926,7 @@ def query_text(record: dict) -> str:
 
 
 def source(run_dir: Path, object_id: str, context: int = 0, *, repo: Path | None = None,
-           whole_file: bool = False) -> str:
+           whole_file: bool = False, catalog: dict[str, Any] | None = None) -> str:
     """Return numbered live workspace source slices (NEVER falls back to frozen ``context.json``).
 
     A file ID prints the file's units with their lines, not the file; ``whole_file`` prints
@@ -924,11 +934,11 @@ def source(run_dir: Path, object_id: str, context: int = 0, *, repo: Path | None
     prints whole: there is nothing to list. The live file must exist in every case."""
     if context < 0:
         raise SemanticError("--context must be nonnegative")
-    catalog = query_catalog(run_dir)
+    catalog = query_catalog(run_dir) if catalog is None else catalog
     snap = snapshot_metadata(run_dir, catalog)
     live_repo = _resolve_live_repo(run_dir, repo, snap)
     record = query(run_dir, object_id, repo=live_repo, docs_only=False, context_lines=context,
-                   whole_file=whole_file)
+                   whole_file=whole_file, catalog=catalog)
     if record.get("source_hint"):
         rows = record.get("units") or record.get("symbols") or []
         if not (live_repo / record["id"]).is_file():
@@ -938,14 +948,14 @@ def source(run_dir: Path, object_id: str, context: int = 0, *, repo: Path | None
                 snapshot_commit=snap.get("snapshot_commit"), planned_at=snap.get("planned_at"),
                 reason="file_not_found")
         if len(rows) == 1:
-            return source(run_dir, rows[0]["id"], context, repo=live_repo)
+            return source(run_dir, rows[0]["id"], context, repo=live_repo, catalog=catalog)
         if rows:
             head = [f"# resolved: {record['resolved_from']} -> {record['id']}"] if record.get("resolved_from") else []
             head.append(f"# {record['id']}: {record['source_hint']}")
             return "\n".join(head + [f"{row['id']} | {format_ranges(row['ranges'])} | {row['summary']}"
                                      for row in rows]) + "\n"
         record = query(run_dir, object_id, repo=live_repo, docs_only=False, context_lines=context,
-                       whole_file=True)
+                       whole_file=True, catalog=catalog)
     live_slices = record.get("live_source") or []
     if not live_slices:
         raise SemanticError(f"no source ranges for: {object_id}")

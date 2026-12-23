@@ -92,16 +92,10 @@ def test_layers_length_signals_use_tokens() -> None:
     assert all("tokens (soft signal" in f for f in flags if "length_signal:" in f)
 
 
-def test_deepen_and_ask_use_token_budgets() -> None:
+def test_deepen_uses_a_token_budget() -> None:
     source = "\n".join(f"x_{i} = compute_something({i}, mode='fast')" for i in range(1, 51))
     text, used_tokens, shown = deepen._numbered(source, [[1, 50]], 80)
     assert text and used_tokens <= 80 and shown[0][0] == 1 and shown[0][1] < 50
     assert "not shown" in text
 
-    lines = [f"{i:>5}  val_{i} = func_{i}(a, b)" for i in range(1, 41)]
-    kept, more = limits.slice_lines_by_tokens(lines, 50)
-    assert kept and more > 0
-    assert count_text_tokens("\n".join(kept)) <= 50
-
     assert concrete_facts.MAX_TEXT_TOKENS == limits.CONCRETE_FACT_MAX_TOKENS
-    assert ask.SLICE_TOKENS == limits.ASK_SLICE_MAX_TOKENS

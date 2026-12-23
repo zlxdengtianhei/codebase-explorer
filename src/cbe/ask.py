@@ -19,12 +19,11 @@ from typing import Any
 from cbe import third_party
 from cbe.catalog_query import (_resolve_live_repo, _short_location, find_ranked, query,
                                query_catalog, snapshot_metadata)
-from cbe.limits import ASK_SLICE_MAX_TOKENS, slice_lines_by_tokens
 from cbe.live_slice import SourceUnavailableError
 from cbe.tested import is_test_path
 
 LIKELY = 3
-SLICE_TOKENS = ASK_SLICE_MAX_TOKENS
+SLICE_LINES = 40
 TEXT_HITS = 8
 TEXT_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".go", ".rs", ".java",
                  ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rb", ".php", ".kt", ".swift", ".vue", ".md",
@@ -35,24 +34,25 @@ LOCKFILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "Ca
 REGION_LOCALE = re.compile(r"^[a-z]{2}[-_][A-Za-z]{2,4}$")
 
 
-def live_root(run_dir: Path, repo: Path | None) -> Path | None:
+def live_root(run_dir: Path, repo: Path | None, catalog: dict[str, Any]) -> Path | None:
     """The checkout the run describes, or None when it cannot be read (the output then omits code)."""
     try:
-        return _resolve_live_repo(run_dir, repo, snapshot_metadata(run_dir, query_catalog(run_dir)))
+        return _resolve_live_repo(run_dir, repo, snapshot_metadata(run_dir, catalog))
     except SourceUnavailableError:
         return None
 
 
-def ranked(run_dir: Path, term: str, limit: int) -> dict[str, Any]:
+def ranked(run_dir: Path, term: str, limit: int, catalog: dict[str, Any] | None = None) -> dict[str, Any]:
     """``find_ranked``; when no entry holds every word, entries holding some words, by reciprocal rank."""
-    found = find_ranked(run_dir, term, limit=max(limit, 25))
+    catalog = query_catalog(run_dir) if catalog is None else catalog
+    found = find_ranked(run_dir, term, limit=max(limit, 25), catalog=catalog)
     words = [w for w in re.split(r"\s+", term.strip()) if w]
     if found["results"] or len(words) < 2:
         return {**found, "results": found["results"][:limit], "partial": False}
     scores: dict[str, float] = {}
     rows: dict[str, dict] = {}
     for word in words:
-        for rank, row in enumerate(find_ranked(run_dir, word, limit=25)["results"]):
+        for rank, row in enumerate(find_ranked(run_dir, word, limit=25, catalog=catalog)["results"]):
             scores[row["id"]] = scores.get(row["id"], 0.0) + 1.0 / (rank + 3)
             rows.setdefault(row["id"], row)
     order = sorted(rows, key=lambda sid: -scores[sid])
@@ -120,11 +120,13 @@ def _package_lines(root: Path | None, term: str) -> list[str]:
             + (f" ({declared})" if declared else "") + "; answer from how that code calls it."]
 
 
-def find_report(run_dir: Path, term: str, repo: Path | None = None, limit: int = 10) -> str:
+def find_report(run_dir: Path, term: str, repo: Path | None = None, limit: int = 10,
+                catalog: dict[str, Any] | None = None) -> str:
     """The text of ``cbe ask --list``: one line per hit, the likely answer places, then what to do next."""
-    found = ranked(run_dir, term, limit)
+    catalog = query_catalog(run_dir) if catalog is None else catalog
+    found = ranked(run_dir, term, limit, catalog)
     rows = found["results"]
-    root = live_root(run_dir, repo)
+    root = live_root(run_dir, repo, catalog)
     lines = [f"{r['id']} | {_short_location(r)} | {r['summary']}" for r in rows]
     package = _package_lines(root, term)
     lines += package
@@ -152,17 +154,17 @@ def find_report(run_dir: Path, term: str, repo: Path | None = None, limit: int =
 
 
 def ask_report(run_dir: Path, term: str, repo: Path | None = None, count: int = LIKELY,
-               *, slice_lines: int | None = None) -> str:
+               *, slice_lines: int = SLICE_LINES) -> str:
     """The text of ``cbe ask``: the likely answer places, their numbered live code, and the next step.
 
-    ``slice_lines`` (the CLI's ``--lines``), when given, is the only cap on each place's code;
-    otherwise ``SLICE_TOKENS`` is."""
-    found = ranked(run_dir, term, 12)
+    ``slice_lines`` (the CLI's ``--lines``) caps each place's code."""
+    catalog = query_catalog(run_dir)
+    found = ranked(run_dir, term, 12, catalog)
     rows = found["results"]
-    root = live_root(run_dir, repo)
+    root = live_root(run_dir, repo, catalog)
     picks = likely(rows, count)
     if not picks:
-        return find_report(run_dir, term, repo)
+        return find_report(run_dir, term, repo, catalog=catalog)
     lines = [f'Most likely answer locations for "{term}", best first:']
     lines += [f"{n}. {r['id']} | {r['location'].split(', ')[0]} | {r['summary']}" for n, r in enumerate(picks, 1)]
     lines.append("Read the code below; if it answers the question, answer without searching further.")
@@ -174,7 +176,7 @@ def ask_report(run_dir: Path, term: str, repo: Path | None = None, count: int = 
         code = ""
         if root is not None:
             try:
-                live = query(run_dir, row["id"], repo=root, context_lines=0).get("live_source") or []
+                live = query(run_dir, row["id"], repo=root, context_lines=0, catalog=catalog).get("live_source") or []
                 code = "\n".join(item.get("numbered_text") or "" for item in live[:1])
             except (SourceUnavailableError, ValueError, KeyError, OSError):
                 code = ""
@@ -185,13 +187,9 @@ def ask_report(run_dir: Path, term: str, repo: Path | None = None, count: int = 
         if not body:
             lines.append(f"(code not readable here; print it with sed -n '{start},{end}p' {path})")
             continue
-        if slice_lines is not None:
-            kept, more = body[:slice_lines], max(0, len(body) - slice_lines)
-        else:
-            kept, more = slice_lines_by_tokens(body, SLICE_TOKENS)
-        lines += kept
-        if more > 0:
-            lines.append(f"… {more} more lines: cbe source --id {row['id']}")
+        lines += body[:slice_lines]
+        if len(body) > slice_lines:
+            lines.append(f"… {len(body) - slice_lines} more lines: cbe source --id {row['id']}")
     rest = [r for r in rows if r not in picks][:5]
     if rest:
         lines.append("Also matching: " + " · ".join(f"{r['id']} | {_short_location(r)}" for r in rest))

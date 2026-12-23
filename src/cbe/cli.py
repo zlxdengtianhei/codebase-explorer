@@ -68,6 +68,8 @@ class _UsageParser(argparse.ArgumentParser):
 
 def _lookup_parsers(sub) -> None:
     """The read-side commands: find, ask, query, stale and source."""
+    from cbe.ask import SLICE_LINES
+
     find_p = sub.add_parser("find", help="Search the generated symbol catalogue")
     find_p.set_defaults(usage_parser=find_p)
     find_p.add_argument("--run-dir", type=_run_dir, required=True)
@@ -85,7 +87,7 @@ def _lookup_parsers(sub) -> None:
     ask_p.add_argument("--repo", type=lambda value: Path(value).expanduser(), default=None,
                        help="live workspace repository path (default: the one recorded in the run)")
     ask_p.add_argument("--count", type=int, default=3, help="places to print with code (default: 3)")
-    ask_p.add_argument("--lines", type=int, default=40, help="most lines of code per place (default: 40)")
+    ask_p.add_argument("--lines", type=int, default=SLICE_LINES, help=f"most lines of code per place (default: {SLICE_LINES})")
     ask_p.add_argument("--list", action="store_true",
                        help="list the matches instead, best first (name and ID hits above prose and edge hits; "
                             "every word of a term no entry holds whole), with the likely places and no code")

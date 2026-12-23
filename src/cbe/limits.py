@@ -58,9 +58,6 @@ DEEPEN_EXPLAIN_MAX_TOKENS = 520      # 2,400 chars * 0.218 tok/char = 523
 DEEPEN_EXPLAIN_MIN_TOKENS = 8        # 40 chars * 0.2120 tok/char = 8.5
 DEEPEN_SUMMARY_MAX_TOKENS = 48       # 220 chars * 0.2120 tok/char = 46.6
 
-# --- Live lookup slice shown to reading agents (ask.py) ---
-ASK_SLICE_MAX_TOKENS = 400           # 40 numbered lines * 10 tok/line
-
 
 def truncate_tokens(text: str, max_tokens: int, *, ellipsis: str = "") -> tuple[str, bool]:
     """Return ``(text, truncated)`` capped at ``max_tokens`` o200k_base tokens."""
@@ -126,22 +123,3 @@ def numbered_by_tokens(
             if last_shown < b:
                 out.append(f"  ... (lines {last_shown + 1}-{b} not shown)")
     return "\n".join(out), used, shown
-
-
-def slice_lines_by_tokens(lines: list[str], max_tokens: int) -> tuple[list[str], int]:
-    """Keep whole lines from ``lines`` within ``max_tokens`` tokens.
-
-    Returns ``(kept_lines, remaining_count)``.  Always keeps at least the first
-    line when ``lines`` is non-empty and ``max_tokens > 0``.
-    """
-    if not lines or max_tokens <= 0:
-        return [], len(lines)
-    kept: list[str] = []
-    used = 0
-    for line in lines:
-        cost = count_text_tokens(line) + (1 if kept else 0)
-        if kept and used + cost > max_tokens:
-            break
-        kept.append(line)
-        used += cost
-    return kept, len(lines) - len(kept)
