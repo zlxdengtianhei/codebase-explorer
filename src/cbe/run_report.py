@@ -7,12 +7,13 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from cbe import catalog_query, docs, layer_tree
+from cbe import catalog_query, docs, grammars, layer_tree, tested
 from cbe.detail_answers import BUDGET_MIN_SOURCE, SOURCE_BUDGET, length_counters
 from cbe.group_update import ROUTE
 from cbe.run_records import (FALLBACK_CODES, epoch, module_output, module_task, read_accepted, read_files, task_order,
@@ -348,15 +349,19 @@ def _normalized(state: dict[str, Any]) -> list[str]:
                   if task["flags"] and "known_empty" not in task["flags"])
 
 
+def _skipped_what(told: dict[str, Any]) -> str:
+    files, inside = told["tests_skipped_files"], told["tests_skipped_inside_files"]
+    said = [f"{len(files)} test file(s)"] if files or not inside else []
+    return " and ".join(said + ([f"the test code inside {len(inside)} other file(s)"] if inside else []))
+
+
 def skipped_tests(state: dict[str, Any], *, listed: bool = True) -> dict[str, Any]:
     """What the run says about test code: whether it explains it and, when not, what it left out."""
     files = state.get("test_files")
     if files is None:
         return {"explain_tests": True, "tests_skipped_count": 0, **({"tests_skipped_files": []} if listed else {})}
     inside = sorted(row["path"] for row in state["files"] if "test_tokens" in row)
-    said = [f"{len(files)} test file(s)"] if files or not inside else []
-    said += [f"the test code inside {len(inside)} other file(s)"] if inside else []
-    note = (f"Skipped by default: {' and '.join(said)} (not explained on any page; indexed, and linked to the code "
+    note = (f"Skipped by default: {_skipped_what({'tests_skipped_files': files, 'tests_skipped_inside_files': inside})} (not explained on any page; indexed, and linked to the code "
             "they reach as `tested_by`). To explain test code too, start a run with `--explain-tests`.")
     return {"explain_tests": False, "tests_skipped_count": len(files),
             **({"tests_skipped_files": files, "tests_skipped_inside_files": inside} if listed else {}),
@@ -375,6 +380,51 @@ def skipped_tests_page(state: dict[str, Any]) -> tuple[str, str] | None:
                          ("Files explained without the test code inside them", told["tests_skipped_inside_files"])):
         lines += [f"## {title} ({len(paths)})", "", *(f"- `{path}`" for path in paths), ""] if paths else []
     return f"{told['tests_skipped']} Every skipped file: [{docs.SKIPPED_TESTS}]({docs.SKIPPED_TESTS}).", "\n".join(lines)
+
+
+def tell_left_out(run_dir: Path, state: dict[str, Any], context: dict[str, Any], say: Callable[[str], None] | None) -> None:
+    """Write the list of skipped test code with the plan, so a misjudged file is seen before a model is
+    paid, and tell the caller (``say``) what this run leaves out."""
+    if (page := skipped_tests_page(state)) is not None:
+        (run_dir / "docs").mkdir(parents=True, exist_ok=True)
+        (run_dir / "docs" / docs.SKIPPED_TESTS).write_text(page[1], encoding="utf-8")
+    for notice in plan_notices(state, context) if say is not None else ():
+        say(notice)
+
+
+def stderr_line(text: str) -> None:
+    """The ``say`` of both commands that plan a run; stdout stays one JSON object."""
+    print(f"cbe: {text}", file=sys.stderr, flush=True)
+
+
+def parser_package(language: str) -> str:
+    """What to install for the parser of ``language``: the package, with the extra that holds the parser."""
+    spec = next(spec for spec in grammars._lookup_specs() if spec.name == language)
+    if spec.provenance == "community":
+        return "codebase-explorer[languages-community]"
+    return "codebase-explorer" + ("[languages]" if language in {"ruby", "rust", "php", "c_sharp"} else "")
+
+
+def plan_notices(state: dict[str, Any], context: dict[str, Any]) -> list[str]:
+    """What a user should know before a model is paid: the test code left out and what that saves, an
+    update that goes on explaining tests, and languages read without their parser."""
+    told = skipped_tests(state)
+    notices = []
+    if "tests_skipped" in told:
+        left_out = set(told["tests_skipped_files"])
+        saved = sum(row["tokens"] if row["path"] in left_out else row.get("test_tokens", 0) for row in state["files"])
+        notices.append(f"{_skipped_what(told)} not explained, {saved:,} source tokens not read. The list: "
+                       f"{Path(state['run_dir']) / 'docs' / docs.SKIPPED_TESTS} (--explain-tests explains them too)")
+    elif told["explain_tests"] and "update_from" in state:
+        if tests := tested.test_paths(row["path"] for row in state["files"]):
+            notices.append(f"{len(tests)} test file(s) are explained too, as in the earlier run "
+                           f"{state['update_from']['run_tag']}")
+    no_parser = {row["path"] for row in context.get("diagnostics") or [] if row.get("code") == "grammar_unavailable"}
+    unread = Counter(row["language"] for row in context["files"] if row["path"] in no_parser)
+    notices += [f"no parser for {language}: {count} file(s) are read whole, without their functions and types, and "
+                f"test code inside them is not recognized. To add it: pip install '{parser_package(language)}'"
+                for language, count in sorted(unread.items())]
+    return notices
 
 
 def index_notes(run_dir: Path, state: dict[str, Any], units: dict, tree: dict[str, Any]) -> list[str]:

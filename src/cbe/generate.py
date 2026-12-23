@@ -341,7 +341,8 @@ def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resu
                   graph_path=graph_path, build_tokens=build_tokens,
                   batch_target_tokens=settings.get("batch_target_tokens", batching.TARGET_TOKENS),
                   batch_max_tokens=settings.get("batch_max_tokens", batching.MAX_TOKENS),
-                  update_from=update_from, build_facts_page=build_facts, groups=groups, explain_tests=explain_tests)
+                  update_from=update_from, build_facts_page=build_facts, groups=groups, explain_tests=explain_tests,
+                  say=host_run.run_report.stderr_line)
 
 
 def _after_passes(run_dir: Path, *, model: str, config: Path, timeout: int, jobs: int,

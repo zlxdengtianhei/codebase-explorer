@@ -46,7 +46,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from cbe import (batching, build_facts, build_page, carry_over, checks, detail_answers, docs, file_groups, layer_tree,
                  page_budget, parts, prompts, run_report, source_context, symbols, tested)
@@ -349,7 +349,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
          graph_path: Path | None = None, batch_target_tokens: int = batching.TARGET_TOKENS,
          batch_max_tokens: int = batching.MAX_TOKENS, build_tokens: int | None = None,
          update_from: Path | None = None, build_facts_page: bool = False,
-         groups: str | None = None, explain_tests: bool = False) -> dict[str, Any]:
+         groups: str | None = None, explain_tests: bool = False, say: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Freeze the source and plan the tasks. ``build_tokens`` (off when None) also freezes the
     README, docs and build manifests within that many tokens and queues the ``build`` task.
 
@@ -358,7 +358,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
 
     Test code (``cbe.tested``) is indexed and linked to the code it reaches, not read by a model.
     ``explain_tests`` reads and explains it like other code; so does an update of a run that did,
-    and a repository that is all tests."""
+    and a repository that is all tests. ``say`` is told what is left out before a model is paid."""
     repo = repo.resolve()
     if not repo.is_dir():
         raise HostRunError("repository root is not a directory")
@@ -442,6 +442,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     state["context"]["raw_digest"] = hashlib.sha256((run_dir / "context.json").read_bytes()).hexdigest()
     write_json(host_dir / "state.json", state)
     (run_dir / "STATUS.md").write_text(run_report.status_markdown(state), encoding="utf-8")
+    run_report.tell_left_out(run_dir, state, context, say)
     log_event(run_dir, "plan", f"{len(files)} files, {len(modules)} modules, {len(tasks)} tasks "
            f"(review {review}, jobs {jobs}, host {host})",
            modules=len(modules), files=len(files), tests_skipped=len(test_files),

@@ -388,7 +388,8 @@ def _host(args: argparse.Namespace):
     if command == "plan":
         return host_run.plan(args.repo, args.run_dir, review=args.review, jobs=args.jobs, host=args.host,
                              graph_path=args.graph, build_tokens=args.build_page, update_from=args.update,
-                             build_facts_page=_facts_wanted(args), explain_tests=args.explain_tests)
+                             build_facts_page=_facts_wanted(args), explain_tests=args.explain_tests,
+                             say=host_run.run_report.stderr_line)
     if command == "update-graph":
         return host_run.update_graph(args.run_dir, args.graph)
     run_dir = args.run_dir or (host_run.latest_run(args.repo) if args.repo else None)
