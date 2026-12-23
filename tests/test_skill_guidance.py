@@ -14,8 +14,9 @@ from cbe import cli, host_run, usage
 from test_host_run import _answer, _drive, _repo
 
 SKILL_DIR = Path(__file__).resolve().parents[1] / "plugin/skills/codebase-explorer"
-PAGES = [SKILL_DIR / "SKILL.md", SKILL_DIR / "references/claude-code.md", SKILL_DIR / "references/codex.md"]
-PLACEHOLDERS = {"RUN": "/abs/run", "ID": "unit-id", "TASK": "module_1", "SEARCH_TERM": "needle"}
+GENERATE = SKILL_DIR / "references/generate.md"
+PAGES = [SKILL_DIR / "SKILL.md", GENERATE, SKILL_DIR / "references/claude-code.md", SKILL_DIR / "references/codex.md"]
+PLACEHOLDERS = {"NAME": "needle", "MODEL": "m", "RUN": "/abs/run", "ID": "unit-id", "TASK": "module_1", "SEARCH_TERM": "needle"}
 
 
 def test_skill_frontmatter_follows_the_agent_skills_spec() -> None:
@@ -164,7 +165,7 @@ def test_claude_code_page_submits_on_the_hand_back_and_ends_the_turn() -> None:
     assert "Act on the first message that names the task" in page
     assert "Do not set the call to run in the background." not in page
     assert "returns when its subagent has ended" not in page
-    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    skill = GENERATE.read_text(encoding="utf-8")
     assert "Never end your turn" not in skill
     assert "Do not poll the run directory or sleep in a loop" in skill
     assert "Do not wait for usage that arrives later" in skill
@@ -199,10 +200,39 @@ def test_verify_prints_repository_relative_agents_md_lines(tmp_path: Path) -> No
 
 
 def test_skill_starts_with_using_an_existing_map() -> None:
-    text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-    existing = text.index("## When the repository already has a map")
-    assert existing < text.index("## Host-driven generation") and existing < text.index("1. **Plan.**")
+    skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert skill.index("## When the repository already has a map") < skill.index("](references/generate.md)")
+    assert "1. **Plan.**" not in skill
+    text = GENERATE.read_text(encoding="utf-8")
     assert "tree_name" not in text and "tree_top" not in text
     assert "cbe graph setup" in text and text.index("cbe graph setup") < text.index("1. **Plan.**")
     assert "only after the subagent has written its result file" in text
     assert "agents_md.lines" in text
+
+
+def test_the_part_every_lookup_loads_is_short_and_says_only_what_a_lookup_needs() -> None:
+    from cbe.token_budget import count_text_tokens
+
+    body = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split("---\n", 2)[2]
+    assert count_text_tokens(body) <= 1_500
+    assert "capabilities" not in body and "cbe ask" not in body
+    steps = [f"{number}. **{name}" for number, name in enumerate(
+        ("Plan", "Dispatch", "Submit", "Repeat", "Verify", "Point later agents at the map"), 1)]
+    text = GENERATE.read_text(encoding="utf-8")
+    assert [step for step in steps if step not in text] == []
+    assert "graph capabilities" not in text and "cbe context" not in text
+
+
+def test_the_lookup_commands_of_the_skill_run_inside_a_mapped_repository(tmp_path: Path, monkeypatch, capsys) -> None:
+    repo = _repo(tmp_path)
+    _drive(Path(host_run.plan(repo, review="none", jobs=2)["run_dir"]))
+    monkeypatch.chdir(repo)
+    catalog = json.loads(next(repo.glob(".codebase-analysis/runs/*/catalog.json")).read_text())
+    name = next(uid.split("::")[2] for uid in catalog["units"] if "::function::" in uid)
+    capsys.readouterr()
+    body = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    lines = [line for block in re.findall(r"```sh\n(.*?)```", body, re.S) for line in block.splitlines()]
+    assert len(lines) == 3
+    for line in lines:
+        words = line.replace("NAME", name).replace("config file discovery", name).split()
+        assert cli.main(words[1:]) == 0 and capsys.readouterr().out

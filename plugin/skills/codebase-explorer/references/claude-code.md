@@ -2,7 +2,7 @@
 
 ## Install
 
-Install a CBE build that ships with this Skill (the CLI and Skill are one build; an older CLI lacks the `cbe graph`/`cbe context` surface), then install the skill. From an unpublished checkout:
+Install a CBE build that ships with this Skill (the CLI and Skill are one build), then install the skill. From an unpublished checkout:
 
 ```sh
 uv tool install --python 3.13 /path/to/codebase-explorer
@@ -16,7 +16,7 @@ claude plugin marketplace add zlxdengtianhei/codebase-explorer
 claude plugin install codebase-explorer@codebase-explorer
 ```
 
-The plugin does not install the Python CLI; the skill's Runtime section covers that.
+The plugin does not install the Python CLI; the Runtime section of [generate.md](generate.md) covers that.
 
 ## Dispatch with the Agent tool
 

@@ -22,6 +22,7 @@ def test_custom_path_repeat_and_user_change(tmp_path: Path, capsys: pytest.Captu
     skill = root / cli.SKILLS[0]
     source = cli._resource_files(cli.SKILLS[0])
     assert (skill / "SKILL.md").read_bytes() == source["SKILL.md"]
+    assert (skill / "references/generate.md").read_bytes() == source["references/generate.md"]
     assert cli.main(["install", "--dir", str(root)]) == 0
     assert "unchanged" in capsys.readouterr().out
 

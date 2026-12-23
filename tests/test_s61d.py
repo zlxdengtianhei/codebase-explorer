@@ -28,13 +28,13 @@ def test_submit_help_explains_answer_limits(capsys):
 def test_shipped_guidance_matches_detail_protocol():
     root = Path(__file__).parents[1]
     # The answer rules moved from the README into docs/running.md.
-    for path in [root / 'docs/running.md', root / 'plugin/skills/codebase-explorer/SKILL.md']:
+    for path in [root / 'docs/running.md', root / 'plugin/skills/codebase-explorer/references/generate.md']:
         text = path.read_text()
         assert 'detail tasks allow 3 answers; other tasks allow 2' in text
         assert 'final invalid answer' in text
         assert 'unexplained' in text
         assert 'answer_fallback' not in text and 'id_corrected' not in text
-    skill = (root / 'plugin/skills/codebase-explorer/SKILL.md').read_text()
+    skill = (root / 'plugin/skills/codebase-explorer/references/generate.md').read_text()
     assert 'only the gaps' in skill and '`unexplained`' in skill and 'requires resume' in skill
 
 
