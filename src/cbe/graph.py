@@ -112,28 +112,12 @@ def discover_sources(repo, languages: list[str] | None = None, *, suffix_map=Non
 
 def discover_config(repo) -> list[dict]:
     """Return ``[{path, sha256}]`` for build/module-resolution files."""
-    excluded = DEFAULT_EXCLUDE_DIR_NAMES
-    repo_str = os.path.abspath(str(repo))
-    found: list[dict] = []
-    for dirpath, dirnames, filenames in os.walk(repo_str, topdown=True, followlinks=False):
-        dirnames.sort()
-        dirnames[:] = [name for name in dirnames if name not in excluded]
-        for filename in sorted(filenames):
-            if (
-                filename not in GRAPH_CONFIG_NAMES
-                and not filename.endswith(GRAPH_CONFIG_SUFFIXES)
-                and not (filename.startswith("tsconfig.") and filename.endswith(".json"))
-            ):
-                continue
-            full = os.path.join(dirpath, filename)
-            if os.path.islink(full) or not os.path.isfile(full):
-                continue
-            rel = os.path.relpath(full, repo_str).replace(os.sep, "/")
-            with open(full, "rb") as handle:
-                digest = hashlib.sha256(handle.read()).hexdigest()
-            found.append({"path": rel, "sha256": digest})
-    found.sort(key=lambda entry: entry["path"])
-    return found
+    repo = Path(repo).resolve()
+    return [{"path": rel, "sha256": hashlib.sha256((repo / rel).read_bytes()).hexdigest()}
+            for rel in sorted(repository_files(repo))
+            for name in (rel.rpartition("/")[2],)
+            if name in GRAPH_CONFIG_NAMES or name.endswith(GRAPH_CONFIG_SUFFIXES)
+            or (name.startswith("tsconfig.") and name.endswith(".json"))]
 
 
 def _registered_source_manifest(
@@ -595,19 +579,8 @@ def analyze_graph(
         failed_graph = _write_graph(failed_graph, repo_path, out_path, files)
         raise GraphError(str(exc), graph=failed_graph) from exc
 
-    # Keep source_manifest, nodes, and edges strictly within ``registered_sources`` scope;
-    # extra non-registered files (e.g. .yaml/.md/.sh) indexed by external backends are filtered
-    # with the same predicate so ``validate_graph_provenance`` and ``check_graph_source`` align.
-    manifest_paths = {row["path"] for row in manifest}
-    extra_indexed_files: list[dict[str, str]] = []
-    for rel, sha in sorted(snapshot.files.items()):
-        if rel not in manifest_paths and (repo_path / rel).is_file():
-            lang = suffix_map.get(os.path.splitext(rel)[1].lower())
-            if lang is not None:
-                manifest.append({"path": rel, "language": lang, "sha256": sha})
-                manifest_paths.add(rel)
-            else:
-                extra_indexed_files.append({"path": rel, "sha256": sha})
+    # Nodes and edges stay within the manifest: a backend may also index files that git ignores, or
+    # non-source files, and ``validate_graph_provenance`` compares with ``discover_sources`` alone.
     manifest = _registered_source_manifest(manifest, suffix_map=suffix_map)
     registered_paths = {row["path"] for row in manifest}
 

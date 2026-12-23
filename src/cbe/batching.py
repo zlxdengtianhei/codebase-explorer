@@ -97,17 +97,19 @@ def git_lines(repo: Path, *arguments: str) -> list[str] | None:
     return None if said is None else [line for text in said for line in text.splitlines()]
 
 
-def _candidates(repo: Path) -> Iterable[Path]:
+def candidate_files(repo: Path) -> Iterable[Path]:
     """Every file that may be source: in a git checkout the tracked files and the new ones git does not
     ignore, also those of repositories inside it; elsewhere every file. A folder that git itself ignores
     is read whole: a map of it was asked for by name."""
     listed = None if _git(repo, "check-ignore", ".") else _git(repo, "ls-files", "-z", "-co", "--exclude-standard")
     if listed is None:
-        yield from repo.rglob("*")
+        for folder, inner, names in os.walk(repo):
+            inner[:] = [name for name in inner if name not in grammars.DEFAULT_EXCLUDE_DIR_NAMES]
+            yield from (Path(folder, name) for name in names)
         return
     for path in (repo / name for name in dict.fromkeys(listed)):
         if path.is_dir() and not path.is_symlink():
-            yield from _candidates(path)
+            yield from candidate_files(path)
         else:
             yield path
 
@@ -133,7 +135,7 @@ def source_paths(repo: Path, exclude: Iterable[str] = ()) -> list[Path]:
     """Every regular source file outside the excluded directories, what git ignores and ``exclude``;
     symlinks are never followed."""
     suffixes, exclude = grammars.registered_suffixes() | grammars.FALLBACK_SUFFIXES, list(exclude)
-    return sorted(path for path in _candidates(repo) if _is_source(path, repo, suffixes)
+    return sorted(path for path in candidate_files(repo) if _is_source(path, repo, suffixes)
                   and not excluded(path.relative_to(repo).as_posix(), exclude))
 
 

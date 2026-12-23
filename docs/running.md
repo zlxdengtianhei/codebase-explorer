@@ -244,7 +244,7 @@ Read the table with these conditions:
 
 ## Which files are read
 
-In a git checkout CBE reads the tracked files and the new ones git does not ignore. What `.gitignore` leaves out is left out here too; outside a checkout, and in a folder that git itself ignores, every source file is read. Folders such as `.git`, `node_modules` and `.venv` are never read.
+In a git checkout CBE reads the tracked files and the new ones git does not ignore. `cbe graph build` reads the same files. What `.gitignore` leaves out is left out here too; outside a checkout, and in a folder that git itself ignores, every source file is read. Folders such as `.git`, `node_modules` and `.venv` are never read.
 
 `--exclude GLOB` on `cbe host plan` and `cbe generate` leaves out more, for example generated code that is tracked: `--exclude showcase/reader --exclude '*.min.js'`. A pattern covers a whole path, a folder with everything below it, or, without a slash, any one name in a path; `*` crosses folders. The plan prints how many source files git ignored and how many the patterns cover (`files_left_out`). An update keeps the earlier run's patterns unless it is given its own.
 

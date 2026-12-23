@@ -1,29 +1,25 @@
 """Repository file membership and canonical graph identities.
 
-All backends and the merge boundary use the same excluded-directory policy.
+All backends and the merge boundary read the files a plan reads: ``batching.candidate_files``.
 A file identity can only be constructed for an inventoried repository file.
 """
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 
+from cbe.batching import candidate_files
 from cbe.grammars import DEFAULT_EXCLUDE_DIR_NAMES
 from ._paths import canonical_repo_path
 
 
 def repository_files(repo: Path) -> frozenset[str]:
+    """Every regular file outside the excluded directories that git does not ignore, found as for a plan;
+    symlinks are never followed."""
     repo = repo.resolve()
-    files = set()
-    for directory, dirs, names in os.walk(repo, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in DEFAULT_EXCLUDE_DIR_NAMES
-                         and not (Path(directory) / d).is_symlink())
-        for name in names:
-            full = Path(directory) / name
-            if full.is_file() and not full.is_symlink():
-                files.add(full.relative_to(repo).as_posix())
-    return frozenset(files)
+    paths = (path for path in candidate_files(repo) if path.is_file() and not path.is_symlink())
+    return frozenset(rel.as_posix() for rel in (path.relative_to(repo) for path in paths)
+                     if DEFAULT_EXCLUDE_DIR_NAMES.isdisjoint(rel.parts))
 
 
 def file_id(path: str | None, files) -> str | None:

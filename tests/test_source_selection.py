@@ -122,3 +122,37 @@ def test_repositories_inside_an_ignored_folder_are_said_not_passed_over(repo, tm
     captured = capsys.readouterr()
     assert json.loads(captured.out)["files_left_out"] == {"git_ignored": 3, "ignored_repositories": 2, "excluded": 0, "patterns": []}
     assert "3 ignored by git, and 2 whole repositories in ignored folders, their files not counted" in captured.err
+
+
+def test_the_code_graph_reads_the_same_files_as_the_plan(tmp_path, repo):
+    from cbe.graph import analyze_graph, discover_config, discover_sources, validate_graph_provenance
+    from cbe.graph_backends.identity import repository_files
+
+    (repo / ".state" / "package.json").write_text("{}")
+    (repo / "package.json").write_text("{}")
+    planned = set(_paths(repo))
+
+    assert {row["path"] for row in discover_sources(repo)} == planned
+    assert [row["path"] for row in discover_config(repo)] == ["package.json"]
+    assert not any(path.startswith(".state/") for path in repository_files(repo))
+    graph = analyze_graph(repo, tmp_path / "graph.json", backend="ast")
+    assert {row["path"] for row in graph["source_manifest"]} == planned
+    assert not any((node.get("path") or "").startswith(".state/") for node in graph["nodes"])
+    validate_graph_provenance(repo, graph)
+
+
+def test_a_backend_that_indexes_ignored_files_adds_none_of_them(tmp_path, repo):
+    from cbe.graph import analyze_graph, validate_graph_provenance
+    from cbe.graph_backends import GraphBackendRegistry, TreeSitterFallbackBackend
+
+    class Greedy(TreeSitterFallbackBackend):
+        def build(self, *args, **kwargs):
+            snapshot = super().build(*args, **kwargs)
+            snapshot.files["src/deep/skip.py"] = "0" * 64
+            return snapshot
+
+    registry = GraphBackendRegistry()
+    registry.register(Greedy())
+    graph = analyze_graph(repo, tmp_path / "graph.json", backend="ast", registry=registry)
+    assert "src/deep/skip.py" not in {row["path"] for row in graph["source_manifest"]}
+    validate_graph_provenance(repo, graph)
