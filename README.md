@@ -24,7 +24,7 @@ A file tree shows where files are, not what each part is for. CBE reads a reposi
 - **Pages cut by a token budget, prose only.** The tree and the explanations are written once; the program then cuts them into pages at render time, by a 2,500-token budget, printing a group's children as sections of the same page while they fit. A page carries its responsibility line, a short summary, links to the children it does not print, and one paragraph per function, method and class. A page also names the files its members live in, on one line under the title, most members first: after a 3.0 experiment, a model that read pages without paths guessed a wrong file path.
 - **A tree built from the explanations, layer by layer.** A model groups the detail, not the source; the program checks every answer. How many layers exist follows from the answers: a layer with at most eight groups is the top.
 - **Facts from commands, not from the model.** `cbe find`, `cbe query` and `cbe source` resolve names from the pages. `cbe source` and `cbe query` print the symbol's lines from the working tree as it is now, not from a stored copy: CBE parses the file again with tree-sitter, so a symbol is still found after lines above it moved, and a class attribute such as `Flask.default_config` prints as its own assignment, not as the whole class. When the working tree cannot be read, the command says so and prints nothing; it never falls back to old text. `cbe query` also checks the constants and defaults an explanation names against that live source.
-- **An update after a commit, not a new run.** `--update RUN` keeps every explanation whose code did not change and asks again only for changed and new code and for the groups above it.
+- **An update after a commit, not a new run.** `--update RUN` keeps every explanation whose code did not change and re-explains changed and new units; when units are added or removed, it currently re-asks all upper grouping layers and the overview above layer 1.
 - **A narrated film in one command.** `cbe video` turns a finished run into a two-to-three-minute film with voice and slides. The program assembles the script from the map's own text, so the film calls no model and the same run gives the same film.
 
 The `Modules` section of a real `docs/INDEX.md`, generated for tsdown by the final 3.0 run (unedited):
@@ -42,7 +42,7 @@ The `Modules` section of a real `docs/INDEX.md`, generated for tsdown by the fin
 
 That page stops at the top level and says why: two levels would take about 2,014 tokens, over its 1,500-token budget. When two levels fit, the page lists each module under its system; a page lists the children it does not print itself.
 
-Full example: [flask](examples/flask/docs/INDEX.md). More in [Examples and docs](#examples-and-docs).
+Full online v4.2.2 example: [Flask two-pane reader](https://zlxdengtianhei.github.io/codebase-explorer/reader/flask/) (frozen v2.2 archive in [examples/flask](examples/flask/docs/INDEX.md)). More in [Examples and docs](#examples-and-docs).
 
 ## Quickstart
 
@@ -295,6 +295,7 @@ Source parsing and chunking work for every language whatever the graph backend. 
 ## Known limitations
 
 - **We cannot show that the map makes answers better or saves reader tokens.** Against CodeWiki 2.0, RepoDoc and the source alone, 115 questions showed no difference in readers' answer scores, and one of two readers read 22% more input tokens with CBE than with CodeWiki 2.0 (see [How well it works](#how-well-it-works)). On CodeWikiBench CBE scored 3.8 points lower than CodeWiki 2.0 (2.65 with `--build-page`), mostly on building, packaging and installing. Follow-up evaluations in 4.2.x confirmed these limits: on 45 large-repository localization tasks (django, matplotlib, logstash) with causal ancestor maps, results were inconclusive and did not show token savings; on 115 questions across 11 repositories with a 4k-token budget, held-out 85-question results were inconclusive while non-cached input tokens were 1.22x and median wall-clock time was +40.2% vs. source-only; on 8 repositories (64 questions, byte-identical unit explanations) comparing `w_dir=0` against default `w_dir=0.5`, results were 4 wins and 4 losses (held-out 5 repositories: −1.67 percentage points, inconclusive), so `w_dir=0.5` remains the default.
+- **No human-reader study yet.** All evaluation readings above come from model readers; human readability and onboarding speed have not been measured with real developers.
 - **Not tested.** Codex and dsh: only the installation of the skill. Devin: not tested end to end. Code graphs for C++, Java, Ruby, PHP, Kotlin, Swift and TSX: not checked systematically on real repositories.
 - **The host path reads source twice.** Through a coding agent, the subagents read the source files themselves to write the detail, and CBE counts only its own prompts; the 1.61 and 1.51 above are API-path readings. The 3.0 host runs wrote no `source_read_tokens` for that reason. The host-side prompt total is the honest number there, and it halved against 2.3.0.
 - **The effect of thinking off on explanation quality is not measured.** CBE writes detail at the lowest reasoning effort the host offers, with thinking off where the host allows it, and its layer and overview tasks get the host's low level. We have no A/B reading of detail quality with thinking on.
@@ -305,6 +306,12 @@ Source parsing and chunking work for every language whatever the graph backend. 
 - `docs/BUILD.md` (`--build-page`) is written from documentation, which can be older than the code. The program checks that every cited file and line exists, not that the lines say what the point says, and CBE does not run the commands the page names.
 - `--update` keeps an explanation when its symbols' source text is unchanged, even if code it calls changed; the groups above a changed unit are asked again, the explanations of unchanged callers are not.
 - `cbe video` needs headless Chrome, the Kokoro-82M model and its voices file, and ffmpeg. The script is assembled from the map's text rather than rewritten, so its wording is only as good as the map's.
+
+## Watch it explain Flask's code
+
+https://github.com/user-attachments/assets/87b5b1c1-452e-48e0-af29-2e520391093a
+
+<p align="center">Two minutes on Flask's own code, built from these explanations: one request from <code>wsgi_app</code> to the response, the two contexts and the <code>current_app</code>/<code>request</code> proxies, blueprints, configuration. Every line on screen is Flask's source at the lines the explanation cites (details in <a href="docs/videos.md">docs/videos.md</a>).</p>
 
 ## Examples and docs
 

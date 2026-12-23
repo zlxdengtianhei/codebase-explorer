@@ -24,7 +24,7 @@ https://github.com/zlxdengtianhei/codebase-explorer/releases/download/walkthroug
 - **按 token 预算切页，只有文字。** 树和讲解只写一次；程序在渲染时按 2,500 token 的预算切页，一个组的子树放得下就印成同一页里的小节。页写它负责什么、一段摘要、页上没印的孩子，再给每个函数、方法和类一段讲解。页标题下还写一行成员所在的全部文件，按成员多少排：3.0 的实验里，模型读没写路径的页面时猜错过文件路径。
 - **树从讲解里长出来，一层一层。** 模型聚的是讲解，不是源码；每一层由程序检查。有几层由模型的回答决定：某层不超过八组，就是顶层。
 - **事实来自命令，不来自模型。** `cbe find`、`cbe query` 和 `cbe source` 按页面上的名字查。`cbe source` 与 `cbe query` 打印的是工作区里此刻的代码，不是存下的副本：CBE 用 tree-sitter 重新解析文件，上面的行挪了也找得到这个符号；类属性（如 `Flask.default_config`）只印它自己那条赋值，不印整个类。工作区读不到时命令直说并且不打印，从不退回旧文本。`cbe query` 还拿这份实时源码核对讲解里点到的常量和缺省值。
-- **提交之后是更新，不是重跑。** `--update RUN` 保留代码没变的讲解，只对改了的、新加的代码和它上面的分组重问。
+- **提交后做更新，不用整份重跑。** `--update RUN` 保留源码未改单元的讲解，只重讲改了和新增的单元；有单元增删时，现行代码会重问第 1 层之上的全部分组层与总览。
 - **一条命令生成讲解视频。** `cbe video` 把一次跑完的结果变成两三分钟带画面和配音的片子。讲稿由程序从地图自己的文字拼出来，所以不调模型，同一份结果每次得到同一支片子。
 
 下面是真实生成的 `docs/INDEX.md` 里那一节 `Modules`（tsdown，最终 3.0 运行，未改动）：
@@ -42,7 +42,7 @@ https://github.com/zlxdengtianhei/codebase-explorer/releases/download/walkthroug
 
 那一页停在一层，并在页上写了原因：两层要约 2,014 token，超过这页 1,500 token 的预算。两层放得下时，页面会把每个模块列在它的系统下面；页再列自己没有印出的孩子。
 
-完整示例：[flask](examples/flask/docs/INDEX.md)。更多见[示例与文档](#示例与文档)。
+完整在线 v4.2.2 示例：[Flask 两栏阅读站](https://zlxdengtianhei.github.io/codebase-explorer/reader/flask/)（[examples/flask](examples/flask/docs/INDEX.md) 为 v2.2 冻结旧归档）。更多见[示例与文档](#示例与文档)。
 
 ## 快速上手
 
@@ -295,6 +295,7 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 ## 已知限制
 
 - **没有证据表明地图让回答更好或更省读取 token。** 对 CodeWiki 2.0、RepoDoc 和只给源码，115 道题未显示读者得分有差异；两家读者里有一家用 CBE 时比用 CodeWiki 2.0 多读 22% 的输入 token（见[效果怎样](#效果怎样)）。在 CodeWikiBench 上 CBE 比 CodeWiki 2.0 低 3.8 分（开 `--build-page` 低 2.65 分），缺的多是构建、打包和安装。4.2.x 后续实测确认了这些边界：在 3 个大仓 45 题（django、matplotlib、logstash，严格祖先地图）定位对照中，结果判不了且未降低读取 token；在 11 仓 115 题 4k 定额对照中，85 道留出题判不了，扣缓存输入 token 为只读源码的 1.22 倍、中位墙钟时长增 +40.2%；在 8 仓 64 题逐字节同单元走树消融中，`w_dir=0` 对缺省 `w_dir=0.5` 为 4 胜 4 负（5 个留出仓 −1.67 个百分点，判不了），故保留缺省 `w_dir=0.5`。
+- **尚无真人读者实测。** 上述所有评测读数均来自模型读者，面向人的可读性与上手效率尚未做真人开发者测试。
 - **没测过的。** Codex 与 dsh 只验过安装 skill；Devin 没端到端测过；C++、Java、Ruby、PHP、Kotlin、Swift 和 TSX 的代码图没在真实仓上系统核过。
 - **宿主路会把源码读两遍。** 在编码 agent 里，子代理为了写讲解自己读源码文件，CBE 只数自己发的提示词；上面 1.61 与 1.51 是 API 路的读数。3.0 的宿主运行因此没有 `source_read_tokens`。那边诚实的数是宿主记的提示词总量，它比 2.3.0 少一半。
 - **关掉思考对讲解质量的影响没测。** CBE 让子代理用宿主能开的最低思考强度写讲解，宿主允许就关掉思考；分层与总览两类任务给宿主的低档。开思考时讲解质量怎样，我们没有 A/B 读数。
@@ -305,6 +306,12 @@ CBE 读的输入 token 约为 CodeWiki 2.0 的 1/90；CodeWiki 2.0 的输入大�
 - `docs/BUILD.md`（`--build-page`）照文档写，文档可能比代码旧。程序只核引到的文件与行号存在，不核这几行是否真说了这一点；页上写的命令 CBE 也不替你跑。
 - `--update` 在符号源码文字不变时保留它的讲解，即使它调用的代码改了；改了的单元之上的分组会重问，没改的调用方的讲解不重写。
 - `cbe video` 要无头 Chrome、Kokoro-82M 模型与 voices 文件、ffmpeg。讲稿是从地图文字拼的，不是改写的，所以行文好坏取决于地图本身。
+
+## 看它直接讲 Flask 源码
+
+https://github.com/user-attachments/assets/87b5b1c1-452e-48e0-af29-2e520391093a
+
+<p align="center">2 分钟直讲 Flask 源码，由这份讲解生成：从 <code>wsgi_app</code> 到响应的完整请求链路、两个上下文与 <code>current_app</code>/<code>request</code> 代理、蓝图和配置。画面上每一行都是讲解所引行号处的 Flask 真实源码（详见 <a href="docs/videos.md">docs/videos.md</a>）。</p>
 
 ## 示例与文档
 
