@@ -405,12 +405,27 @@ def test_the_relations_of_a_unit_are_in_a_file_of_their_own(run: Path, tmp_path:
     def said(rows: list) -> list:
         return [(data["places"][item[0]][0].split("::")[-1], *item[1:]) for item in rows]
     assert said(row["in"]) == [("f_t1s1p1_1", "call", [8], 0), ("f_t2s1p2_1", "call", [4, 9], 0),
-                               ("f_t2s1p2_1", "type", [6], 1), ("f_t2s1p2_1", "import", [1], 1)]
+                               ("f_t2s1p2_1", "type", [6], 1), ("f_t2s1p2_1", "import", [1], 0)]
     assert said(row["out"]) == [("f_t2s1p2_1", "type", [3], 0)]
     assert said(row["tests"]) == [("test_a", [5], 0), ("test_b", [], 1)]
     for name, path, href in data["places"]:
         page, _, anchor = href.partition("#")
         assert (href == "") == path.startswith("tests/other") and (not href or anchor in read[page].ids), name
+
+
+def test_two_links_between_the_same_units_are_one_row_and_a_group_has_its_file(run: Path, tmp_path: Path) -> None:
+    """A group unit has several members; a caller of two of them is named once, with the lines of both."""
+    catalog = _with_edges(run, (B, "src/t1s1p1.py::function::folded", "call", [30], "name"), (A, "grp:pair", "call", [6], "typed"))
+    unit = catalog["units"].pop(C)
+    catalog["units"]["grp:pair"] = {**unit, "id": "grp:pair", "ranges": [{"path": "src/t1s1p1.py", "lines": [[3, 9]]}]}
+    catalog["nodes"]["t1s1p1"]["unit_ids"] = ["grp:pair" if uid == C else uid for uid in catalog["nodes"]["t1s1p1"]["unit_ids"]]
+    catalog["symbol_index"]["src/t1s1p1.py::function::folded"] = {"unit": A}
+    (run / "catalog.json").write_text(json.dumps(catalog))
+    build_site(run, tmp_path / "site", page_level=3)
+    data = _relations(tmp_path / "site")
+    row = data["units"][docs.anchor(A)]
+    assert [item[1:] for item in row["in"] if data["places"][item[0]][0].endswith("f_t2s1p2_1") and item[1] == "call"] == [["call", [4, 9, 30], 1]]
+    assert [data["places"][item[0]][1] for item in row["out"] if item[1] == "call"] == ["src/t1s1p1.py"]
 
 
 def test_a_new_caller_changes_the_data_and_no_page_but_the_rails(run: Path, tmp_path: Path) -> None:
@@ -470,4 +485,5 @@ def test_a_panel_reads_the_file_once_when_it_is_opened(run: Path, tmp_path: Path
     assert "g139 src/x.py L139" in said["all"] and "more" not in said["all"]
     href = "../pages/t2s1p2.html#" + docs.anchor(B)
     assert f"[{href}]function::f_t2s1p2_1 src/t2s1p2.py L4, L9\n" in said["first"] and "L6 \u00b7 by name" in said["first"]
+    assert "src/t2s1p2.py \u00b7 used on L3\n" in said["first"]  # a line of this unit, not of the file it names
     assert "Tests (2)" in said["first"] and "test_a tests/other.py L5" in said["first"]

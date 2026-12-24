@@ -9,19 +9,20 @@
     if (cls) node.className = cls;
     return node;
   }
-  function item(places, row, lines, byName) {
+  function item(places, row, lines, byName, own) {
     var place = places[row[0]], li = make('li'), name;
     if (place[2]) { name = make('a', place[0]); name.href = root + place[2]; } else name = make('span', place[0]);
     li.appendChild(name);
-    li.appendChild(make('span', ' ' + place[1] + (lines.length ? ' L' + lines.join(', L') : '') + (byName ? ' \u00b7 by name' : ''), 'pf-num'));
+    li.appendChild(make('span', ' ' + place[1] + (lines.length ? (own ? ' \u00b7 used on L' : ' L') + lines.join(', L') : '') + (byName ? ' \u00b7 by name' : ''), 'pf-num'));
     return li;
   }
-  function list(panel, places, title, rows, lines, byName) {
+  // own: the lines are lines of this unit, not of the file the row names
+  function list(panel, places, title, rows, lines, byName, own) {
     if (!rows.length) return;
     panel.appendChild(make('p', title + ' (' + rows.length + ')', 'pf-rel-title'));
     var ul = make('ul');
     function add(from, to) {
-      rows.slice(from, to).forEach(function (row) { ul.appendChild(item(places, row, row[lines], row[byName])); });
+      rows.slice(from, to).forEach(function (row) { ul.appendChild(item(places, row, row[lines], row[byName], own)); });
     }
     add(0, SHOWN);
     panel.appendChild(ul);
@@ -38,9 +39,9 @@
     list(panel, data && data.places, 'Called from', use('in', 'call'), 2, 3);
     list(panel, data && data.places, 'Used as a type, base or value in', use('in', 'type'), 2, 3);
     list(panel, data && data.places, 'Imported in', use('in', 'import'), 2, 3);
-    list(panel, data && data.places, 'Calls', use('out', 'call'), 2, 3);
-    list(panel, data && data.places, 'Uses as a type, base or value', use('out', 'type'), 2, 3);
-    list(panel, data && data.places, 'Imports', use('out', 'import'), 2, 3);
+    list(panel, data && data.places, 'Calls', use('out', 'call'), 2, 3, true);
+    list(panel, data && data.places, 'Uses as a type, base or value', use('out', 'type'), 2, 3, true);
+    list(panel, data && data.places, 'Imports', use('out', 'import'), 2, 3, true);
     list(panel, data && data.places, 'Tests', row ? row.tests : [], 1, 2);
     if (!data) panel.appendChild(make('p', 'relations-data.js could not be read'));
     else if (!panel.children.length) panel.appendChild(make('p', 'The code graph has no use, caller or test of it.'));
