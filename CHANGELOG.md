@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.6.1 (2026-12-24)
+
+Three fixes to `--update`. They were found by going through a five-commit update of tsdown symbol by symbol. Full runs are not affected, and no command or option changed.
+
+### Fixed
+
+- **An update no longer drops types and module code without saying so.** When a changed symbol shared one explanation with others (`ExeOptions` and `SeaConfig` in tsdown, the modules of a `mod.rs` in walker), the interfaces, type aliases, modules and constants among them were not asked for again and left the pages. A declaration of these kinds that was new to a file the map already had (`declare module '*?inline'`) was not asked for either. Both now get a unit, or are listed as unexplained when no answer explains them. An update without a code change still calls no model, except to read again the pieces of a symbol cut for length. This can add a follow-up question to an update that adds or changes such code.
+- **`cbe host verify` checks this** as `earlier_symbols_explained` and names the symbols. It also fails on an update made by 4.6.0 that lost symbols this way; to get them back, update again from the run before it.
+- **Dividing a group keeps a function or class together with what is declared inside it.** An update that divided a group could leave `CssPlugin` on one page and its `handler` hooks on another. The members are now marked in the question and an answer that separates them is asked again; if the last answer still does, the group stays whole. The same holds one layer up, for groups that hold parts of one function. A class too large for one group may still be divided.
+- **The leftover code of a new file is not taken for code that moved.** Every file's code outside its declarations has the same internal name, so a new file could be pulled into the group of an older file whose imports had changed, and push unchanged functions out of it. Named constants that move to another file still keep their group.
+
 ## 4.6.0 (2026-12-24)
 
 Updates keep earlier page and symbol addresses reachable on the reading site (in one hop, or with links when a group splits), Python graphs resolve names by type by default when pyright is installed, and the query card, `stale` list and reading site expose exact relationships without touching unchanged Markdown pages.

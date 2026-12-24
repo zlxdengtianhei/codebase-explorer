@@ -1,6 +1,6 @@
 [project]
 name = "codebase-explorer"
-version = "4.6.0"
+version = "4.6.1"
 description = "Source-grounded, navigable documentation for software repositories"
 dynamic = ["readme"]
 license = "MIT"
