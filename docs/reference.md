@@ -159,9 +159,9 @@ global_error | cJSON.c::module_region::global_error | module_region | cJSON.c:L9
 
 Each line is `name | id | kind | location | summary | match: fields`. Only the first row is `cJSON_Parse` itself. The file's module code and `global_error` match only in `outgoing` and `incoming`: they are neighbors, not the symbol you searched for. Since 4.0 an ID is the path, the kind and the qualified name (`cJSON.c::function::cJSON_Parse`); it no longer ends in a byte offset, so it stays the same when code above the symbol moves. Two declarations with the same name in one scope get a short hash suffix. `--json` prints the same rows as objects with `id`, `name`, `kind`, `location`, `summary` and `matched_fields`.
 
-`cbe ask --list` (optional) ranks as `find` does and prints a pointer to each place: a hit in a name or ID counts above one in a signature, summary or explanation, and a hit only in a neighbour's edge list counts least; an exact name or ID comes first and test code just below the code it tests. When no entry holds the whole term and it has several words, an entry matches when it holds every word, then entries holding some of the words rank by how high each word ranks them (the output says so), and with no entry at all the checkout's own text is searched. Module-code pieces of one file with one summary are folded. Each line is `id | lines | summary`; the text ends with up to three likely answer places (not tests, best first) and a next step. It prints 10 lines unless `--limit` says otherwise. A term that names a third-party package the code imports gets a line saying where it is imported and that its code is not in this checkout.
+`cbe ask --list` (deprecated in 4.6.1: use `cbe find`) ranks as `find` does and prints a pointer to each place: a hit in a name or ID counts above one in a signature, summary or explanation, and a hit only in a neighbour's edge list counts least; an exact name or ID comes first and test code just below the code it tests. When no entry holds the whole term and it has several words, an entry matches when it holds every word, then entries holding some of the words rank by how high each word ranks them (the output says so), and with no entry at all the checkout's own text is searched. Module-code pieces of one file with one summary are folded. Each line is `id | lines | summary`; the text ends with up to three likely answer places (not tests, best first) and a next step. It prints 10 lines unless `--limit` says otherwise. A term that names a third-party package the code imports gets a line saying where it is imported and that its code is not in this checkout.
 
-`cbe ask --run-dir RUN WORDS [--repo PATH] [--count N] [--lines N]` (optional) takes the words of a question, quoted or not, finds the places as `ask --list` does and prints the first `--count` (default 3) with up to `--lines` (default 40) numbered lines of live code each, then other matches, a line naming the third-party packages the printed code imports, and a next step. When no place has a line range it prints what `ask --list` prints. Plain `find`, `query` and `source` print as before.
+`cbe ask --run-dir RUN WORDS [--repo PATH] [--count N] [--lines N]` (deprecated in 4.6.1: use `cbe query WORDS`) takes the words of a question, quoted or not, finds the places as `ask --list` does and prints the first `--count` (default 3) with up to `--lines` (default 40) numbered lines of live code each, then other matches, a line naming the third-party packages the printed code imports, and a next step. When no place has a line range it prints what `ask --list` prints. Plain `find`, `query` and `source` print as before.
 
 `cbe query --run-dir RUN --id ID [--json] [--repo PATH | --docs-only] [--context N] [--edges all|import,call,cfg,dataflow] [--units [--depth N]]` takes an ID, a name, or words. Several words that are no name (`cbe query config file discovery`) print the likeliest entry by the ranking of `find` and name the next five (`also matching:`; `also_matching` in `--json`). An ID is an inventory symbol ID or unit ID from `find`, a `grp:` group ID, a file path, or a responsibility-node ID (a tree node's ID, for example `core-parsing`; a node that a page prints as a section has no page file of its own, so `catalog.json` `pages.root_of` names the page that prints it, where you find the node by its heading). It also takes the names a page shows, tried in this order: a group unit's heading without the `grp:` prefix; a unit heading or its anchor (`u-…`, with or without `#`); a symbol name. When one ID matches, the output starts with `resolved: NAME -> ID`; when several match, it lists them and exits 2 without choosing. `cbe source` resolves names the same way. The text view prints the explanation once, then one line per relation or edge:
 
@@ -292,9 +292,21 @@ To refresh the stale parts, plan with `--update RUN` ([running.md](running.md#up
 
 `cbe --help` lists the commands of daily use. These work the same and have their own `--help`, but are not in that list: `cbe ask`, `cbe context`, `cbe build-facts`, `cbe graph query`, `cbe graph capabilities`, `cbe host name-check` and `cbe host update-graph`.
 
+These are deprecated in 4.6.1 and removed in the next release. Until then they work as before, and each use prints one line on stderr that names what to use instead:
+
+| Deprecated | Use instead |
+|---|---|
+| `cbe host render --pages sections-checked`, `cbe host name-check` | `cbe host render --pages sections` |
+| `cbe host render --pages wide` | `cbe host render --pages budget` (the default) or `--pages sections` |
+| `cbe host update-graph` | `cbe graph build REPO --output GRAPH`, then `cbe generate REPO --update RUN --graph GRAPH` or `cbe host plan REPO --update RUN --graph GRAPH` |
+| `cbe generate --explain-depth` | `cbe generate` without it |
+| `cbe build-facts`, `--build-facts` on `cbe generate` and `cbe host plan` | `--build-page` on `cbe generate` and `cbe host plan` (one model task) |
+| `cbe ask WORDS` | `cbe query WORDS` |
+| `cbe ask --list WORDS` | `cbe find WORDS` |
+
 | Host command | Purpose |
 |---|---|
-| `cbe host update-graph --run-dir RUN --graph GRAPH` | Replace the dataflow layer of a completed run's frozen graph without rerunning model tasks. Kept for runs made with 3.x graphs; the 4.0 backends export no dataflow. |
+| `cbe host update-graph --run-dir RUN --graph GRAPH` | Deprecated in 4.6.1. Replace the dataflow layer of a completed run's frozen graph without rerunning model tasks. Kept for runs made with 3.x graphs; the 4.0 backends export no dataflow. |
 | `cbe host plan REPO --exclude GLOB` (also on `cbe generate`, repeatable) | Leave source files out by path, folder or name. Files git ignores are left out without it ([running.md](running.md#which-files-are-read)). |
 | `cbe host plan REPO --explain-tests` (also on `cbe generate`) | Explain test code like the rest. Without it a test file is indexed, linked to the code it reaches (`tested_by` in `cbe query`) and named in `docs/SKIPPED_TESTS.md`, which the plan writes before any model is called. An update keeps what the earlier run did. Use it when comparing CBE with a tool that explains test code ([running.md](running.md#test-code)). |
 
@@ -302,7 +314,7 @@ To refresh the stale parts, plan with `--update RUN` ([running.md](running.md#up
 
 `cbe site --run-dir RUN --out DIR` writes a static HTML site for people from a finished run or a published example: no model call, and the Markdown pages agents read are not changed. Pages sit two levels under the top groups: a section page per group one level above the page level and a page per group at it; the groups below print as sections inside their page. The page level is the shallowest level from 2 down whose groups, at the median, fit `--page-budget` tokens (default 2,500; `--page-level N` sets it); a run made with `generate --groups files` brings its own sections and pages (its cut folders and its folder and file pages), so the budget does not move them, and each page prints its cited overview, its file roles and why it is one page. Every page has a sidebar listing every section and page (sections that are mostly test code fold into "Tests and fixtures"), a name search over pages, units, files and catalog symbols, a Where line, and the pages it uses and is used by, with calls, type uses and imports counted apart. Under each unit a folded panel lists who uses it, what it uses and the tests that reach it; `by name` marks a link that was not checked by type. The panels read `relations-data.js`, so a new caller elsewhere does not change the page of the code it calls. Each unit is printed on exactly one page. Two buttons on the top band fold the sidebar and the calls rail; the sidebar starts folded on a portrait screen (a phone, a tablet held upright) or one 760 px wide or less, the rail starts folded, and the browser keeps each choice. `DIR` must be new, empty, or one an earlier `cbe site` wrote (its `.cbe-site.json` lists the files it replaces). The site of an `--update` run also has a short page for every page the sites of the earlier runs had and this one has not, which leads to its successor, in a new folder too; pages that only another `--page-budget` or `--page-level` gave are known only in the folder that has them.
 
-`update-graph` swaps only the dataflow layer of a run made with a 3.x Joern graph. The run must be complete, planned with a graph, with an intact frozen context; the new graph must pass the source and quality checks, have the same `source_manifest`, and, after its dataflow nodes and edges are removed, have exactly the same nodes and edges as the old one. Otherwise the command exits 2 without changing the run. An identical graph prints `nothing to update`. Since 4.0 no backend exports dataflow, so for a new run there is nothing to swap; build a new graph and plan again (or plan with `--update RUN`).
+`update-graph` (deprecated in 4.6.1) swaps only the dataflow layer of a run made with a 3.x Joern graph. The run must be complete, planned with a graph, with an intact frozen context; the new graph must pass the source and quality checks, have the same `source_manifest`, and, after its dataflow nodes and edges are removed, have exactly the same nodes and edges as the old one. Otherwise the command exits 2 without changing the run. An identical graph prints `nothing to update`. Since 4.0 no backend exports dataflow, so for a new run there is nothing to swap; build a new graph and plan again (or plan with `--update RUN`).
 
 `--build-page [TOKENS]` on `cbe generate` and `cbe host plan` (or `"build_page": true` or a token
 count in the API config file) adds `docs/BUILD.md`, how to install, build, test, package,
@@ -343,9 +355,10 @@ and the read budget counts the task under `build`. `cbe generate RUN_REPO --run-
 --build-page --model MODEL` (with the run's `--base-url` and `--api-key-env`) on an existing run re-reads these files and reruns only the `build` task; every
 other page renders as before.
 
-`cbe host render --pages sections` (off by default) cuts pages as `budget` does, except that a section group, a node whose children are all leaves and at most 15, is never split into child pages: its page prints every child as a section in tree order, even past the budget, and such a page is marked `sectioned_group_kept_whole` in `RUN.md` when it is over. `--pages sections-checked` keeps that rule except for children that passed `cbe host name-check --run-dir RUN --model MODEL [--config FILE] [--sample 10] [--threshold 0.8] [--seed N] [--workers 4]`: for each section group a `sections` render kept whole past the budget, a model is shown the subgroups' names and sampled units and sorts each unit back into a subgroup; a subgroup with at least the threshold sorted right may stand as its own page (`name_check.json` in the run directory). Use a model from another family than the one that wrote the group names.
+`cbe host render --pages sections` (off by default) cuts pages as `budget` does, except that a section group, a node whose children are all leaves and at most 15, is never split into child pages: its page prints every child as a section in tree order, even past the budget, and such a page is marked `sectioned_group_kept_whole` in `RUN.md` when it is over. `--pages sections-checked` (deprecated in 4.6.1, with `cbe host name-check`: use `--pages sections`) keeps that rule except for children that passed `cbe host name-check --run-dir RUN --model MODEL [--config FILE] [--sample 10] [--threshold 0.8] [--seed N] [--workers 4]`: for each section group a `sections` render kept whole past the budget, a model is shown the subgroups' names and sampled units and sorts each unit back into a subgroup; a subgroup with at least the threshold sorted right may stand as its own page (`name_check.json` in the run directory). Use a model from another family than the one that wrote the group names.
 
-`--explain-depth [SHARE]` on `cbe generate` (off by default; bare: 0.10, at most 0.15) adds one
+`--explain-depth [SHARE]` on `cbe generate` (deprecated in 4.6.1: leave it out; off by default;
+bare: 0.10, at most 0.15) adds one
 pass after the run renders. It picks the key units, those used by the most other units in other
 files, then those used at all, imported, and public; test, fixture and example files never count;
 each page's most used unit comes first. At most SHARE of all units are picked. For each, the model
@@ -388,7 +401,7 @@ the sections and the INDEX.md overview those answers change. `cbe generate RUN_R
 the source again. `--explain-depth` still applies. The
 overview calls are `forms_<page>` rows in `calls.csv` and keep the model's own thinking setting.
 
-`--build-facts` (experimental, off unless given) is the program-only alternative to
+`--build-facts` (deprecated in 4.6.1: use `--build-page`; off unless given) is the program-only alternative to
 `--build-page`: BUILD.md lists the facts the program reads, with one handler per file kind, from
 `package.json`, `pyproject.toml`, `setup.py`, MSBuild project, props and solution files,
 `global.json`, CI workflows (GitHub Actions, Azure Pipelines and the other names `--build-page`
@@ -399,7 +412,8 @@ Every fact cites its file and line; no model is asked and no task is queued. The
 combined: `generate --build-facts` stops with an error when `--build-page` is given or the config
 file sets `build_page`. `cbe build-facts REPO [--json] [--brief-tokens]` prints the same page (or
 its facts) without a run; `--brief-tokens` reports the input of the one optional model call
-that would turn the facts into a few cited sentences (`build_facts.brief_prompt`; not sent).
+that would turn the facts into a few cited sentences (`build_facts.brief_prompt`; not sent): in
+the output with `--json`, else as the last line on stderr, after the deprecation line.
 
 `cbe find --run-dir "$RUN" LIMIT` accepts the same search term as `--term LIMIT`.
 `cbe query --run-dir "$RUN" "$ID"` accepts the same ID as `--id "$ID"`.

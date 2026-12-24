@@ -2,7 +2,7 @@
 
 ## 4.6.1 (2026-12-24)
 
-Three fixes to `--update`. They were found by going through a five-commit update of tsdown symbol by symbol. Full runs are not affected, and no command or option changed.
+Three fixes to `--update`, found by going through a five-commit update of tsdown symbol by symbol; full runs are not affected by them. No command or option is removed. Six features that were hardly used or not shown to help now print a deprecation line on stderr when you use them, and the next release removes them.
 
 ### Fixed
 
@@ -10,6 +10,19 @@ Three fixes to `--update`. They were found by going through a five-commit update
 - **`cbe host verify` checks this** as `earlier_symbols_explained` and names the symbols. It also fails on an update made by 4.6.0 that lost symbols this way; to get them back, update again from the run before it.
 - **Dividing a group keeps a function or class together with what is declared inside it.** An update that divided a group could leave `CssPlugin` on one page and its `handler` hooks on another. The members are now marked in the question and an answer that separates them is asked again; if the last answer still does, the group stays whole. The same holds one layer up, for groups that hold parts of one function. A class too large for one group may still be divided.
 - **The leftover code of a new file is not taken for code that moved.** Every file's code outside its declarations has the same internal name, so a new file could be pulled into the group of an older file whose imports had changed, and push unchanged functions out of it. Named constants that move to another file still keep their group.
+
+### Deprecated
+
+These work as they did in 4.6.0, with the same stdout, files and exit codes. Each use prints one line on stderr: `warning: ... is deprecated and will be removed in the next release; use ... instead`. A command line without them prints nothing new.
+
+- **`cbe host render --pages sections-checked` and `cbe host name-check`.** Use `--pages sections`. `sections-checked` did worse than `sections` in our tree test (readings under 4.1.0).
+- **`cbe host render --pages wide`.** Use `--pages budget`, the default, or `--pages sections`.
+- **`cbe host update-graph`.** Build the graph again with `cbe graph build REPO --output GRAPH`, then `cbe generate REPO --update RUN --graph GRAPH` or `cbe host plan REPO --update RUN --graph GRAPH`. It replaced the dataflow of graphs made with 3.x; no backend has exported dataflow since 4.0.
+- **`cbe generate --explain-depth`.** Leave it out. Its scores could not be told apart from the default, at 1.31 times the generation cost.
+- **`cbe build-facts`, and `--build-facts` on `cbe generate` and `cbe host plan`.** Use `--build-page`, which is one model task; `--build-facts` asks no model. `cbe build-facts --brief-tokens` without `--json` still prints its JSON line on stderr, now after the warning; with `--json` the count is in the output.
+- **`cbe ask`.** Use `cbe query WORDS`; for `cbe ask --list`, use `cbe find WORDS`. The warning takes the place of the line about `cbe query` that `cbe ask` printed on stderr.
+
+A run that was rendered with `--pages wide` or `--pages sections-checked` keeps that setting when it is rendered again, without a warning. The next release will render such a run with `budget` or `sections`; `cbe host render --run-dir RUN --pages budget` (or `sections`) changes it now.
 
 ## 4.6.0 (2026-12-24)
 

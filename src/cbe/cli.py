@@ -574,6 +574,30 @@ def _graph(args: argparse.Namespace) -> tuple[dict, int]:
     return value, 2 if build_error else 0
 
 
+def _warn_deprecated(what: str, replacement: str) -> None:
+    print(f"warning: {what} is deprecated and will be removed in the next release; use {replacement} instead", file=sys.stderr)
+
+
+def _warn_deprecated_uses(args: argparse.Namespace) -> None:
+    """One line for each thing on this command line that the next release removes (CHANGELOG, 4.6.1). It reads what
+    was given, not what the run holds, so a run made with one of them says nothing until it is asked for again."""
+    given = vars(args)
+    command = " ".join(filter(None, (args.command, given.get("host_command"))))
+    for used, what, replacement in (
+            (given.get("pages") == "sections-checked", "`--pages sections-checked`", "`--pages sections`"),
+            (given.get("pages") == "wide", "`--pages wide`", "`--pages budget` (the default) or `--pages sections`"),
+            (command == "host name-check", "`cbe host name-check`", "`cbe host render --pages sections`"),
+            (command == "host update-graph", "`cbe host update-graph`",
+             "`cbe graph build`, then `cbe generate --update` or `cbe host plan --update`"),
+            (given.get("explain_depth") is not None, "`--explain-depth`", "`cbe generate` without it"),
+            (given.get("build_facts"), "`--build-facts`", "`--build-page`"),
+            (command == "build-facts", "`cbe build-facts`", "`cbe generate --build-page` or `cbe host plan --build-page`"),
+            (command == "ask" and not given["list"], "`cbe ask`", "`cbe query`"),
+            (command == "ask" and given["list"], "`cbe ask --list`", "`cbe find`")):
+        if used:
+            _warn_deprecated(what, replacement)
+
+
 def main(argv: list[str] | None = None) -> int:
     from cbe.grammars import ContextError
 
@@ -581,6 +605,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser.example_command = argv[0] if argv else ""
     args = parser.parse_args(argv)
+    _warn_deprecated_uses(args)
     if args.command in {"find", "query", "ask"}:
         field = "id" if args.command == "query" else "term"
         positional, flagged = getattr(args, field + "_pos"), getattr(args, field)
@@ -703,7 +728,6 @@ def main(argv: list[str] | None = None) -> int:
             print(ask.find_report(args.run_dir, args.term, args.repo, max(args.limit, 1)) if args.list else
                   ask.ask_report(args.run_dir, args.term, args.repo, max(args.count, 1),
                                  slice_lines=max(args.lines, 1)), end="")
-            print("cbe: `cbe query WORDS` also finds the likeliest entry, and prints its callers and tests", file=sys.stderr)
             return 0
         if args.command == "find":
             found = ranked(args.run_dir, args.term, args.limit)

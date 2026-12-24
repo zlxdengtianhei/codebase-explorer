@@ -755,7 +755,8 @@ def _assert_update_refused(run_dir: Path, graph_path: Path, capsys, message: str
                      if path.is_file() and path.name != ".lock"}
     before = files()
     assert cli.main(["host", "update-graph", "--run-dir", str(run_dir), "--graph", str(graph_path)]) == 2
-    assert capsys.readouterr().err.strip() == message
+    warning, _, error = capsys.readouterr().err.partition("\n")
+    assert "`cbe host update-graph` is deprecated" in warning and error.strip() == message
     assert before == files()
 
 

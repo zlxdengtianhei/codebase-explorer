@@ -120,7 +120,7 @@ flowchart TD
 - **讲解。** 只有这一步读源码。模型给每个函数、方法和类写一段讲解，长短跟着单元做的事走：取值函数一句话，编排多步的函数写清步骤和条件。长度只记读数，不因长而退回重写。符号用清单里的短编号点名，它造不出 ID。模型跳过的符号，程序只补问那几个。测试代码默认不讲，要讲就加 `--explain-tests`；它们只进索引，`cbe query` 会列出碰到某个符号的测试。运行中嵌入的源码要超过源码的 1.5 倍时不再补问，缺的列为“未讲”。
 - **分组。** 模型读讲解、从不读源码，把讲解聚成模块：每组一个两到六词的标题、一句负责什么、两三句摘要。它还拿到程序给的候选分组和调用次数，可以拆、并、挪；关联组例外：声明和它的实现、测试和它测的代码（加了 `--explain-tests` 时）、头文件和它的源文件，始终留在同一组（程序在切分之前就把它们并好）。再往上一层，把那些模块按同样办法聚。每层答完由程序检查：每个成员恰好归一组。组大小（2 到 12）和摘要长度只记成读数，答案照模型写的保留。某层只剩八组以内，就是顶层。
 - **收顶。** 模型读顶层各组，写整仓那一页：谁在用这些代码、它解决什么、从哪读起。
-- **渲染。** 程序写出 `docs/INDEX.md`、各页、`DEPENDENCIES.md` 和 `RUN.md`，以及 `find`、`query`、`source` 读的 `catalog.json`。页在渲染时按 2,500 token 的预算从冻结的讲解切出：同一次运行可以换预算重渲染，或用 `--pages group`（每个树节点一页）、`--pages wide`（同样的预算、更少的导航层级），不调模型；`RUN.md` 记下用的切法。重渲染或更新让某页改名或消失时，`docs/redirects.json` 和旧路径上的一个短页指向新页，旧链接不会断。`RUN.md` 写明有哪几层、程序切过并过什么、读了预算。
+- **渲染。** 程序写出 `docs/INDEX.md`、各页、`DEPENDENCIES.md` 和 `RUN.md`，以及 `find`、`query`、`source` 读的 `catalog.json`。页在渲染时按 2,500 token 的预算从冻结的讲解切出：同一次运行可以换预算重渲染，或用 `--pages group`（每个树节点一页）、`--pages wide`（同样的预算、更少的导航层级；4.6.1 起弃用），不调模型；`RUN.md` 记下用的切法。重渲染或更新让某页改名或消失时，`docs/redirects.json` 和旧路径上的一个短页指向新页，旧链接不会断。`RUN.md` 写明有哪几层、程序切过并过什么、读了预算。
 
 复查讲解是可选项，缺省关掉：`--review`（单写 = 抽最大的一批看，那批有问题就全看）或 `--review all` 让第二个模型对着源码检查讲解，被点出的批整批重写一次。在 flask 上抽查一次是这次输入 token 的 14%，全看要多约 80%（两个数都是 2.3.0 量的，`explain-tests=on`，跳过 0 个测试文件；复查代码这轮没改）。哪几批看过、看到什么，写在 `RUN.md` 里。
 
@@ -197,6 +197,8 @@ cbe generate /abs/repo --model MODEL --explain-depth      # 把关键单元重�
 cbe generate /abs/repo --model MODEL --build-facts        # BUILD.md 由程序读事实，不调模型
 cbe ask --run-dir RUN 问题里的词                           # 一次给出最可能的几处和它们的代码
 ```
+
+**4.6.1 起弃用，下一版删除：** `--explain-depth`、`--build-facts`（改用 `--build-page`）、`cbe ask`（改用 `cbe query`；`cbe ask --list` 改用 `cbe find`）和 `--pages sections-checked`（改用 `--pages sections`）。`--pages wide` 与 `cbe host update-graph` 也一起删。它们现在照常能用，用到时在 stderr 打印一行提示；各自改用什么列在 [docs/reference.md](docs/reference.md#command-details)。
 
 每一项都要你给了才开；不开时，拿 4.1 的运行与查找和 4.0.1 逐字节比过，只差两处：`--pages wide` 每次渲染写入的渲染时刻，以及用法报错里的子命令列表（数目见变更记录）。`--pages sections`（以及先跑 `cbe host name-check` 的 `sections-checked`）只改渲染时怎样切页。`--explain-depth` 是运行之后的加工，`generate --resume` 可以加到已有运行上，页的边界不变。`--build-facts`（试验）不调模型，从构建清单、CI 与变更记录里读事实写 `docs/BUILD.md`，与 `--build-page` 二选一。`cbe ask`（以及只列排序结果、不打代码的 `cbe ask --list`）是只读的查找；`cbe query` 现在也接受几个词，`cbe find` 的排序与 `cbe ask --list` 相同。细节见 [docs/reference.md](docs/reference.md)。
 
