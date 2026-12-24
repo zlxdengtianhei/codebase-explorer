@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from cbe import batching, checks, layer_tree, symbols
+from cbe import batching, checks, layer_tree, old_addresses, symbols
 from cbe.run_records import HostRunError, partial_path, read_accepted, repo_name, state_dir, write_json
 
 
@@ -172,6 +172,7 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
             state["clustering"]["addresses"] = layer_tree.addresses(previous, before)
     state["repo_name"] = repo_name(before)
     state["update_from"] = {"run_dir": str(previous), "run_tag": before["run_tag"], **_page_cut(previous)}
+    write_json(host / old_addresses.EARLIER, old_addresses.snapshot(previous))
     return {"from_run_tag": before["run_tag"], "units_before": units_before,
             "units_kept": sum(len(units) for units in kept.values()),
             "modules_done": done, "modules_gap_only": gap_only,

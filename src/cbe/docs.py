@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection
 
-from cbe import concrete_facts, page_budget, tested, treename
+from cbe import concrete_facts, old_addresses, page_budget, tested, treename
 from cbe.catalog_query import query_catalog
 from cbe.symbols import SemanticError, inventory_ids
 from cbe.token_budget import count_text_tokens
@@ -578,26 +578,8 @@ def _prepare_render(*, run_dir: Path, source_root: Path, inventory: dict, units:
     docs_dir = run_dir / "docs"
     nodes_dir = docs_dir / "nodes"
     nodes_dir.mkdir(parents=True, exist_ok=True)
-    # Snapshot previous public URLs, slug map, and redirects instead of unlinking blindly (E6).
-    prev_slug_map = None
-    slug_map_path = docs_dir / "slug_map.json"
-    if slug_map_path.is_file():
-        try:
-            prev_slug_map = json.loads(slug_map_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            prev_slug_map = None
-    prev_redirects = None
-    redirects_path = docs_dir / "redirects.json"
-    if redirects_path.is_file():
-        try:
-            prev_redirects = json.loads(redirects_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            prev_redirects = None
-    existing_node_files: set[str] = set()
-    for md_file in nodes_dir.glob("*.md"):
-        existing_node_files.add(md_file.stem)
-
     nodes = {node["id"]: dict(node) for node in tree.get("nodes") or []}
+    prev_slug_map, prev_redirects, old_pages = old_addresses.before_render(run_dir, nodes)
     children: dict[str, list[str]] = {nid: [] for nid in nodes}
     owner: dict[str, str] = {}
     for nid, node in nodes.items():
@@ -675,7 +657,7 @@ def _prepare_render(*, run_dir: Path, source_root: Path, inventory: dict, units:
                        edge_table=edge_table, names=names, relationships=relationships,
                        labels=labels, edges_by_from=edges_by_from, edges_by_to=edges_by_to,
                        prev_slug_map=prev_slug_map, prev_redirects=prev_redirects,
-                       existing_node_files=existing_node_files)
+                       existing_node_files=old_pages)
 
 
 def attach_pages(prep: _RenderPrep, *, mode: str, budget: int, keep: Collection[str] = ()) -> page_budget.PagePlan:
@@ -769,6 +751,7 @@ def _write_node_pages(prep: _RenderPrep) -> None:
         owner=prep.owner,
         updated_at=updated_at,
     )
+    prep.redirects_doc = old_addresses.unchanged_or(prep.redirects_doc, prep.docs_dir / "redirects.json")
     for old_slug, entry in sorted((prep.redirects_doc.get("redirects") or {}).items()):
         stub = treename.render_redirect_stub(old_slug, entry)
         (prep.nodes_dir / f"{old_slug}.md").write_text(stub, encoding="utf-8")
@@ -1263,6 +1246,8 @@ def _verify_catalog(checks: list[dict], run_dir: Path, inventory: dict, units: d
                     broken_redirects.append(f"{old_slug}: target anchor #{anchor_id} missing in {target_page}")
         _add_check(checks, "redirects_resolve_zero_dead_links", not broken_redirects,
                    {"redirects": redirect_count, "broken": broken_redirects[:12]})
+        if (reach := old_addresses.check_pages(run_dir, page_texts)) is not None:
+            _add_check(checks, "earlier_pages_reachable", *reach)
         plan_pages = (catalog.get("pages") or {}).get("pages") or []
         budget = (catalog.get("pages") or {}).get("budget") or 0
         over = [f"{row['root']}: {row['tokens']} tokens" for row in plan_pages
