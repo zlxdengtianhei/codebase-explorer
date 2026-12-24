@@ -129,6 +129,20 @@ def test_the_card_tells_calls_from_uses_as_a_type_and_marks_only_the_exceptions(
     assert "links: checked by type, except those marked ?\n" in text and text.count("?") == 3
 
 
+def test_the_card_speaks_of_marks_only_when_it_shows_one():
+    typed = _links(("src/run.py", "main", [40], "call", "typed", "source"))
+    from_test = _links(("tests/test_a.py", "test_walk", [3], "call", "name", "source"))
+    text = card.brief_text(_record(incoming=typed + from_test))
+    assert "links: checked by type, except 1 cut here or from tests\n" in text and "?" not in text
+    many = _links(*((f"src/m{n:02}.py", "go", [1], "call", "name" if n == card.CALLER_FILES else "typed", "source")
+                    for n in range(card.CALLER_FILES + 1)))
+    text = card.brief_text(_record(incoming=many))  # the one by name is in the last file, which is cut
+    assert "except 1 cut here" in text and "?" not in text
+    ruby = _links(("src/a.rb", "empty?", [40], "call", "typed", "source"))  # the ? of a name is no mark
+    assert "except 1 cut here" in card.brief_text(_record(incoming=ruby + from_test))
+    assert "except those marked ?" in card.brief_text(_record(incoming=typed + _links(("src/run.py", "stop", [9], "call", "name", "source"))))
+
+
 def test_links_that_all_have_one_origin_are_said_once_without_marks():
     for state, told in (("typed", "links: checked by type\n"), ("name", "links: by name and imports, not checked by type\n")):
         rows = {key: [{**edge, "verification": state} for edge in edges] for key, edges in MIXED.items()}

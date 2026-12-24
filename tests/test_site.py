@@ -449,6 +449,16 @@ def test_the_rail_counts_calls_type_uses_and_imports_apart(run: Path, tmp_path: 
     assert '3.2 T2S1P2</a> <span class="pf-num">1 call, 1 type use, 1 import</span>' in used_by
 
 
+def test_the_rail_leaves_out_links_of_a_kind_it_has_no_word_for(run: Path, tmp_path: Path) -> None:
+    catalog = json.loads((run / "catalog.json").read_text())
+    catalog["node_dependencies"] = [{"from": "t1s1p1x", "to": "t2s1p2x", "kind": "dataflow", "count": 3},
+                                    {"from": "t1s1p1x", "to": "t1s2p1", "kinds": {"cfg": 1, "implements": 2, "extends": 1}}]
+    (run / "catalog.json").write_text(json.dumps(catalog))
+    build_site(run, tmp_path / "site", page_level=3)
+    rail = (tmp_path / "site" / "pages" / "t1s1p1.html").read_text().split('id="pf-right">', 1)[1]
+    assert rail.count('class="pf-num"') == 1 and '<span class="pf-num">3 type uses</span>' in rail
+
+
 _PANEL_HARNESS = r"""
 const fs = require('fs');
 const [site, anchor] = process.argv.slice(2);

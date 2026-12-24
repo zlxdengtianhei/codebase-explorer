@@ -112,9 +112,11 @@ def brief_text(record: dict[str, Any]) -> str:
     from_tests = [edge for edge in used if is_test_path(edge.get("path") or "")]
     outgoing = record.get("outgoing") or []
     checked, doubtful = link_check([*incoming, *outgoing])
-    lists = [*_callers([edge for edge in incoming if not is_test_path(edge.get("path") or "")],
-                       record.get("graph_state") != "absent", doubtful),
-             *_callees(outgoing, doubtful), _tests(record, from_tests), *([checked] if checked else [])]
+    callers, graph = [edge for edge in incoming if not is_test_path(edge.get("path") or "")], record.get("graph_state") != "absent"
+    links = [*_callers(callers, graph, doubtful), *_callees(outgoing, doubtful)]
+    if doubtful and links == [*_callers(callers, graph, set()), *_callees(outgoing, set())]:  # no ? is on the card
+        checked = f"links: checked by type, except {len(doubtful)} cut here or from tests"
+    lists = [*links, _tests(record, from_tests), *([checked] if checked else [])]
     if record.get("tests"):
         lists.append(f"tests these: {_some([row['id'] for row in record['tests']], CALLEES)}")
     code = "\n".join(piece.get("numbered_text") or "" for piece in record.get("live_source") or []).splitlines()

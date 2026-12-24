@@ -278,13 +278,14 @@ class Pages:
             if row.get("containment") or src not in plan.nodes or dst not in plan.nodes:
                 continue
             kinds = row.get("kinds") or {row.get("kind") or "call": int(row.get("count") or 1)}
+            uses = [(use, count) for kind, count in kinds.items() if (use := edge_use({"kind": kind})) in LINK_WORDS]
             for a, b, bucket in ((src, dst, into), (dst, src, came)):
-                if a in inside and b not in inside:
+                if uses and a in inside and b not in inside:
                     other = plan.page_of(b)
                     if other and plan.kind[other] == "page":
                         counts = bucket.setdefault(other, dict.fromkeys(LINK_WORDS, 0))
-                        for kind, count in kinds.items():
-                            counts[edge_use({"kind": kind})] += count
+                        for use, count in uses:
+                            counts[use] += count
 
         def said(counts: dict[str, int]) -> str:
             return ", ".join(f"{n} {word}{'' if n == 1 else 's'}" for use, word in LINK_WORDS.items() if (n := counts[use]))
