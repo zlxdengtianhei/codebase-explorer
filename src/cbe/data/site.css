@@ -136,6 +136,10 @@ code { font-family: var(--font-family-mono); font-size: var(--typography-data-fo
 .pf-where { color: var(--color-secondary); }
 .pf-nav-l1-title a { color: inherit; text-decoration: none; }
 .pf-unit h3, .pf-unit h4, .pf-unit h5, .pf-unit h6 { margin-bottom: 0; }
+.pf-rel { margin: var(--spacing-step-4) 0 var(--spacing-step-12); font-size: var(--typography-label-font-size); }
+.pf-rel summary { cursor: pointer; color: var(--color-secondary); }
+.pf-rel ul { margin: 0; padding-left: var(--spacing-step-16); overflow-wrap: anywhere; }
+.pf-rel-title { margin: var(--spacing-step-6) 0 0; }
 .pf-unit > .pf-num { margin: 0 0 var(--spacing-step-4); font-size: var(--typography-label-font-size); }
 .pf-main pre { overflow-x: auto; padding: var(--spacing-step-8); border: var(--spacing-rule-line) solid var(--color-rule); }
 .pf-hits:empty { display: none; }

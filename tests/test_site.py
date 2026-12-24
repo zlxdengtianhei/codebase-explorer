@@ -175,7 +175,7 @@ def test_calls_into_and_called_from_count_per_page(run: Path, tmp_path: Path) ->
     build_site(run, tmp_path / "site", page_level=3)
     page = (tmp_path / "site" / "pages" / "t1s1p1.html").read_text()
     rail = page.split('<aside class="pf-right" id="pf-right">', 1)[1]
-    into, came = rail.split("Called from")
+    into, came = rail.split("Used by</h2>")
     assert "3.2 T2S1P2</a> <span class=\"pf-num\">3 calls" in into
     assert "2.1 T1S2P1</a> <span class=\"pf-num\">2 calls" in came and "9 calls" not in rail
 
@@ -372,3 +372,102 @@ def test_test_paths() -> None:
     assert all(map(is_test_path, ("tests/a.py", "test/fixtures/x.js", "src/__tests__/a.ts", "pkg/a.test.ts",
                                   "pkg/a.spec.js", "go/x_test.go", "a/test/b.js")))
     assert not any(map(is_test_path, ("src/latest.py", "src/contest/a.py", "src/attest.js")))
+
+
+# ---- the panel under each unit and the counts of the rail, from the edges of the catalog
+A, B, C = "src/t1s1p1.py::function::f_t1s1p1_0", "src/t2s1p2.py::function::f_t2s1p2_1", "src/t1s1p1.py::function::f_t1s1p1_1"
+TESTING = "tests/other.py::function::test_a"
+
+
+def _with_edges(run: Path, *more: tuple) -> dict:
+    catalog = json.loads((run / "catalog.json").read_text())
+    rows = [(B, A, "call", [4, 9], "typed"), (B, A, "references", [6], "name"), (B, A, "import", [1], "name"),
+            (C, A, "call", [8], "typed"), (A, B, "extends", [3], "typed"), (TESTING, A, "call", [5], "typed"),
+            (A, A, "call", [7], "typed"), (B, A, "contains", [2], "name"), *more]
+    catalog["edges"] = {f"e{i}": {"id": f"e{i}", "kind": kind, "status": "resolved", "source": s, "target": t, "source_symbol": s,
+                                  "target_symbol": t, "path": s.split("::")[0], "line": lines[0], "lines": lines, "verification": state}
+                        for i, (s, t, kind, lines, state) in enumerate(rows)}
+    catalog["tested_by"] = {A: [{"test": TESTING, "by": "call"}, {"test": "tests/other.py::function::test_b", "by": "name"}]}
+    (run / "catalog.json").write_text(json.dumps(catalog))
+    return catalog
+
+
+def _relations(site: Path) -> dict:
+    return json.loads((site / "relations-data.js").read_text().removeprefix("window.CBE_SITE_RELATIONS=").rstrip(";\n"))
+
+
+def test_the_relations_of_a_unit_are_in_a_file_of_their_own(run: Path, tmp_path: Path) -> None:
+    _with_edges(run)
+    build_site(run, tmp_path / "site", page_level=3)
+    data, read = _relations(tmp_path / "site"), _read(tmp_path / "site")
+    row = data["units"][docs.anchor(A)]
+
+    def said(rows: list) -> list:
+        return [(data["places"][item[0]][0].split("::")[-1], *item[1:]) for item in rows]
+    assert said(row["in"]) == [("f_t1s1p1_1", "call", [8], 0), ("f_t2s1p2_1", "call", [4, 9], 0),
+                               ("f_t2s1p2_1", "type", [6], 1), ("f_t2s1p2_1", "import", [1], 1)]
+    assert said(row["out"]) == [("f_t2s1p2_1", "type", [3], 0)]
+    assert said(row["tests"]) == [("test_a", [5], 0), ("test_b", [], 1)]
+    for name, path, href in data["places"]:
+        page, _, anchor = href.partition("#")
+        assert (href == "") == path.startswith("tests/other") and (not href or anchor in read[page].ids), name
+
+
+def test_a_new_caller_changes_the_data_and_no_page_but_the_rails(run: Path, tmp_path: Path) -> None:
+    _with_edges(run)
+    pages = {path.name: path.read_bytes() for path in (run / "docs").rglob("*.md")}
+    build_site(run, tmp_path / "one", page_level=3)
+    _with_edges(run, (C, "src/t1s1p1.py::function::f_t1s1p1_0", "references", [12], "typed"))  # from the same page
+    build_site(run, tmp_path / "two", page_level=3)
+    changed = [path.relative_to(tmp_path / "one").as_posix() for path in sorted((tmp_path / "one").rglob("*"))
+               if path.is_file() and path.read_bytes() != (tmp_path / "two" / path.relative_to(tmp_path / "one")).read_bytes()]
+    assert changed == ["relations-data.js"]
+    assert {path.name: path.read_bytes() for path in (run / "docs").rglob("*.md")} == pages
+
+
+def test_the_rail_counts_calls_type_uses_and_imports_apart(run: Path, tmp_path: Path) -> None:
+    _with_edges(run)
+    build_site(run, tmp_path / "site", page_level=3)
+    rail = (tmp_path / "site" / "pages" / "t1s1p1.html").read_text().split('id="pf-right">', 1)[1]
+    uses, used_by = rail.split("Used by</h2>")
+    assert '3.2 T2S1P2</a> <span class="pf-num">1 type use</span>' in uses
+    assert '3.2 T2S1P2</a> <span class="pf-num">1 call, 1 type use, 1 import</span>' in used_by
+
+
+_PANEL_HARNESS = r"""
+const fs = require('fs');
+const [site, anchor] = process.argv.slice(2);
+function Node(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.on = {}; }
+Node.prototype = {
+  appendChild(n) { this.children.push(n); if (n.tag === 'script') { loads++; eval(fs.readFileSync(site + '/' + n.src.replace('../', ''), 'utf8')); n.onload(); } },
+  addEventListener(t, f) { this.on[t] = f; }, getAttribute(k) { return this.attrs[k] || null; }, setAttribute(k, v) { this.attrs[k] = v; }, remove() { this.gone = true; },
+  text() { return this.gone ? '' : (this.href ? '[' + this.href + ']' : '') + (this.textContent || '') + this.children.map(c => c.text()).join(this.tag === 'ul' || this.tag === 'div' ? '\n' : ''); }};
+let loads = 0;
+const window = {}, panels = [0, 1].map(() => { const d = new Node('details'); d.attrs['data-unit'] = anchor; return d; });
+const document = {body: new Node('body'), createElement: t => new Node(t), querySelectorAll: () => panels};
+document.body.attrs['data-root'] = '../';
+new Function('window', 'document', fs.readFileSync(site + '/relations.js', 'utf8'))(window, document);
+const before = loads;
+for (const d of panels) { d.open = true; d.on.toggle(); d.on.toggle(); }
+const first = panels[0].text();
+const walk = n => [n, ...n.children.flatMap(walk)];
+walk(panels[1]).filter(n => n.tag === 'button').forEach(b => b.on.click());
+console.log(JSON.stringify({before, loads, first, all: panels[1].text()}));
+"""
+
+
+def test_a_panel_reads_the_file_once_when_it_is_opened(run: Path, tmp_path: Path) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    _with_edges(run, *((f"src/x.py::function::g{i}", A, "call", [i], "typed") for i in range(100, 140)))
+    build_site(run, tmp_path / "site", page_level=3)
+    (tmp_path / "panel.js").write_text(_PANEL_HARNESS)
+    done = subprocess.run([node, str(tmp_path / "panel.js"), str(tmp_path / "site"), docs.anchor(A)], capture_output=True, text=True, check=True)
+    said = json.loads(done.stdout)
+    assert (said["before"], said["loads"]) == (0, 1)
+    assert "Called from (42)" in said["first"] and "Show 12 more" in said["first"] and "g139" not in said["first"]
+    assert "g139 src/x.py L139" in said["all"] and "more" not in said["all"]
+    href = "../pages/t2s1p2.html#" + docs.anchor(B)
+    assert f"[{href}]function::f_t2s1p2_1 src/t2s1p2.py L4, L9\n" in said["first"] and "L6 \u00b7 by name" in said["first"]
+    assert "Tests (2)" in said["first"] and "test_a tests/other.py L5" in said["first"]

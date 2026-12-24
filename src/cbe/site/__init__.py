@@ -1,7 +1,8 @@
 """`cbe site`: a static HTML reading site for people, made from a finished run (off unless asked).
 
 Two levels of pages under the top groups (``plan``), a sidebar with every page and a name
-search, a Where line and calls-into / called-from on each page (``pages``). It reads only what
+search, a Where line and the pages each page uses and is used by (``pages``), and under each unit a folded
+panel with its users, what it uses and its tests, read from a data file of its own (``relations``). It reads only what
 the run already holds (catalog.json or catalog.json.gz, docs/INDEX.md, docs/BUILD.md,
 docs/SKIPPED_TESTS.md) and writes only into ``--out``. No model call; the Markdown pages agents read
 are not touched.
@@ -14,19 +15,28 @@ import re
 from importlib import resources
 from pathlib import Path
 
-from cbe import docs
+from cbe import aggregation, docs
 from cbe.catalog_query import read_catalog_text
 from cbe.page_budget import DEFAULT_PAGE_BUDGET
 from cbe.site.moved import add_old_addresses
 from cbe.site.pages import Pages, SiteText
 from cbe.site.plan import SitePlan, build_plan
+from cbe.site.relations import DATA_FILE, relation_data, unit_links
 from cbe.token_budget import count_text_tokens
 
 MANIFEST = ".cbe-site.json"
-ASSETS = {"site.css": "site.css", "search.js": "site_search.js", "panels.js": "site_panels.js"}
+ASSETS = {"site.css": "site.css", "search.js": "site_search.js", "panels.js": "site_panels.js",
+          "relations.js": "site_relations.js"}
 
 
-def read_text(run_dir: Path, catalog: dict) -> SiteText:
+def _page_links(catalog: dict, links: list[dict]) -> list[dict]:
+    """Links between tree nodes, by kind; the catalog's own table, which leaves pairs out, only without its edges."""
+    owner = {uid: nid for nid, node in (catalog.get("nodes") or {}).items() for uid in node.get("unit_ids") or []}
+    rows = [{"from": link["source"], "to": link["target"], "kind": link["use"], "count": 1} for link in links]
+    return aggregation.roll_up_edges(rows, owner) if links else catalog.get("node_dependencies") or []
+
+
+def read_text(run_dir: Path, catalog: dict, links: list[dict]) -> SiteText:
     index = run_dir / "docs" / "INDEX.md"
     index_text = index.read_text(encoding="utf-8") if index.is_file() else ""
     title, _, body = index_text.partition("\n")
@@ -39,7 +49,7 @@ def read_text(run_dir: Path, catalog: dict) -> SiteText:
         build=build.read_text(encoding="utf-8") if build.is_file() else "",
         skipped=skipped.read_text(encoding="utf-8") if skipped.is_file() else "",
         short_names=catalog.get("short_names") or {},
-        dependencies=catalog.get("node_dependencies") or [],
+        dependencies=_page_links(catalog, links),
         symbols=catalog.get("symbol_index") or {},
     )
 
@@ -100,7 +110,8 @@ def build_site(run_dir: Path, out: Path, *, budget: int = DEFAULT_PAGE_BUDGET,
     kept = (earlier or {}).get("page_level")
     kept = kept if isinstance(kept, int) else None
     catalog = json.loads(read_catalog_text(run_dir))
-    text = read_text(run_dir, catalog)
+    links = unit_links(catalog)
+    text = read_text(run_dir, catalog, links)
     plan = plan_site(catalog, text, budget, page_level if page_level is not None else kept)
     pages = Pages(plan, text)
     files: dict[str, str] = {"index.html": pages.entry()}
@@ -112,6 +123,8 @@ def build_site(run_dir: Path, out: Path, *, budget: int = DEFAULT_PAGE_BUDGET,
     index = pages.search_index()
     files["search-index.js"] = "window.CBE_SITE_INDEX=" + json.dumps(index, ensure_ascii=False,
                                                                        separators=(",", ":")) + ";\n"
+    relations = relation_data(catalog, links, pages.placed())
+    files[DATA_FILE] = "window.CBE_SITE_RELATIONS=" + json.dumps(relations, ensure_ascii=False, separators=(",", ":")) + ";\n"
     data = resources.files("cbe") / "data"
     for name, source in ASSETS.items():
         files[name] = (data / source).read_text(encoding="utf-8")
@@ -130,13 +143,13 @@ def build_site(run_dir: Path, out: Path, *, budget: int = DEFAULT_PAGE_BUDGET,
             "sections": kinds.count("section"),
             "pages": kinds.count("page"), "headings": kinds.count("heading"),
             "html_files": sum(rel.endswith(".html") for rel in files),
-            "units": sum(len(plan.own_units(n)) for n in plan.nodes), "search_rows": len(index),
+            "unit_links": len(links), "units": sum(len(plan.own_units(n)) for n in plan.nodes), "search_rows": len(index),
             "test_sections_folded": len(plan.tests)}
 
 
 def add_parser(sub) -> None:
     site_p = sub.add_parser("site", help="Write a static HTML site for people from a finished run: a sidebar "
-                            "with every page, section and group pages, name search, calls into and from "
+                            "with every page, section and group pages, name search, the users and tests of each unit "
                             "(no model call; the Markdown pages stay as they are)")
     site_p.add_argument("--run-dir", type=lambda v: Path(v).expanduser().resolve(), required=True,
                         help="a run directory or published example holding catalog.json")

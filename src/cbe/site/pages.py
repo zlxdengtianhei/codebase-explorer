@@ -14,10 +14,13 @@ from dataclasses import dataclass
 
 from cbe import docs
 from cbe.site.markdown import block, inline
+from cbe.records import edge_use
 from cbe.site.plan import SitePlan, unit_path
 
 RAIL_ROWS = 4
 FILES_SHOWN = 6
+#: What the rail calls each use of another page's code; the page with most calls comes first.
+LINK_WORDS = {"call": "call", "type": "type use", "import": "import"}
 
 
 @dataclass
@@ -27,7 +30,7 @@ class SiteText:
     build: str               # BUILD.md, or ""
     skipped: str             # SKIPPED_TESTS.md, or ""
     short_names: dict[str, str]
-    dependencies: list[dict]
+    dependencies: list[dict]  # rows of from, to (tree nodes) and count, with their kind or kinds
     symbols: dict             # catalog symbol_index: symbol id -> {node, unit, ...}
 
 
@@ -71,7 +74,8 @@ class Pages:
                 f'<span class="pf-band-links">Made by Codebase Explorer from this run\'s catalog</span></span></div>\n'
                 f'<div class="pf-grid">\n<nav class="pf-left" id="pf-left" aria-label="Site">{self.sidebar(current, from_root)}</nav>\n'
                 f'<main class="pf-main">{main}</main>\n{aside}\n</div>\n'
-                f'<script src="{up}search-index.js"></script><script src="{up}search.js"></script>\n'
+                f'<script src="{up}search-index.js"></script><script src="{up}search.js"></script>'
+                f'<script src="{up}relations.js"></script>\n'
                 f'</body></html>\n')
 
     @staticmethod
@@ -80,7 +84,7 @@ class Pages:
         out = '<button type="button" class="pf-toggle" data-panel="left" aria-controls="pf-left">Contents</button>'
         if rail:
             out += ('<button type="button" class="pf-toggle" data-panel="right" aria-controls="pf-right">'
-                    'Calls in and out</button>')
+                    'Uses and used by</button>')
         return out
 
     def sidebar(self, current: str | None, from_root: bool) -> str:
@@ -188,7 +192,9 @@ class Pages:
         place = unit_path(uid, unit) + (f":{lines[0][0]}–{lines[-1][-1]}" if lines else "")
         h = min(6, level)
         return (f'<section class="pf-unit"><h{h} id="{docs.anchor(uid)}"><code>{html.escape(self.name_of(uid))}</code></h{h}>'
-                f'<p class="pf-num">{html.escape(place)}</p>{block(body)}</section>')
+                f'<p class="pf-num">{html.escape(place)}</p>{block(body)}'
+                f'<details class="pf-rel" data-unit="{docs.anchor(uid)}"><summary>Used by, uses and tests</summary></details>'
+                f'</section>')
 
     # ---- the pages ----
     def entry(self) -> str:
@@ -261,35 +267,46 @@ class Pages:
         return "".join(out)
 
     def related(self, nid: str) -> str:
-        """Calls into and called from, counted per page from the catalog's node dependencies."""
+        """The pages this one uses and those that use it, with the links of the catalog counted by kind: calls,
+        uses as a type, base or value, and imports."""
         plan = self.plan
         inside = set(plan.subtree(nid))
-        into: dict[str, int] = {}
-        came: dict[str, int] = {}
+        into: dict[str, dict[str, int]] = {}
+        came: dict[str, dict[str, int]] = {}
         for row in self.text.dependencies:
             src, dst = row.get("from"), row.get("to")
             if row.get("containment") or src not in plan.nodes or dst not in plan.nodes:
                 continue
-            count = int(row.get("count") or 1)
+            kinds = row.get("kinds") or {row.get("kind") or "call": int(row.get("count") or 1)}
             for a, b, bucket in ((src, dst, into), (dst, src, came)):
                 if a in inside and b not in inside:
                     other = plan.page_of(b)
                     if other and plan.kind[other] == "page":
-                        bucket[other] = bucket.get(other, 0) + count
+                        counts = bucket.setdefault(other, dict.fromkeys(LINK_WORDS, 0))
+                        for kind, count in kinds.items():
+                            counts[edge_use({"kind": kind})] += count
 
-        def rows(counts: dict[str, int]) -> str:
-            top = sorted(counts.items(), key=lambda kv: (-kv[1], plan.label(kv[0])))[:RAIL_ROWS]
-            if not top:
-                return "<li>none found in the call graph</li>"
-            return "".join(f'<li>{self.link(p, False)} <span class="pf-num">{c} calls</span></li>' for p, c in top)
+        def said(counts: dict[str, int]) -> str:
+            return ", ".join(f"{n} {word}{'' if n == 1 else 's'}" for use, word in LINK_WORDS.items() if (n := counts[use]))
 
-        return (f'<h2 class="pf-rail-title">Calls into</h2><ul class="pf-rail">{rows(into)}</ul>'
-                f'<h2 class="pf-rail-title">Called from</h2><ul class="pf-rail">{rows(came)}</ul>')
+        def rows(pages: dict[str, dict[str, int]]) -> str:
+            top = sorted(pages.items(), key=lambda kv: (*(-kv[1][use] for use in LINK_WORDS), plan.label(kv[0])))
+            more = f'<li class="pf-num">{len(top) - RAIL_ROWS} more pages</li>' if len(top) > RAIL_ROWS else ""
+            return "".join(f'<li>{self.link(p, False)} <span class="pf-num">{said(c)}</span></li>'
+                           for p, c in top[:RAIL_ROWS]) + more or "<li>none found in the code graph</li>"
+
+        return (f'<h2 class="pf-rail-title">Uses</h2><ul class="pf-rail">{rows(into)}</ul>'
+                f'<h2 class="pf-rail-title">Used by</h2><ul class="pf-rail">{rows(came)}</ul>')
 
     def document(self, text: str) -> str:
         """One of the run's own documents (BUILD.md, SKIPPED_TESTS.md) as a page."""
         first = text.split("\n", 1)[0].lstrip("# ").strip() or "Build facts"
         return self.shell(first, block(text, self.md_href(True)), True, None)
+
+    def placed(self) -> dict[str, str]:
+        """Where each unit is printed: its address from the site root."""
+        return {uid: (f"pages/{page}.html" if (page := self.plan.page_of(nid)) else "index.html") + f"#{docs.anchor(uid)}"
+                for nid in self.plan.subtree(self.plan.root) for uid in self.plan.own_units(nid)}
 
     def search_index(self) -> list[list[str]]:
         """``[name, what (file path, "page" or "section"), href from the site root]`` rows:
@@ -299,12 +316,8 @@ class Pages:
         for nid in plan.pages():
             rows.append([plan.label(nid), "section" if plan.kind[nid] == "section" else "page",
                          plan.href(nid, True)])
-        placed: dict[str, str] = {}
-        for nid in plan.subtree(plan.root):
-            page = plan.page_of(nid)
-            for uid in plan.own_units(nid):
-                placed[uid] = (f"pages/{page}.html" if page else "index.html") + f"#{docs.anchor(uid)}"
-                rows.append([self.name_of(uid), unit_path(uid, plan.units[uid]), placed[uid]])
+        placed = self.placed()
+        rows += [[self.name_of(uid), unit_path(uid, plan.units[uid]), href] for uid, href in placed.items()]
         seen = {(row[0], row[1]) for row in rows}
         for sid, row in self.text.symbols.items():
             name, path = sid.rsplit("::", 1)[-1], sid.split("::", 1)[0]
