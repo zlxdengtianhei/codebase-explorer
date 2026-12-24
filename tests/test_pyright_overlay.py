@@ -502,12 +502,13 @@ def _stub_answers(files: dict[str, str]) -> dict:
             "quantity.py:6:Plain": ["base.py", 6, "Plain"], "quantity.py:10:Other": ["other.py", 1, "Other"]}
 
 
-def test_a_declaration_for_the_type_checker_stands_for_the_member_that_runs(tmp_path, server) -> None:
+@pytest.mark.parametrize("bases, runs", [("Mixed, Other", "base.py::method::Plain.units"), ("Other, Mixed", "other.py::method::Other.units")])
+def test_a_declaration_for_the_type_checker_stands_for_the_member_that_runs(tmp_path, server, bases, runs) -> None:
     """The nearest body in the order Python looks: neither the other base nor what the found one overrides."""
-    root = tmp_path / "repo"
-    after = PyrightOverlay(server(_stub_answers(STUBBED))).overlay(_stubbed(root, STUBBED), root)
+    root, files = tmp_path / "repo", {**STUBBED, "quantity.py": STUBBED["quantity.py"].replace("Mixed, Other", bases)}
+    after = PyrightOverlay(server(_stub_answers(files))).overlay(_stubbed(root, files), root)
     for test in ("test_units", "test_other"):  # the base graph had linked the second to the declaration
-        assert _calls(after, test) == {("base.py::method::Plain.units", "references")}
+        assert _calls(after, test) == {(runs, "references")}
 
 
 @pytest.mark.parametrize("change", ["no body anywhere", "a body beside it", "an else branch"])

@@ -107,6 +107,14 @@ def _build_context(repo: Path, paths: list[str],
     return context
 
 
+def _context_state(context: dict[str, Any]) -> dict[str, Any]:
+    """What the run state says of its context. ``graph_given``: the graph file an overlay changed, for ``resume``."""
+    given = context.pop("graph_given", None)
+    return {"schema": context.get("schema"), "graph_present": bool(context.get("graph")),
+            "graph_digest": context_digest(context["graph"]) if context.get("graph") else None,
+            **({"graph_given": given} if given else {})}
+
+
 def _git_head_commit(repo: Path) -> str | None:
     """Best-effort short/full git HEAD commit SHA for snapshot metadata."""
     import subprocess
@@ -426,10 +434,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         "repo": str(repo), "git": carry_over.git_identity(repo), "snapshot_commit": _git_head_commit(repo),
         "run_dir": str(run_dir), "host": host, "driver": driver,
         "review": review, "jobs": jobs, "created_at": utc_now(), "updated_at": utc_now(), "status": "running",
-        "context": {"schema": context.get("schema"),
-                    "graph_present": bool(context.get("graph")),
-                    "graph_digest": context_digest(context["graph"]) if context.get("graph") else None,
-                    **({"graph_given": given} if (given := context.pop("graph_given", None)) else {})},
+        "context": _context_state(context),
         "inventory": inventory, "exclude": exclude, "files_left_out": batching.left_out(repo, exclude),
         "files": [{"path": item.path, "tokens": item.tokens, "digest": item.digest,
                    **({"test_tokens": test_tokens[item.path]} if item.path in test_tokens else {})} for item in files],

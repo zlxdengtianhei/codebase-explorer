@@ -9,7 +9,7 @@ from collections import defaultdict
 from typing import Any
 
 from cbe.graph_backends.canonical_key import strip_comments_and_whitespace
-from cbe.records import SourceOwnership, edge_lines, edge_use
+from cbe.records import SourceOwnership, edge_lines, edge_use, frozen_sources
 from cbe.tested import is_test_path
 
 SYMBOLS_SHOWN, USERS_SHOWN = 20, 8
@@ -59,13 +59,12 @@ def _changed(nodes: dict[str, dict], delta: dict[str, Any], old: dict[str, str],
             if (why := reasons.get(_place(nid)) or (["value"] if nid in values else []))}
 
 
-def users_of_changed(context: dict[str, Any], catalog: dict[str, Any], delta: dict[str, Any],
+def users_of_changed(context: dict[str, Any], catalog: dict[str, Any], delta: dict[str, Any] | None,
                      old: dict[str, str], new: dict[str, str]) -> list[dict[str, Any]]:
     """One row for each changed symbol that something uses: who calls it, who names it as a type, base or value, who
     imports it and which tests reach it, each with lines, page and whether the link was checked by type."""
-    from cbe.records import frozen_sources
-
-    graph = context["graph"]
+    if not (graph := context.get("graph")) or not delta:
+        return []
     nodes = {node["id"]: node for node in graph.get("nodes") or []}
     changed = _changed(nodes, delta, old, new)
     edges = [edge for edge in graph.get("edges") or [] if edge.get("target") in changed and edge.get("source") in nodes

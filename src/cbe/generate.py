@@ -381,11 +381,10 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
              review: str | None = None, timeout: int | None = None, exclude: list[str] | None = None,
              resume: bool = False, effort: str | None = None,
              graph_path: Path | None = None, api_base_url: str | None = None,
-             api_key_env: str | None = None, default_timeout: int = 360,
+             api_key_env: str | None = None, default_timeout: int = 360, overlay: str | None = None,
              build_tokens: int | None = None, update_from: Path | None = None,
-             explain_depth: float | None = None, build_facts: bool = False,
-             groups: str | None = None, explain_tests: bool | None = None,
-             overlay: str | None = None, pyright_bin: Path | None = None) -> dict[str, Any]:
+             explain_depth: float | None = None, build_facts: bool = False, pyright_bin: Path | None = None,
+             groups: str | None = None, explain_tests: bool | None = None) -> dict[str, Any]:
     """Script driver: the shared run state, with each task as one tool-free completion.
 
     ``build_tokens`` (or the config key ``build_page``: true or a token count) adds the
@@ -400,8 +399,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     before the call is spent), and a per-call token check that rejects answers
     whose reported input is under half the embedded source.
 
-    ``explain_depth`` adds a pass after the run (``_after_passes``); ``explain_tests``, ``overlay`` and
-    ``pyright_bin`` (``host_run.plan``) are for a new run.
+    ``explain_depth`` adds a pass after the run (``_after_passes``); ``explain_tests`` and ``overlay`` (``host_run.plan``) start one.
     """
     from cbe import host_run
 

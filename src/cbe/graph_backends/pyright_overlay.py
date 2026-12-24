@@ -396,15 +396,16 @@ def _past_declarations(snapshot: GraphSnapshot, symbols: _Symbols,
 
     if not any(is_declared(node) for *_, targets in answers for node in targets):
         return answers
-    bases: dict[str, dict[int, dict[str, None]]] = defaultdict(lambda: defaultdict(dict))  # class -> line -> its bases
+    bases: dict[str, dict[tuple[int, int], str]] = defaultdict(dict)  # class -> line and column -> a base
     asked = {(path, line, site.name) for path, site, targets in answers if targets for line in site.lines}
     for edge in snapshot.edges:
         target = snapshot.nodes.get(edge.target_key)
         if edge.kind == "extends" and target and (edge.rel_path, edge.line, target.name) not in asked:
-            bases[edge.source_key][edge.line or 0][edge.target_key] = None
+            written = (symbols.lines.get(edge.rel_path) or [b""])[max(0, (edge.line or 1) - 1):][:1] or [b""]
+            bases[edge.source_key][edge.line or 0, written[0].find(target.name.encode())] = edge.target_key
     for path, site, targets in answers:
         if site.kind == "extends" and (owner := symbols.at(path, site.line)):
-            bases[owner.canonical_key][site.line].update((node.canonical_key, None) for node in targets)
+            bases[owner.canonical_key].update({(site.line, site.character): node.canonical_key for node in targets[:1]})
     members = {(node.rel_path, node.norm_qname): node for nodes in symbols.by_file.values() for node in nodes
                if node.norm_kind != "module" and not is_declared(node)}
 
@@ -414,7 +415,7 @@ def _past_declarations(snapshot: GraphSnapshot, symbols: _Symbols,
 
         def visit(cls: GraphNode) -> None:  # the reverse of ``order`` is a class, then its bases from left to right
             seen.add(cls.canonical_key)
-            for key in reversed([key for _, row in sorted(bases[cls.canonical_key].items()) for key in row]):
+            for _, key in sorted(bases[cls.canonical_key].items(), reverse=True):
                 if key not in seen:
                     visit(snapshot.nodes[key])
             order.append(cls)

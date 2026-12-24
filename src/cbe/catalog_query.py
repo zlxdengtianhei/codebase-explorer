@@ -175,9 +175,7 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
     ``out_calls_hash``) plus Git/content move reconciliation so modifying one
     function marks ONLY that function stale rather than the whole file, and
     file moves are reported as ``moved_symbols`` instead of destructive churn.
-
-    ``possibly_affected`` lists the direct users of what changed, from the run's frozen graph
-    (``cbe.impact``). It is for the reader: it adds nothing to ``stale_units`` and does not make a map stale.
+    ``possibly_affected`` (``cbe.impact``) is for the reader and does not make a map stale.
     """
     from cbe.batching import source_paths
     from cbe.delta import compute_source_delta
@@ -271,7 +269,6 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
         is_fresh = not (changed or removed or added)
 
     pages = sorted({catalog["units"][uid]["page"] for uid in units if catalog["units"][uid].get("page")})
-    graph = frozen_context.get("graph")
     return {
         "fresh": is_fresh,
         "repo": str(root),
@@ -285,9 +282,8 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
         "moved_symbols": moved_payload,
         "new_symbols": [key for key in (delta_report.added if delta_report is not None else ())
                         if "::" in key and "::module::" not in key],
-        "possibly_affected": impact.users_of_changed(frozen_context, catalog, delta_payload, old_sources, new_sources)
-                             if graph and delta_payload else [],
-        "users_known": bool(graph) or not frozen_context,
+        "possibly_affected": impact.users_of_changed(frozen_context, catalog, delta_payload, old_sources, new_sources),
+        "users_known": bool(frozen_context.get("graph")) or not frozen_context,
         **({"delta": delta_payload} if delta_payload is not None else {}),
     }
 
