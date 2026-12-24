@@ -3,7 +3,8 @@
 An update keeps the groups it has, so a new unit needs a home among them. The rules run from
 the strongest tie to the weakest and the first that names a group decides:
 
-* ``moved`` - the unit left another file under the same kind and name: it keeps its group;
+* ``moved`` - the unit left another file under the same kind and name: it keeps its group (the
+  leftover code of a file has no name of its own and never counts as moved);
 * ``same_class`` / ``same_kind`` - units of its class, else of its kind, in its file;
 * ``linked`` - its ``mustlink`` partner (declaration and implementation, test and subject);
 * ``calls`` - the group that holds more than half of the units it calls or is called by;
@@ -18,7 +19,7 @@ from __future__ import annotations
 import posixpath
 from collections import Counter, defaultdict
 
-from cbe import mustlink, skeleton
+from cbe import mustlink, skeleton, symbols
 
 #: The rules that only know where a file lies, not what it does.
 BY_LOCATION = {"same_directory", "nearest"}
@@ -58,7 +59,7 @@ def place(new: set[str], records: dict[str, dict], homes: dict[str, str], edges:
     left: dict[tuple[str, str], list[str]] = defaultdict(list)
     for uid in gone or {}:
         pieces = uid.split("::")
-        if len(pieces) > 2:
+        if len(pieces) > 2 and symbols.is_named(pieces[1], pieces[2]):
             left[pieces[1], pieces[2]].append(uid)
     for uid in sorted(new):
         pieces = uid.split("::")

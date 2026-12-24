@@ -539,3 +539,46 @@ def test_the_route_task_has_a_row_of_its_own_in_the_token_report(tmp_path):
     (tmp_path / "calls.csv").write_text("task,input_tokens,cache_tokens,output_tokens\n" + "\n".join(rows) + "\n")
     report = run_report._provider_usage(tmp_path, {"tasks": {}})
     assert report["output_by_kind"] == {"detail": 2, "layer": 12, "overview": 1, "route": 3}
+
+
+def test_the_leftover_code_of_a_file_is_not_a_unit_that_moved():
+    # tsdown C2->C3: every file has a ``module_residual::residual``. That of the new resolve.ts was taken for the one
+    # preprocessors.ts had lost, pulled the file apart and pushed a full group over its limit.
+    css, new = "css/src/preprocessors.ts", "css/src/resolve.ts"
+    old = {f"{css}::function::step{index}": "url" for index in range(12)} | {"css/src/index.ts::function::main": "main"}
+    fresh = [f"{new}::module_residual::residual::7bd2dead",
+             *(f"{new}::function::{name}" for name in ("getCssResolver", "getSassResolver", "resolveWithResolver"))]
+    placed = _place(old, fresh, calls=[(f"{css}::function::step1", fresh[1])], gone={f"{css}::module_residual::residual::0ld": "url"})
+    assert set(placed) == set(fresh) and set(placed.values()) == {("url", "calls")}
+
+
+def test_a_new_file_with_leftover_code_of_its_own_stands_beside_the_full_group(tmp_path, monkeypatch):
+    def explain_all(task, prompt):
+        if task["kind"] != "module" or "SYMBOLS STILL WITHOUT A DETAIL" not in prompt:
+            return _answer(task, prompt)
+        listed = prompt.split("SYMBOLS STILL WITHOUT A DETAIL", 1)[1].split("\n\n", 1)[0]
+        return {"units": [{"h": [int(number)], "explain": "It does one job."} for number in re.findall(r"(?m)^(\d+) ", listed)]}
+
+    monkeypatch.setitem(globals(), "_answer_task", explain_all)
+    repo = _repo(tmp_path)
+    text = "import os\n\n\n" + "".join(f"def old_{index:02}(value):\n    return value + {index}\n\n\n" for index in range(11)) + "print(os)\n"
+    (repo / "pkg" / "full.py").write_text(text, encoding="utf-8")
+    first = _first(tmp_path, repo)
+    # The leftover code of full.py changes with its import; fresh.py brings leftover code too, and calls full.py.
+    (repo / "pkg" / "full.py").write_text(text.replace("import os", "import re, os"), encoding="utf-8")
+    (repo / "pkg" / "fresh.py").write_text("import sys\nfrom pkg.full import old_00\n\n\n" + "".join(
+        f"def fresh_{index}(value):\n    return old_00(value)\n\n\n" for index in range(3)) + "print(sys)\n", encoding="utf-8")
+    second, _ = _update(tmp_path, repo, first, lambda prompt: {"groups": [
+        {"group": label, "title": f"Fresh work {label}", "capability": "Does fresh work.", "summary": "One job."}
+        if "no text yet" in head else {"group": label, "unchanged": True}
+        for label, head in re.findall(r"(?m)^## (G\d+) — (.*)$", prompt)]})
+    node = {uid: row["node"] for uid, row in _catalog(second)["units"].items()}
+    full, fresh = ({at for uid, at in node.items() if uid.startswith(f"pkg/{name}.py")} for name in ("full", "fresh"))
+    assert len(full) == len(fresh) == 1 and full != fresh
+    assert full == {_where(first)["old_00"]}
+
+
+def test_a_named_constant_that_moved_to_another_file_keeps_its_group():
+    gone = {"css/src/plugin.ts::module_region::CSS_LANGS_RE": "g4", "css/src/plugin.ts::module_residual::residual": "g1"}
+    new = "css/src/utils.ts::module_region::CSS_LANGS_RE"
+    assert _place(OLD, [new], gone=gone) == {new: ("g4", "moved")}
