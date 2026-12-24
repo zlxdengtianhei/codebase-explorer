@@ -11,6 +11,7 @@ import pytest
 
 from cbe import docs
 from cbe.site import build_site
+from cbe.site.moved import site_pages
 from test_old_addresses import _render
 
 # moved.js runs in node with the page's own scripts: the ids are the page's, a jump is recorded, not made.
@@ -91,3 +92,29 @@ def test_a_run_that_updates_nothing_has_the_site_it_had(tmp_path: Path) -> None:
     build_site(_render(tmp_path, "r0", {"a": ["f"], "b": ["g"]}), tmp_path / "site")
     assert not list((tmp_path / "site").glob("moved*"))
     assert not any(re.search("moved", page.read_text()) for page in (tmp_path / "site").rglob("*.html"))
+
+
+def test_every_old_page_answers_when_each_site_goes_to_a_new_folder(tmp_path: Path) -> None:
+    """The Markdown is one page all along, so nothing but the site's own plan knows the pages p0 and p1."""
+    before = None
+    for number in range(3):
+        before = _render(tmp_path, f"r{number}", {f"p{number}": ["travel"], "z": ["stay"]}, before, "budget")
+        site = tmp_path / f"site{number}"
+        build_site(before, site)
+        assert {page.stem for page in (site / "pages").glob("*.html")} == {"z", *(f"p{n}" for n in range(number + 1))}
+        old = [(f"pages/p{n}.html", _anchor("travel")) for n in range(number)]
+        assert _open(site, tmp_path, old) == [[[f"pages/p{number}.html{_anchor('travel')}"], False]] * number
+        assert bool(list(site.glob("moved*"))) == (number > 0)
+    assert json.loads((before / "docs/redirects.json").read_text())["redirects"] == {}
+    back = _render(tmp_path, "r3", {"p0": ["travel"], "z": ["stay"]}, before, "budget")  # p0 is a page again
+    build_site(back, tmp_path / "site3")
+    assert "pf-moved-to" not in (tmp_path / "site3/pages/p0.html").read_text()
+    assert all("pf-moved-to" in (tmp_path / f"site3/pages/{slug}.html").read_text() for slug in ("p1", "p2"))
+
+
+def test_the_pages_of_an_earlier_site_are_those_of_both_page_levels(tmp_path: Path) -> None:
+    run = _render(tmp_path, "r0", {"a": ["f"], "b": ["g"]})
+    assert site_pages(run, {}) == {"page_level": 1, "pages": ["a", "b"]}
+    assert site_pages(run, {"page_level": 0, "pages": ["older"]}) == {"page_level": 0, "pages": ["a", "b", "older"]}
+    (run / "catalog.json").write_text("{}")  # `cbe site` makes nothing of it
+    assert site_pages(run, {"page_level": 1, "pages": ["older"]}) == {"page_level": 1, "pages": ["older"]}

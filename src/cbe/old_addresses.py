@@ -40,6 +40,8 @@ def is_update(run_dir: Path) -> bool:
 def snapshot(previous: Path) -> dict[str, Any]:
     """What a finished run published, for the run that updates it. A run made before ``docs/symbol_map.json``
     is read from its catalog and its pages."""
+    from cbe.site.moved import site_pages
+
     docs = previous / "docs"
     symbols = _read(docs / SYMBOLS).get("symbols")
     if symbols is None:
@@ -48,7 +50,8 @@ def snapshot(previous: Path) -> dict[str, Any]:
         names = {sid: row.get("name") for sid, row in (catalog.get("symbols") or {}).items()}
         symbols = symbol_map(catalog.get("symbol_index") or {}, texts, names, catalog.get("short_names") or {})
     return {"slug_map": _read(docs / "slug_map.json"), "redirects": _read(docs / "redirects.json"),
-            "symbols": symbols, "moves": _read(docs / MOVES).get("moves") or []}
+            "symbols": symbols, "moves": _read(docs / MOVES).get("moves") or [],
+            "site": site_pages(previous, _read(previous / "host" / EARLIER).get("site") or {})}
 
 
 def _published(slug_map: dict[str, Any], redirects: dict[str, Any]) -> set[str]:
