@@ -68,16 +68,22 @@ def test_verify_takes_the_band_and_still_reports_a_page_past_it(tmp_path, monkey
     run = Path(host_run.plan(repo, tmp_path / "run1", review="none", jobs=8)["run_dir"])
     _run(run)
 
-    def budget_check(tokens: int, reason: str | None) -> bool:
+    def budget_check(tokens: int, reason: object) -> bool:
         catalog = json.loads((run / "catalog.json").read_text())
-        catalog["pages"]["pages"][0].update(tokens=tokens, over_budget=reason)
+        page = catalog["pages"]["pages"][0]
+        page.update(tokens=tokens, over_budget=reason)
         (run / "catalog.json").write_text(json.dumps(catalog))
-        return next(row["ok"] for row in host_run.verify(run)["checks"] if row["check"] == "pages_respect_budget")
+        row = next(row for row in host_run.verify(run)["checks"] if row["check"] == "pages_respect_budget")
+        # a page is on one of the two lists at most: a reason that is not taken is not listed as one
+        assert (page["root"] in row["detail"]["pages_over_budget_with_reason"]) == (row["ok"] and reason is not None)
+        return row["ok"]
 
     band, moved = page_budget.GROWN_WITHIN_BAND, page_budget.MOVES_OVER_BUDGET
     # a run that updates nothing has no kept page and no moved symbol, so these reasons are none of its own
     assert not budget_check(720, band) and not budget_check(601, moved)
     assert budget_check(600, None) and budget_check(5000, page_budget.UNSPLITTABLE_LEAF)
+    for broken in (["bogus"], [page_budget.UNSPLITTABLE_LEAF], {"why": "bogus"}, 7, True):  # not even a word
+        assert not budget_check(601, broken)
 
     state = json.loads((run / "host/state.json").read_text())
     for mark in ("state", "copy"):  # an update planned before 4.6 has no copy of the earlier pages

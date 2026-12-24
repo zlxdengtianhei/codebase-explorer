@@ -1282,12 +1282,12 @@ def _verify_catalog(checks: list[dict], run_dir: Path, inventory: dict, units: d
         plan_pages = (catalog.get("pages") or {}).get("pages") or []
         budget = (catalog.get("pages") or {}).get("budget") or 0
         is_update = old_addresses.is_update(run_dir)
-        over = [f"{row['root']}: {row['tokens']} tokens" for row in plan_pages
-                if budget and not page_budget.respects_budget(row.get("tokens", 0), budget, row.get("over_budget"), is_update)]
+        over = {row["root"]: f"{row['root']}: {row['tokens']} tokens" for row in plan_pages
+                if budget and not page_budget.respects_budget(row.get("tokens", 0), budget, row.get("over_budget"), is_update)}
         _add_check(checks, "pages_respect_budget", not over,
-                   {"budget": budget, "pages": len(plan_pages), "over_budget_without_reason": over[:12],
+                   {"budget": budget, "pages": len(plan_pages), "over_budget_without_reason": list(over.values())[:12],
                     "pages_over_budget_with_reason": [row["root"] for row in plan_pages
-                                                      if row.get("over_budget")][:12]})
+                                                      if row.get("over_budget") and row["root"] not in over][:12]})
         # A page's Files line is a reader's only path to a file, so a source file that has
         # a unit printed on a page must be named on at least one page. Files whose symbols
         # only sit inside a group unit have no unit of their own and are not asked for.

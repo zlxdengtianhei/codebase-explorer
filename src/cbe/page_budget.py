@@ -100,7 +100,7 @@ def respects_budget(tokens: int, budget: int, reason: str | None, is_update: boo
     """Whether a published page fits the budget or says why not, with a reason that this program gives and
     that a page of such a run can have."""
     known = REASONS if is_update else REASONS - UPDATE_REASONS
-    return tokens <= budget or over_reason(tokens, budget, reason) in known
+    return tokens <= budget or (isinstance(reason, str) and over_reason(tokens, budget, reason) in known)
 
 
 @dataclass
