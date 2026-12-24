@@ -104,3 +104,45 @@ def test_brief_goes_with_no_other_form(tmp_path, capsys, flags):
     except SystemExit as exc:
         code = exc.code
     assert code == 2 and re.search(r"--brief", capsys.readouterr().err)
+
+
+# ---- calls apart from uses as a type, a base or a value; every line; and which links were not checked by type
+def _links(*rows) -> list[dict]:
+    return [{**_edge(path, name, lines[0], kind, end=end), "lines": lines, "verification": state}
+            for path, name, lines, kind, state, end in rows]
+
+
+MIXED = dict(incoming=_links(("src/run.py", "main", [40, 88], "call", "typed", "source"),
+                             ("src/run.py", "stop", [102], "call", "name", "source"),
+                             ("src/types.py", "Holder", [7, 9], "references", "typed", "source"),
+                             ("src/sub.py", "Sub", [3], "extends", "typed", "source")),
+             outgoing=_links(("src/a.py", "step", [4], "call", "typed", "target"),
+                             ("src/a.py", "Config", [3], "references", "name", "target")))
+
+
+def test_the_card_tells_calls_from_uses_as_a_type_and_marks_only_the_exceptions():
+    text = card.brief_text(_record(**MIXED))
+    assert "called from 3 place(s) in 1 file(s):\n  src/run.py: main L40,L88; stop? L102\n" in text
+    assert ("used as type/base or value in 3 place(s) in 2 file(s):\n  src/types.py: Holder L7,L9\n  src/sub.py: Sub L3\n") in text
+    assert "calls 1: src/a.py::function::step\n" in text
+    assert "uses type/base or value 1: src/a.py::function::Config?\n" in text
+    assert "links: checked by type, except those marked ?\n" in text and text.count("?") == 3
+
+
+def test_links_that_all_have_one_origin_are_said_once_without_marks():
+    for state, told in (("typed", "links: checked by type\n"), ("name", "links: by name and imports, not checked by type\n")):
+        rows = {key: [{**edge, "verification": state} for edge in edges] for key, edges in MIXED.items()}
+        for text in (card.brief_text(_record(**rows)), catalog_query.query_text(_record(**rows))):
+            assert text.count(told) == 1 and "?" not in text
+    old = {key: [{k: v for k, v in edge.items() if k not in ("verification", "lines")} for edge in edges] for key, edges in MIXED.items()}
+    assert "links:" not in card.brief_text(_record(**old))  # a map made before edges said it
+
+
+def test_the_full_text_groups_the_edges_and_keeps_one_row_for_each():
+    text = catalog_query.query_text(_record(**MIXED))
+    order = ["calls: 1 place(s), 1 link(s)", "outgoing: call step", "uses type/base or value: 1 place(s)", "outgoing: references Config",
+             "called from: 3 place(s), 2 link(s)", "src/run.py:L40,L88 id=", "[resolved] ? src/run.py:L102 id=",
+             "used as type/base or value in: 3 place(s), 2 link(s)", "src/types.py:L7,L9 id=", "links: checked by type, except"]
+    places = [text.index(piece) for piece in order]
+    assert places == sorted(places)
+    assert text.count("\nincoming: ") == 4 and text.count("\noutgoing: ") == 2

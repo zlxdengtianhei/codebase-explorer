@@ -21,6 +21,7 @@ signature: inline auto vformat(text_style ts, string_view fmt, format_args args)
 ranges: include/fmt/color.h:L567-L572
 explain: vformat formats a styled string into a memory_buffer via detail::vformat_to and returns fmt::to_string(buf).
 internal_edge_counts: {'cfg': 10, 'dataflow': 41}
+calls: 3 place(s), 3 link(s)
 outgoing: call memory_buffer() None [unresolved] include/fmt/color.h:L569 id=cpg:c/call/30064774166
 ```
 

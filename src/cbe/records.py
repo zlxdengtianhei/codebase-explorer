@@ -98,6 +98,18 @@ class SourceOwnership:
         return self.at(owner.get("path"), owner.get("start_line"))
 
 
+def edge_use(edge: dict) -> str:
+    """How an edge uses its target: ``call`` (an instance or a decorator too), ``import``, ``contains``, or ``type``,
+    which is every other use: a type annotation, a base class, a name passed on as a value."""
+    kind = str(edge.get("kind"))
+    return kind if kind in {"call", "import", "contains", "cfg", "dataflow"} else "type"
+
+
+def edge_lines(edge: dict) -> list[int]:
+    """Every line of an edge; a map made before 4.6 has the one ``line``."""
+    return edge.get("lines") or ([edge["line"]] if edge.get("line") else [])
+
+
 def _join_places(row: dict, earlier: dict) -> None:
     """All lines of both; checked by type only if every one of them is."""
     if lines := sorted({*(earlier.get("lines") or ()), *(row.get("lines") or ())}):
@@ -175,7 +187,7 @@ def build_records(units: dict, dispositions: dict, inventory: dict, ranges: dict
     availability = graph_state(graph)[0]
     no_dataflow = built_without_dataflow(graph)  # then a count of 0 would be a false statement
     for sid, symbol in symbols.items():
-        symbol.update(graph_state=availability, outgoing=outgoing[sid], incoming=incoming[sid],
+        symbol.update(graph_state=availability, outgoing=list(dict.fromkeys(outgoing[sid])), incoming=list(dict.fromkeys(incoming[sid])),
                       internal_edge_counts=dict(internal[sid]))
 
     records = {}

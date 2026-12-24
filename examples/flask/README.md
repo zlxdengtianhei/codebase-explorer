@@ -21,6 +21,7 @@ ranges: src/flask/app.py:L879-L902
 explain: Dispatches the current request to its view function, returning the view's raw return value (not yet a response).
 If the request has a routing_exception it calls raise_routing_exception, which raises. If the matched rule has provide_automatic_options truthy (read with getattr default False) and the method is OPT…
 internal_edge_counts: {'cfg': 62, 'dataflow': 110}
+calls: 5 place(s), 5 link(s)
 outgoing: call raise_routing_exception src/flask/app.py::method::Flask.raise_routing_exception::19427 [resolved] src/flask/app.py:L891 id=cpg:pythonsrc/call/30064771770
 ```
 

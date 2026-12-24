@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from cbe import guidance, live_slice, verify_facts
+from cbe import guidance, impact, live_slice, verify_facts
 from cbe.live_slice import LiveSlice, SourceUnavailableError
 from cbe.symbols import SemanticError
 from cbe.tested import is_test_path
@@ -175,6 +175,9 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
     ``out_calls_hash``) plus Git/content move reconciliation so modifying one
     function marks ONLY that function stale rather than the whole file, and
     file moves are reported as ``moved_symbols`` instead of destructive churn.
+
+    ``possibly_affected`` lists the direct users of what changed, from the run's frozen graph
+    (``cbe.impact``). It is for the reader: it adds nothing to ``stale_units`` and does not make a map stale.
     """
     from cbe.batching import source_paths
     from cbe.delta import compute_source_delta
@@ -198,10 +201,11 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
     # Build symbol-level delta over changed/removed/added files
     old_sources: dict[str, str] = {}
     new_sources: dict[str, str] = {}
-    context_path = run_dir / "context.json"
+    context_path, frozen_context = run_dir / "context.json", {}
     if context_path.is_file() and (changed or removed or added):
         try:
-            frozen = frozen_sources(json.loads(context_path.read_text(encoding="utf-8")))
+            frozen_context = json.loads(context_path.read_text(encoding="utf-8"))
+            frozen = frozen_sources(frozen_context)
         except Exception:
             frozen = {}
         for rel in changed + removed:
@@ -267,6 +271,7 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
         is_fresh = not (changed or removed or added)
 
     pages = sorted({catalog["units"][uid]["page"] for uid in units if catalog["units"][uid].get("page")})
+    graph = frozen_context.get("graph")
     return {
         "fresh": is_fresh,
         "repo": str(root),
@@ -280,6 +285,9 @@ def stale(run_dir: Path, repo: Path | None = None) -> dict[str, Any]:
         "moved_symbols": moved_payload,
         "new_symbols": [key for key in (delta_report.added if delta_report is not None else ())
                         if "::" in key and "::module::" not in key],
+        "possibly_affected": impact.users_of_changed(frozen_context, catalog, delta_payload, old_sources, new_sources)
+                             if graph and delta_payload else [],
+        "users_known": bool(graph) or not frozen_context,
         **({"delta": delta_payload} if delta_payload is not None else {}),
     }
 
@@ -309,6 +317,7 @@ def stale_text(report: dict[str, Any]) -> str:
     lines += [f"new symbol: {key}" for key in new[:STALE_NEW_SHOWN]]
     if len(new) > STALE_NEW_SHOWN:
         lines.append(f"({len(new) - STALE_NEW_SHOWN} more new symbols: --json lists them all)")
+    lines += impact.lines(report)
     return "\n".join(lines) + "\n"
 
 
@@ -918,6 +927,45 @@ def node_units_text(run_dir: Path, node: str, depth: int | None = None) -> str:
     return docs.subtree_text(catalog, nid, depth)
 
 
+def link_check(edges: list[dict]) -> tuple[str | None, set[str]]:
+    """What a reader is told about how the uses in ``edges`` were found, and the IDs of those to mark with ``?``:
+    the exceptions among links that were checked by type. A map made before 4.6 does not say."""
+    from cbe.records import edge_use
+
+    states = {edge["id"]: edge["verification"] for edge in edges
+              if edge.get("verification") and edge_use(edge) in {"call", "type"}}
+    if "typed" not in states.values():
+        return ("links: by name and imports, not checked by type" if states else None), set()
+    doubtful = {eid for eid, state in states.items() if state != "typed"}
+    return "links: checked by type" + (", except those marked ?" if doubtful else ""), doubtful
+
+
+#: The heading over each kind of edge in ``query --full``, by direction.
+EDGE_HEADINGS = {("incoming", "call"): "called from", ("incoming", "type"): "used as type/base or value in",
+                 ("outgoing", "call"): "calls", ("outgoing", "type"): "uses type/base or value"}
+
+
+def _edge_rows(record: dict, doubtful: set[str]) -> list[str]:
+    """One line for each edge with all its lines of source: calls, then types and bases, then the others."""
+    from cbe.records import edge_lines, edge_use
+
+    rows = []
+    for direction in ("outgoing", "incoming", "imports", "raw_edges"):
+        endpoint, uses = "source" if direction == "incoming" else "target", {}
+        for edge in record.get(direction) or []:
+            uses.setdefault(edge_use(edge), []).append(edge)
+        for use in sorted(uses, key=lambda use: ("call", "type").index(use) if use in ("call", "type") else 2):
+            edges = uses[use]
+            if heading := EDGE_HEADINGS.get((direction, use)):
+                places = sum(len(edge_lines(edge)) or 1 for edge in edges)
+                rows.append(f"{heading}: {places} place(s), {len(edges)} link(s)")
+            rows += [f"{direction}: {edge.get('kind')} {edge.get(endpoint + '_name', edge.get(endpoint))} "
+                     f"{edge.get(endpoint + '_symbol') or edge.get(endpoint)} [{edge.get('status', 'structural')}]"
+                     f"{' ?' if edge['id'] in doubtful else ''} {edge.get('path', '')}:"
+                     f"{','.join(f'L{line}' for line in edge_lines(edge)) or 'L'} id={edge['id']}" for edge in edges]
+    return rows
+
+
 def also_lines(record: dict) -> list[str]:
     """The other entries the words of a query match, for a reader who meant one of those."""
     return [f"also matching: {row['id']} | {row['location']}" for row in record.get("also_matching") or []]
@@ -951,12 +999,8 @@ def query_text(record: dict) -> str:
             lines.append(f"{field}: {value}")
     lines += [f"tested_by: {row['test']} [{row['by']}]" for row in record.get("tested_by") or []]
     lines += [f"tests: {row['id']} [{row['by']}]" for row in record.get("tests") or []]
-    for direction in ("outgoing", "incoming", "imports", "raw_edges"):
-        for edge in record.get(direction) or []:
-            endpoint = "source" if direction == "incoming" else "target"
-            lines.append(f"{direction}: {edge.get('kind')} {edge.get(endpoint + '_name', edge.get(endpoint))} "
-                         f"{edge.get(endpoint + '_symbol') or edge.get(endpoint)} [{edge.get('status', 'structural')}] "
-                         f"{edge.get('path', '')}:L{edge.get('line', '')} id={edge['id']}")
+    checked, doubtful = link_check([*(record.get("outgoing") or []), *(record.get("incoming") or [])])
+    lines += _edge_rows(record, doubtful) + ([checked] if checked else [])
     fact_check = record.get("fact_check")
     if isinstance(fact_check, dict) and fact_check.get("drifted_facts"):
         for drift in fact_check["drifted_facts"]:

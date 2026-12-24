@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from cbe.catalog_query import also_lines, format_ranges, query_text
+from cbe.catalog_query import also_lines, format_ranges, link_check, query_text
+from cbe.records import edge_lines, edge_use
 from cbe.tested import is_test_path
 
 CALLER_FILES, CALLERS_PER_FILE, SITES_PER_CALLER = 12, 4, 4
@@ -22,37 +23,54 @@ def _some(items: list[str], shown: int, joint: str = "; ") -> str:
     return joint.join(items[:shown]) + (f"{joint}… {len(items) - shown} more" if len(items) > shown else "")
 
 
-def _by_file(edges: Iterable[dict]) -> dict[str, dict[str, list[int]]]:
+def _by_file(edges: Iterable[dict], doubtful: set[str]) -> dict[str, dict[str, set[int]]]:
     """``{file: {caller: its line numbers}}``, the file with most calls first."""
-    files: dict[str, dict[str, list[int]]] = {}
+    files: dict[str, dict[str, set[int]]] = {}
     for edge in edges:
         name = str(edge.get("source_name") or edge.get("source"))
         name += "" if edge.get("status") in (None, "resolved") else f" [{edge['status']}]"
-        files.setdefault(edge.get("path") or "?", {}).setdefault(name, []).append(edge.get("line") or 0)
+        name += "?" if edge["id"] in doubtful else ""
+        files.setdefault(edge.get("path") or "?", {}).setdefault(name, set()).update(edge_lines(edge) or [0])
     return dict(sorted(files.items(), key=lambda row: (-sum(map(len, row[1].values())), row[0])))
 
 
-def _callers(edges: list[dict], imports: list[dict], graph: bool) -> list[str]:
-    files = _by_file(edges)
-    lines = [f"called from {len(edges)} place(s) in {len(files)} file(s):"] if files else [
-        "called from: no caller found" if graph else "called from: not known, this map was made without a code graph"]
+def _users(title: str, edges: list[dict], doubtful: set[str]) -> list[str]:
+    files = _by_file(edges, doubtful)
+    lines = [f"{title} {sum(len(at) for names in files.values() for at in names.values())} place(s) in {len(files)} file(s):"]
     for path, names in list(files.items())[:CALLER_FILES]:
-        said = [f"{name} {_some([f'L{line}' for line in sorted(set(at)) if line], SITES_PER_CALLER, ',')}".rstrip()
+        said = [f"{name} {_some([f'L{line}' for line in sorted(at) if line], SITES_PER_CALLER, ',')}".rstrip()
                 for name, at in names.items()]
         more = f"; +{len(said) - CALLERS_PER_FILE} more" if len(said) > CALLERS_PER_FILE else ""
         lines.append(f"  {path}: {'; '.join(said[:CALLERS_PER_FILE])}{more}")
     if len(files) > CALLER_FILES:
         rest = sum(len(at) for names in list(files.values())[CALLER_FILES:] for at in names.values())
         lines.append(f"  … {len(files) - CALLER_FILES} more file(s), {rest} place(s)")
-    only = sorted({edge.get("path") or "?" for edge in imports} - files.keys())
+    return lines
+
+
+def _callers(edges: list[dict], graph: bool, doubtful: set[str]) -> list[str]:
+    """Who calls the symbol, then who names it as a type, a base or a value, then who only imports it."""
+    uses: dict[str, list[dict]] = {}
+    for edge in edges:
+        uses.setdefault(edge_use(edge), []).append(edge)
+    calls, types = uses.get("call", []), uses.get("type", [])
+    lines = _users("called from", calls, doubtful) if calls else [
+        "called from: no caller found" if graph else "called from: not known, this map was made without a code graph"]
+    lines += _users("used as type/base or value in", types, doubtful) if types else []
+    only = sorted({edge.get("path") or "?" for edge in uses.get("import", [])} - {edge.get("path") or "?" for edge in calls + types})
     return lines + ([f"imported in {len(only)} more file(s): {_some(only, IMPORTERS)}"] if only else [])
 
 
-def _callees(edges: list[dict]) -> str:
-    names = list(dict.fromkeys(
-        str(edge.get("target_symbol") or edge.get("target")) if edge.get("status") in (None, "resolved")
-        else f"{edge.get('target_name') or edge.get('target')} [{edge['status']}]" for edge in edges))
-    return f"calls {len(names)}: {_some(names, CALLEES)}" if names else "calls: nothing the graph resolved"
+def _callees(edges: list[dict], doubtful: set[str]) -> list[str]:
+    names: dict[str, dict[str, None]] = {"call": {}, "type": {}}
+    for edge in edges:
+        if (use := edge_use(edge)) in names:
+            said = (str(edge.get("target_symbol") or edge.get("target")) if edge.get("status") in (None, "resolved")
+                    else f"{edge.get('target_name') or edge.get('target')} [{edge['status']}]")
+            names[use][said + ("?" if edge["id"] in doubtful else "")] = None
+    calls, types = list(names["call"]), list(names["type"])
+    lines = [f"calls {len(calls)}: {_some(calls, CALLEES)}" if calls else "calls: nothing the graph resolved"]
+    return lines + ([f"uses type/base or value {len(types)}: {_some(types, CALLEES)}"] if types else [])
 
 
 def _tests(record: dict[str, Any], calls: list[dict]) -> str:
@@ -92,11 +110,11 @@ def brief_text(record: dict[str, Any]) -> str:
     incoming = [edge for edge in record.get("incoming") or [] if edge.get("kind") != "contains"]
     used = [edge for edge in incoming if edge.get("kind") != "import"]
     from_tests = [edge for edge in used if is_test_path(edge.get("path") or "")]
-    imports = [edge for edge in incoming if edge.get("kind") == "import" and not is_test_path(edge.get("path") or "")]
-    lists = [*_callers([edge for edge in used if not is_test_path(edge.get("path") or "")], imports,
-                       record.get("graph_state") != "absent"),
-             _callees([edge for edge in record.get("outgoing") or [] if edge.get("kind") not in {"contains", "import"}]),
-             _tests(record, from_tests)]
+    outgoing = record.get("outgoing") or []
+    checked, doubtful = link_check([*incoming, *outgoing])
+    lists = [*_callers([edge for edge in incoming if not is_test_path(edge.get("path") or "")],
+                       record.get("graph_state") != "absent", doubtful),
+             *_callees(outgoing, doubtful), _tests(record, from_tests), *([checked] if checked else [])]
     if record.get("tests"):
         lists.append(f"tests these: {_some([row['id'] for row in record['tests']], CALLEES)}")
     code = "\n".join(piece.get("numbered_text") or "" for piece in record.get("live_source") or []).splitlines()
