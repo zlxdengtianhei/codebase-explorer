@@ -12,20 +12,27 @@ from test_growth import _file, _first, _repo, _run, _update
 SOURCE = "pkg/a.py"
 
 
-def _render(tmp_path: Path, name: str, groups: dict[str, list[str]], before: Path | None = None, mode: str = "group") -> Path:
+def _render(tmp_path: Path, name: str, groups: dict[str, list[str]], before: Path | None = None, mode: str = "group",
+            joined: dict[str, list[str]] | None = None) -> Path:
     """One run of a chain: ``groups`` names the pages under the root and the functions each explains. The
-    source never changes, so whatever moves was moved by the grouping."""
+    source never changes, so whatever moves was moved by the grouping. ``joined`` names the groups among them:
+    functions explained as one unit."""
     run = tmp_path / name
     (run / "host").mkdir(parents=True, exist_ok=True)
     uid = "pkg/a.py::function::{}".format
-    known = sorted({fn for fns in groups.values() for fn in fns})
-    units = {uid(fn): {"id": uid(fn), "kind": "function", "explain": f"`{fn}` adds one to the value."} for fn in known}
+    joined = joined or {}
+    known = sorted({fn for fns in groups.values() for name in fns for fn in joined.get(name, [name])})
+    single = [fn for fn in known if not any(fn in members for members in joined.values())]
+    units = {uid(fn): {"id": uid(fn), "kind": "function", "explain": f"`{fn}` adds one to the value."} for fn in single}
+    units |= {f"grp:{name}": {"id": f"grp:{name}", "kind": "group", "members": [uid(fn) for fn in fns],
+                              "explain": "They add to the value."} for name, fns in joined.items()}
     inventory = {SOURCE: {"tokens": 100, "nlines": 900, "symbols": [
         {"id": uid(fn), "name": fn, "kind": "function", "lines": [[1 + 5 * i, 4 + 5 * i]]} for i, fn in enumerate(known)]}}
     tree = {"nodes": [{"id": "root", "parent": None, "title": "Demo", "unit_ids": []}] + [
         {"id": nid, "parent": "root", "title": f"Work of {nid}", "capability": f"Does {nid}.", "summary": "Steps.",
-         "unit_ids": [uid(fn) for fn in fns]} for nid, fns in groups.items()], "depends_on": []}
+         "unit_ids": [f"grp:{fn}" if fn in joined else uid(fn) for fn in fns]} for nid, fns in groups.items()], "depends_on": []}
     dispositions = {key: {"how": "unit", "unit": key} for key in units}
+    dispositions |= {uid(fn): {"how": "grouped", "unit": f"grp:{name}"} for name, fns in joined.items() for fn in fns}
     if before is not None:
         write_json(run / "host" / old_addresses.EARLIER, old_addresses.snapshot(before))
     docs.render(run_dir=run, source_root=tmp_path, inventory=inventory, units=units, dispositions=dispositions,
@@ -200,6 +207,17 @@ def test_a_run_made_before_the_symbol_map_is_read_from_its_catalog_and_pages(tmp
     (first / "docs/symbol_map.json").unlink()
     assert kept and old_addresses.snapshot(first)["symbols"] == kept
     assert _moves(_render(tmp_path, "r1", {"a": ["g"], "b": ["h", "f"]}, first)) == {("f", "a"): "b"}
+
+
+def test_an_update_keeps_what_every_earlier_unit_explained(tmp_path):
+    first = _render(tmp_path, "r0", {"a": ["pair"], "b": ["h"]}, None, "group", {"pair": ["f", "g"]})
+    second = _render(tmp_path, "r1", {"a": ["pair", "f"], "b": ["h"]}, first, "group", {"pair": ["g", "k"]})
+    third = _render(tmp_path, "r2", {"a": ["f", "g", "k"], "b": ["h"]}, second)
+    ids = {name: f"pkg/a.py::function::{name}" for name in "fghk"}
+    seen = [old_addresses.snapshot(run)["unit_members"] for run in (first, second, third)]
+    assert seen[0] == {"grp:pair": ["grp:pair", ids["f"], ids["g"]], ids["h"]: [ids["h"]]}
+    assert seen[1] == {"grp:pair": ["grp:pair", ids["f"], ids["g"], ids["k"]], ids["f"]: [ids["f"]], ids["h"]: [ids["h"]]}
+    assert seen[2] == {**seen[1], ids["g"]: [ids["g"]], ids["k"]: [ids["k"]]}
 
 
 def test_headings_get_the_anchors_a_markdown_viewer_gives_them():

@@ -49,9 +49,20 @@ def snapshot(previous: Path) -> dict[str, Any]:
         texts = {f"nodes/{path.name}": path.read_text(encoding="utf-8") for path in (docs / "nodes").glob("*.md")}
         names = {sid: row.get("name") for sid, row in (catalog.get("symbols") or {}).items()}
         symbols = symbol_map(catalog.get("symbol_index") or {}, texts, names, catalog.get("short_names") or {})
+    before = _read(previous / "host" / EARLIER)
     return {"slug_map": _read(docs / "slug_map.json"), "redirects": _read(docs / "redirects.json"),
             "symbols": symbols, "moves": _read(docs / MOVES).get("moves") or [],
-            "site": site_pages(previous, _read(previous / "host" / EARLIER).get("site") or {})}
+            "unit_members": _unit_members(symbols, before.get("unit_members") or {}),
+            "site": site_pages(previous, before.get("site") or {})}
+
+
+def _unit_members(symbols: dict[str, dict], before: dict[str, list[str]]) -> dict[str, list[str]]:
+    """``{unit: the symbols it explained}`` of a run and, from ``before``, of every run it goes back to. The
+    reading site gives each unit an address, so it has to know them also when no Markdown page changed."""
+    members = {unit: set(sids) for unit, sids in before.items()}
+    for sid, row in symbols.items():
+        members.setdefault(row["unit"], set()).add(sid)
+    return {unit: sorted(sids) for unit, sids in sorted(members.items())}
 
 
 def _published(slug_map: dict[str, Any], redirects: dict[str, Any]) -> set[str]:

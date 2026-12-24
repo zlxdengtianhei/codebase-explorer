@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from cbe import docs
+from cbe.old_addresses import EARLIER
 from cbe.site import build_site
 from cbe.site.moved import site_pages
 from test_old_addresses import _render
@@ -23,7 +24,11 @@ for (const [rel, hash] of JSON.parse(fs.readFileSync(casesFile, 'utf8'))) {
   const text = fs.readFileSync(path.join(site, rel), 'utf8');
   const ids = new Set([...text.matchAll(/ id="([^"]+)"/g)].map(m => m[1]));
   const to = /id="pf-moved-to" href="([^"]+)"/.exec(text), jumps = [], said = [];
-  const node = () => ({appendChild() {}, set textContent(t) { said.push(t); }});
+  const links = [];
+  const node = tag => {
+    const made = {appendChild() {}, set textContent(t) { said.push(t); if (tag === 'a') links.push([made.href, t]); }};
+    return made;
+  };
   const window = {addEventListener: () => {}};
   const location = {hash, replace: h => jumps.push(h)};
   const document = {body: {getAttribute: () => /data-root="([^"]*)"/.exec(text)[1]},
@@ -33,13 +38,19 @@ for (const [rel, hash] of JSON.parse(fs.readFileSync(casesFile, 'utf8'))) {
     if (!/moved|search-index/.test(m[1])) continue;
     new Function('window', 'document', 'location', fs.readFileSync(path.join(site, path.dirname(rel), m[1]), 'utf8'))(window, document, location);
   }
-  out.push([jumps.map(h => path.posix.normalize(path.posix.join(path.dirname(rel), h))), said.length > 0]);
+  out.push([jumps.map(h => path.posix.normalize(path.posix.join(path.dirname(rel), h))), said.length > 0, links]);
 }
 console.log(JSON.stringify(out));
 """
 
 
 def _open(site: Path, tmp_path: Path, cases: list[tuple[str, str]]) -> list[list]:
+    """``[jumps, whether the page said something]`` for each ``(page, #anchor)``."""
+    return [row[:2] for row in _visit(site, tmp_path, cases)]
+
+
+def _visit(site: Path, tmp_path: Path, cases: list[tuple[str, str]]) -> list[list]:
+    """The same with the links the page put up, ``[href, text]``."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
@@ -86,6 +97,66 @@ def test_a_regrouped_unit_is_found_by_its_old_anchor(tmp_path: Path) -> None:
     build_site(run, tmp_path / "site")
     old = "#" + docs.anchor("grp:was-a-group")
     assert _open(tmp_path / "site", tmp_path, [("pages/a.html", old)]) == [[[f"pages/b.html{_anchor('f')}"], True]]
+
+
+def _group(name: str) -> str:
+    return "#" + docs.anchor(f"grp:{name}")
+
+
+def _site(run: Path) -> Path:
+    build_site(run, run.parent / f"site-{run.name}")
+    return run.parent / f"site-{run.name}"
+
+
+def test_functions_joined_on_the_page_they_were_on_are_one_hop_from_their_old_anchors(tmp_path: Path) -> None:
+    apart = {"p1": ["f", "keep"], "p2": ["g"], "z": ["stay"]}
+    first = _render(tmp_path, "r0", apart, None, "budget")
+    joined = _render(tmp_path, "r1", {"p1": ["keep"], "p2": ["pair"], "z": ["stay"]}, first, "budget", {"pair": ["f", "g"]})
+    # one Markdown page all along: nothing to say there, and the page of the site changed all the same
+    assert json.loads((joined / "docs/symbol_moves.json").read_text())["moves"] == []
+    later = _render(tmp_path, "r2", {"p1": ["keep"], "p2": ["pair"], "z": ["stay"]}, joined, "budget", {"pair": ["f", "g"]})
+    target = f"pages/p2.html{_group('pair')}"
+    for run in (joined, later):
+        assert _open(_site(run), tmp_path, [("pages/p1.html", _anchor("f")), ("pages/p2.html", _anchor("g"))]) \
+            == [[[target], True], [[target], False]]  # g's reader is on the page already
+    # apart again: the old anchors are there, so they are followed no more, and the group leads to its parts
+    back = _site(_render(tmp_path, "r3", apart, later, "budget"))
+    assert _open(back, tmp_path, [("pages/p1.html", _anchor("f")), ("pages/p2.html", _anchor("g"))]) == [[[], False]] * 2
+    parts = [[f"../pages/p1.html{_anchor('f')}", "f"], [f"../pages/p2.html{_anchor('g')}", "g"]]
+    assert _visit(back, tmp_path, [("pages/p2.html", _group("pair"))]) == [[[], True, parts]]
+
+
+def test_a_divided_group_leads_to_each_part_and_a_renamed_one_straight_on(tmp_path: Path) -> None:
+    first = _render(tmp_path, "r0", {"a": ["many", "two"], "b": ["stay"]}, None, "group",
+                    {"many": ["f", "g", "h"], "two": ["k", "m"]})
+    # h leaves for another page, f and g stay on this one; k is gone, so what is left of its group is m alone
+    second = _render(tmp_path, "r1", {"a": ["f", "g", "other"], "b": ["stay", "h"]}, first, "group", {"other": ["m"]})
+    site = _site(second)
+    parts = [[f"../pages/{page}.html{_anchor(fn)}", fn] for page, fn in (("a", "f"), ("a", "g"), ("b", "h"))]
+    assert _visit(site, tmp_path, [("pages/a.html", _group("many")), ("index.html", _group("many")), ("pages/a.html", _group("two"))]) \
+        == [[[], True, parts], [[], True, [[href.removeprefix("../"), text] for href, text in parts]],
+            [[f"pages/a.html{_group('other')}"], False, []]]
+    # without the copy of the earlier run, what docs/symbol_moves.json says is still followed
+    (second / "host" / EARLIER).unlink()
+    build_site(second, tmp_path / "bare")
+    assert _open(tmp_path / "bare", tmp_path, [("pages/a.html", _group("many"))]) == [[[f"pages/b.html{_anchor('h')}"], True]]
+
+
+def test_only_a_place_on_the_site_is_followed(tmp_path: Path) -> None:
+    site = _site(_render(tmp_path, "r1", {"a": ["f"], "b": ["g"]}, _render(tmp_path, "r0", {"a": ["f", "g"], "b": ["h"]})))
+    good = "pages/a.html" + _anchor("f")
+    bad = ["javascript:alert(1)//.html#u-1", "https://example.org/a.html#u-1", "//example.org/a.html#u-1", "pages/../../a.html#u-1",
+           "pages/\\\\example.org.html#u-1", "pages/a.html", "", None, 7, {}]
+    moved = {f"m{i}": href for i, href in enumerate(bad)} | {"ok": good}
+    split = {f"s{i}": [{"href": href, "label": "x"}] for i, href in enumerate(bad)}
+    split |= {"mixed": [None, {"href": bad[0], "label": "x"}, {"href": good, "label": "<img src=x onerror=alert(1)>"}], "odd": "pages"}
+    (site / "moved-symbols.js").write_text(f"window.CBE_SITE_MOVED={json.dumps(moved)};\nwindow.CBE_SITE_SPLIT={json.dumps(split)};\n")
+    names = [*moved, *split, "__proto__", "constructor", "toString"]
+    seen = dict(zip(names, _visit(site, tmp_path, [("pages/b.html", f"#{name}") for name in names])))
+    assert seen.pop("ok")[0] == [good]
+    assert seen.pop("mixed") == [[], True, [["../" + good, "<img src=x onerror=alert(1)>"]]]
+    assert all(row == [[], False, []] for row in seen.values()), seen
+    assert "innerHTML" not in (site / "moved.js").read_text()
 
 
 def test_a_run_that_updates_nothing_has_the_site_it_had(tmp_path: Path) -> None:
