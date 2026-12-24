@@ -296,7 +296,7 @@ Start at `docs/INDEX.md`; the files outside `docs/` serve the commands and scrip
 
 ### Resume and verify
 
-An `--update` run carries the earlier run's `docs/slug_map.json`, `docs/redirects.json` and `docs/symbol_map.json` into `host/earlier_docs.json`, keeps existing pages whole up to 1.2x the page budget (3,000 tokens at the default 2,500; new pages keep 1.0x), and writes `docs/symbol_map.json` plus `docs/symbol_moves.json` (listing moved-out symbols on their old pages and letting the static site jump old `#anchor` links in one hop). `cbe host verify` checks `earlier_pages_reachable` (every page address from the earlier run stays reachable) and `moved_symbols_reachable` (every moved symbol points to an existing page and heading).
+An `--update` run carries the earlier run's `docs/slug_map.json`, `docs/redirects.json` and `docs/symbol_map.json` into `host/earlier_docs.json`, with the list of pages the reading site of every earlier run has, keeps existing pages whole up to 1.2x the page budget (3,000 tokens at the default 2,500; new pages keep 1.0x), and writes `docs/symbol_map.json` plus `docs/symbol_moves.json` (listing moved-out symbols on their old pages and letting the static site jump old `#anchor` links in one hop). `cbe host verify` checks `earlier_pages_reachable` (every page address from the earlier run stays reachable) and `moved_symbols_reachable` (every moved symbol points to an existing page and heading). `pages_respect_budget` takes a page over the budget only with a reason CBE gives; `grown_within_band` (up to 1.2x) and `moved_symbols_listed` count on a run that updates another one only.
 
 `cbe host status --run-dir /absolute/path/to/run` prints every task's state, attempts, timing, output and the next action.
 
