@@ -41,7 +41,7 @@ def test_a_graph_from_the_built_in_parser_is_said_on_stderr(tmp_path: Path, monk
     repo, graph = tmp_path / "repo", tmp_path / "graph.json"
     repo.mkdir()
     (repo / "jobs.py").write_text("def one():\n    return two()\n\n\ndef two():\n    return 2\n", encoding="utf-8")
-    for command in (["graph", "build", str(repo), "--output", str(graph), "--backend", backend],
+    for command in (["graph", "build", str(repo), "--output", str(graph), "--backend", backend, "--no-overlay"],
                     ["host", "plan", str(repo), "--graph", str(graph), "--run-dir", str(tmp_path / "run")]):
         assert cli.main(command) == 0
         out, err = capsys.readouterr()

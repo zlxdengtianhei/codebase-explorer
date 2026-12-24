@@ -303,7 +303,8 @@ def _write_summary(run_dir: Path, result: dict[str, Any], *, stopped: str | None
 def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
                graph_path: Path | None, build_tokens: int | None, build_facts: bool,
                update_from: Path | None, groups: str | None = None,
-               explain_tests: bool | None = None, exclude: list[str] | None = None) -> tuple[str, bool]:
+               explain_tests: bool | None = None, exclude: list[str] | None = None, overlay: str | None = None,
+               pyright_bin: Path | None = None) -> tuple[str, bool]:
     """Plan a new run, or resume one (re-reading the build page's or the build facts' inputs first
     when asked). Returns the run's review mode and whether it groups by folders and files.
 
@@ -314,14 +315,15 @@ def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: b
 
     _plan_or_resume(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
                     build_tokens=build_tokens, build_facts=build_facts, update_from=update_from, groups=groups,
-                    explain_tests=explain_tests, exclude=exclude)
+                    explain_tests=explain_tests, exclude=exclude, overlay=overlay, pyright_bin=pyright_bin)
     state = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))
     return state["review"], host_run.groups_by_files(state)
 
 
 def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
                     graph_path: Path | None, build_tokens: int | None, build_facts: bool,
-                    update_from: Path | None, groups: str | None, explain_tests: bool | None, exclude: list[str] | None) -> None:
+                    update_from: Path | None, groups: str | None, explain_tests: bool | None, exclude: list[str] | None,
+                    overlay: str | None, pyright_bin: Path | None) -> None:
     from cbe import host_run
 
     if resume:
@@ -342,7 +344,7 @@ def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resu
                   batch_target_tokens=settings.get("batch_target_tokens", batching.TARGET_TOKENS),
                   batch_max_tokens=settings.get("batch_max_tokens", batching.MAX_TOKENS),
                   update_from=update_from, build_facts_page=build_facts, groups=groups, explain_tests=explain_tests, exclude=exclude,
-                  say=host_run.run_report.stderr_line)
+                  overlay=overlay, pyright_bin=pyright_bin, say=host_run.run_report.stderr_line)
 
 
 def _after_passes(run_dir: Path, *, model: str, config: Path, timeout: int, jobs: int,
@@ -382,7 +384,8 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
              api_key_env: str | None = None, default_timeout: int = 360,
              build_tokens: int | None = None, update_from: Path | None = None,
              explain_depth: float | None = None, build_facts: bool = False,
-             groups: str | None = None, explain_tests: bool | None = None) -> dict[str, Any]:
+             groups: str | None = None, explain_tests: bool | None = None,
+             overlay: str | None = None, pyright_bin: Path | None = None) -> dict[str, Any]:
     """Script driver: the shared run state, with each task as one tool-free completion.
 
     ``build_tokens`` (or the config key ``build_page``: true or a token count) adds the
@@ -397,7 +400,8 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     before the call is spent), and a per-call token check that rejects answers
     whose reported input is under half the embedded source.
 
-    ``explain_depth`` adds a pass after the run (``_after_passes``); ``explain_tests`` (``host_run.plan``) starts one.
+    ``explain_depth`` adds a pass after the run (``_after_passes``); ``explain_tests``, ``overlay`` and
+    ``pyright_bin`` (``host_run.plan``) are for a new run.
     """
     from cbe import host_run
 
@@ -424,7 +428,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     started = time.monotonic()
     review, forms = _start_run(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
                                build_tokens=build_tokens, build_facts=build_facts, update_from=update_from, groups=groups,
-                               explain_tests=explain_tests, exclude=exclude)
+                               explain_tests=explain_tests, exclude=exclude, overlay=overlay, pyright_bin=pyright_bin)
     csv_path = run_dir / "calls.csv"
     stopped: str | None = None
     limit_streak, pause_until = 0, 0.0

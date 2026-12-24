@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from cbe import cli
+from cbe import cli, host_run
 from cbe.graph_backends import pyright_overlay
 from cbe.graph_backends.canonical_key import RawSymbol, assign_canonical_keys
 from cbe.graph_backends.pyright_overlay import PyrightOverlay
@@ -70,6 +70,7 @@ while True:
         time.sleep(60)
     if method == "initialize":
         root = params["rootUri"]
+        send({{"method": "window/logMessage", "params": {{"type": 3, "message": "Pyright language server 9.8.7 starting"}}}})
         send({{"id": 77, "method": "workspace/configuration", "params": {{"items": [{{"section": "python"}}]}}}})
         send({{"id": message["id"], "result": {{}}}})
     elif method == "textDocument/didOpen":
@@ -222,12 +223,12 @@ def test_build_applies_the_overlay(repo: Path, tmp_path: Path, server, capsys) -
         "run.py::method::ToxRunOutcome.assert_success"]
 
 
-def test_build_without_the_option_never_looks_for_pyright(repo: Path, tmp_path: Path, monkeypatch, capsys) -> None:
+def test_no_overlay_never_looks_for_pyright(repo: Path, tmp_path: Path, monkeypatch, capsys) -> None:
     def refuse(*_args, **_kwargs):
         raise AssertionError("pyright was looked for")
     monkeypatch.setattr(pyright_overlay, "find_pyright_bin", refuse)
-    code, printed, _, _ = _build(repo, tmp_path, capsys)
-    assert code == 0 and printed["backend"]["overlay_sources"] == []
+    code, printed, _, err = _build(repo, tmp_path, capsys, "--no-overlay")
+    assert (code, err, printed["backend"]["overlay_sources"]) == (0, "", [])
 
 
 @pytest.mark.parametrize("case, told", [("missing", "pyright-langserver was not found; install it with `npm install"),
@@ -357,7 +358,7 @@ def two_uses(tmp_path: Path) -> Path:
 
 def _with_answer(repo: Path, tmp_path: Path, server, capsys, stage: str, **how) -> tuple:
     """The graph without the overlay, then with a server that gives ``how`` as its answer at ``stage``."""
-    _, _, base, _ = _build(repo, tmp_path, capsys)
+    _, _, base, _ = _build(repo, tmp_path, capsys, "--no-overlay")
     place = {} if stage == "initialize" else _place((repo / "other.py").as_uri(), end={"line": 0, "character": 15})
     binary = server({"at": stage, "place": place, "child": 1, **how})
     code, printed, graph, err = _build(repo, tmp_path, capsys, "--overlay", "pyright", "--pyright-bin", str(binary))
@@ -569,6 +570,111 @@ def test_a_call_and_a_type_annotation_of_one_class_are_two_relations(repo, serve
 
 
 def test_without_the_overlay_every_edge_says_it_is_by_name(repo, tmp_path, capsys) -> None:
-    _, _, graph, _ = _build(repo, tmp_path, capsys)
+    _, _, graph, _ = _build(repo, tmp_path, capsys, "--no-overlay")
     assert graph["edges"] and {e["verification"] for e in graph["edges"]} == {"name"}
     assert all(e["lines"] == [e["line"]] for e in graph["edges"] if e.get("line"))
+
+
+# ---- auto: on by default, within limits, and every time it does not run it says why
+def _auto(repo: Path, tmp_path: Path, capsys, binary: Path, *more: str) -> tuple:
+    _, _, base, _ = _build(repo, tmp_path, capsys, "--no-overlay")
+    code, printed, graph, err = _build(repo, tmp_path, capsys, "--pyright-bin", str(binary), *more)
+    return base, code, graph, err
+
+
+def test_auto_is_the_default_and_the_graph_says_which_version_ran(repo, tmp_path, server, capsys) -> None:
+    base, code, graph, err = _auto(repo, tmp_path, capsys, server(RUN))
+    assert (code, err, graph["backend"]["overlay_versions"]) == (0, "", {"pyright": "9.8.7"})
+    assert graph["provenance"]["fingerprint"] != base["provenance"]["fingerprint"]
+    _, _, asked, _ = _build(repo, tmp_path, capsys, "--overlay", "pyright", "--pyright-bin", str(tmp_path / "server/pyright-langserver"))
+    assert asked["edges"] == graph["edges"] and asked["provenance"]["fingerprint"] == graph["provenance"]["fingerprint"]
+
+
+@pytest.mark.parametrize("case, told", [
+    ("no python", "0 of the 1 files in the graph are Python"), ("no tool", "pyright-langserver was not found"),
+    ("too many", "4 places to ask, limit 1 (about 0 min)"), ("too long", "pyright-langserver was not done after 1 s"),
+    ("dies", "pyright-langserver stopped early")])
+def test_auto_that_does_not_run_says_why_and_leaves_the_base_graph(repo, tmp_path, server, short, monkeypatch, capsys, case, told) -> None:
+    how = {"too long": {"at": "textDocument/definition", "child": 1, "stubborn": 1}, "dies": {"die": 1}}.get(case, {})
+    binary = server(how)
+    if case == "no python":
+        for path in repo.iterdir():
+            path.unlink()
+        (repo / "a.js").write_text("function a() {}\nfunction b() { a(); }\n", encoding="utf-8")
+    elif case == "no tool":
+        binary = tmp_path / "nowhere"
+    elif case == "too many":
+        monkeypatch.setattr(pyright_overlay, "AUTO_PLACES", 1)
+    elif case == "too long":
+        monkeypatch.setattr(pyright_overlay, "SILENCE_LIMIT", 60)
+        monkeypatch.setattr(pyright_overlay, "AUTO_SECONDS", 1)
+    base, code, graph, err = _auto(repo, tmp_path, capsys, binary)
+    assert err.startswith("cbe: note: names were not resolved by type: " + told) and err.count("\n") == 1
+    assert "--overlay pyright" in err and "--no-overlay" in err
+    assert code == 0 and graph["nodes"] and (graph["nodes"], graph["edges"]) == (base["nodes"], base["edges"])
+    assert graph["backend"] == base["backend"] and graph["provenance"]["fingerprint"] == base["provenance"]["fingerprint"]
+    assert len(short) == (case in ("too long", "dies")) and all(_gone(process.pid) for process in short)
+    if case == "too long":
+        assert all(map(_gone, json.loads((binary.parent / "pids").read_text())))
+
+
+def test_a_server_that_keeps_talking_does_not_outlast_the_limit_in_all(repo, server, short, monkeypatch) -> None:
+    monkeypatch.setattr(pyright_overlay, "AUTO_SECONDS", 1)
+    chatter = pyright_overlay.queue.Queue.get
+
+    def get(self, *args, **kwargs):
+        if kwargs.get("timeout") is None:
+            return chatter(self, *args, **kwargs)
+        time.sleep(0.01)
+        return {"jsonrpc": "2.0", "method": "window/logMessage", "params": {"message": "still here"}}
+    monkeypatch.setattr(pyright_overlay.queue.Queue, "get", get)
+    began = time.monotonic()
+    with pytest.raises(GraphBackendError, match="not done after 1 s"):
+        PyrightOverlay(server(RUN)).automatic(_base(repo), repo)
+    assert time.monotonic() - began < 5 and _gone(short[0].pid)
+
+
+def test_asked_for_by_name_the_limits_do_not_hold(repo, tmp_path, server, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(pyright_overlay, "AUTO_PLACES", 0)
+    monkeypatch.setattr(pyright_overlay, "AUTO_SECONDS", 0)
+    _, code, graph, err = _auto(repo, tmp_path, capsys, server(RUN), "--overlay", "pyright")
+    assert (code, err, graph["backend"]["overlay_sources"]) == (0, "", ["pyright"])
+
+
+def test_the_names_to_ask_about_are_those_another_file_defines(repo) -> None:
+    """Counted once for all files; the set of each file is the one it had when each was counted anew."""
+    (repo / "again.py").write_text(FILES["app.py"], encoding="utf-8")
+    symbols = pyright_overlay._Symbols(_base(repo), repo)
+    symbols.files_of["Flask"].add("again.py")
+    symbols = pyright_overlay._Symbols(_base(repo), repo)
+    for path, source in symbols.text.items():
+        elsewhere = {name for name, files in symbols.files_of.items() if files - {path}}
+        assert elsewhere == symbols.files_of.keys() - symbols.only_in.get(path, set())
+        assert (pyright_overlay._sites(source, symbols.files_of.keys(), symbols.only_in.get(path, ()))
+                == pyright_overlay._sites(source, elsewhere, ()))
+
+
+# ---- a plan with a graph
+def _plan(repo: Path, tmp_path: Path, graph: dict, capsys, *more: str) -> tuple[dict, str, Path]:
+    given, run = tmp_path / "given.json", tmp_path / f"run{len(list(tmp_path.iterdir()))}"
+    given.write_text(json.dumps(graph), encoding="utf-8")
+    assert cli.main(["host", "plan", str(repo), "--graph", str(given), "--run-dir", str(run), *more]) == 0
+    return json.loads((run / "context.json").read_text())["graph"], capsys.readouterr().err, run
+
+
+def test_a_plan_refines_a_graph_from_before_auto_and_respects_a_choice(repo, tmp_path, server, capsys) -> None:
+    binary = str(server(RUN))
+    _, _, chosen, _ = _build(repo, tmp_path, capsys, "--no-overlay")
+    _, _, precise, _ = _build(repo, tmp_path, capsys, "--pyright-bin", binary)
+    old = json.loads(json.dumps(chosen))
+    del old["provenance"]["overlays_asked"]
+    refined, _, run = _plan(repo, tmp_path, old, capsys, "--pyright-bin", binary)
+    assert (refined["nodes"], refined["edges"], refined["quality"]) == (precise["nodes"], precise["edges"], precise["quality"])
+    assert refined["provenance"]["fingerprint"] == precise["provenance"]["fingerprint"]
+    host_run.resume(run, graph_path=tmp_path / "given.json")  # the same file as before is the same graph
+    assert _plan(repo, tmp_path, chosen, capsys, "--pyright-bin", binary)[0] == chosen
+    assert _plan(repo, tmp_path, old, capsys, "--pyright-bin", binary, "--no-overlay")[0] == old
+    assert _plan(repo, tmp_path, chosen, capsys, "--pyright-bin", binary, "--overlay", "pyright")[0]["edges"] == precise["edges"]
+    assert _plan(repo, tmp_path, precise, capsys, "--pyright-bin", binary, "--overlay", "pyright")[0] == precise
+    kept, err, _ = _plan(repo, tmp_path, old, capsys, "--pyright-bin", str(tmp_path / "nowhere"))
+    assert kept["edges"] == old["edges"] and "cbe: note: names were not resolved by type: pyright-langserver was not found" in err

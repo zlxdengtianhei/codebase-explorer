@@ -54,8 +54,8 @@ from cbe import (batching, build_facts, build_page, carry_over, checks, detail_a
 from cbe import __version__
 from cbe.detail_answers import DETAIL_KINDS
 from cbe.grammars import ContextError
-from cbe.graph import read_graph_quality
-from cbe.graph_backends.registry import fallback_warning
+from cbe.graph import read_graph_quality, refine_graph
+from cbe.graph_backends.registry import fallback_warning, overlay_warnings
 from cbe.run_records import (FALLBACK_CODES, RUN_VERSION_ERROR, HostRunError, RunState, detail_units, done_modules,
                              epoch, indexed_tests, log_event, module_output, module_task, new_task, read_accepted, read_files,
                              repo_name,
@@ -84,15 +84,22 @@ def context_digest(context: dict[str, Any]) -> str:
 
 
 def _build_context(repo: Path, paths: list[str],
-                   graph_path: Path | None = None) -> dict[str, Any]:
+                   graph_path: Path | None = None, overlay: str | None = None, pyright_bin: Path | None = None,
+                   say: Callable[[str], None] | None = None) -> dict[str, Any]:
     """Freeze the source context once through the packaged product module.
 
     ``cbe.source_context`` is a required product module; there is no second
     context implementation. A graph path is validated against the frozen
-    source by ``build_context``.
+    source by ``build_context``. ``graph_given``: the digest of a graph the overlay changed.
     """
     try:
         context = source_context.build_context(repo, paths, graph_path=graph_path)
+        if (given := context.get("graph")) and overlay not in (None, "none"):
+            context["graph"] = refine_graph(repo, given, [overlay], pyright_bin=pyright_bin)
+            if context["graph"] is not given:
+                context["graph_given"] = context_digest(given)
+                for line in overlay_warnings(context["graph"]) if say else ():
+                    say(line)
     except Exception as exc:  # noqa: BLE001 - surface a locatable context/graph failure
         raise HostRunError(f"source context build failed: {exc}") from exc
     if warning := fallback_warning(context.get("graph")):
@@ -361,7 +368,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
          batch_max_tokens: int = batching.MAX_TOKENS, build_tokens: int | None = None,
          update_from: Path | None = None, build_facts_page: bool = False,
          groups: str | None = None, explain_tests: bool | None = None, exclude: list[str] | None = None,
-         say: Callable[[str], None] | None = None) -> dict[str, Any]:
+         say: Callable[[str], None] | None = None, overlay: str | None = None,
+         pyright_bin: Path | None = None) -> dict[str, Any]:
     """Freeze the source and plan the tasks. ``build_tokens`` (off when None) also freezes the
     README, docs and build manifests within that many tokens and queues the ``build`` task.
 
@@ -371,7 +379,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     Test code (``cbe.tested``) is indexed and linked to the code it reaches, not read by a model.
     ``explain_tests`` reads and explains it like other code; ``None`` does so for an update of a run that did.
     A repository that is all tests is always explained. ``say`` is told what is left out before a model is paid.
-    ``exclude`` holds glob patterns of files to leave out; ``None`` takes those of the run an update starts from."""
+    ``exclude`` holds glob patterns of files to leave out; ``None`` takes those of the run an update starts from.
+    ``overlay`` (``auto`` or ``pyright``) refines a graph that was built without one (``graph.refine_graph``)."""
     repo = repo.resolve()
     if not repo.is_dir():
         raise HostRunError("repository root is not a directory")
@@ -383,7 +392,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
     exclude = _earlier(update_from).get("exclude") or [] if exclude is None else exclude
     files = batching.scan(repo, exclude)
     selected = [item.path for item in files]
-    context = _build_context(repo, selected, graph_path=graph_path)
+    context = _build_context(repo, selected, graph_path=graph_path, overlay=overlay, pyright_bin=pyright_bin, say=say)
     symbols.ensure_chunk_coverage(context, repo, selected)
     graph_snapshot = None
     if isinstance(context.get("graph"), dict):
@@ -419,7 +428,8 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         "review": review, "jobs": jobs, "created_at": utc_now(), "updated_at": utc_now(), "status": "running",
         "context": {"schema": context.get("schema"),
                     "graph_present": bool(context.get("graph")),
-                    "graph_digest": context_digest(context["graph"]) if context.get("graph") else None},
+                    "graph_digest": context_digest(context["graph"]) if context.get("graph") else None,
+                    **({"graph_given": given} if (given := context.pop("graph_given", None)) else {})},
         "inventory": inventory, "exclude": exclude, "files_left_out": batching.left_out(repo, exclude),
         "files": [{"path": item.path, "tokens": item.tokens, "digest": item.digest,
                    **({"test_tokens": test_tokens[item.path]} if item.path in test_tokens else {})} for item in files],
@@ -1094,7 +1104,7 @@ def resume(run_dir: Path, *, owner: str | None = None, retry_failed: bool = True
                 provided = json.loads(Path(graph_path).read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise HostRunError(f"cannot read the --graph passed on resume: {exc}") from exc
-            if context_digest(provided) != frozen.get("graph_digest"):
+            if context_digest(provided) not in (frozen.get("graph_digest"), frozen.get("graph_given")):
                 raise HostRunError("the --graph passed on resume differs from the frozen graph; "
                                    "start a new plan to change the graph")
         if owner:

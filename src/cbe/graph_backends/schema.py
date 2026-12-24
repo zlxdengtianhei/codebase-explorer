@@ -253,6 +253,7 @@ class GraphSnapshot:
     unresolved_refs: list[dict[str, Any]] = field(default_factory=list)
     diagnostics: list[dict[str, Any]] = field(default_factory=list)
     overlay_sources: list[str] = field(default_factory=list)
+    overlay_versions: dict[str, str] = field(default_factory=dict)
     schema: str = SCHEMA_GRAPH_V2
 
     def neighbors(
@@ -282,6 +283,7 @@ class GraphSnapshot:
                 "version": self.backend_version,
                 "components": [{"name": self.backend_name, "version": self.backend_version, "status": "resolved"}],
                 "overlay_sources": list(self.overlay_sources),
+                **({"overlay_versions": dict(self.overlay_versions)} if self.overlay_versions else {}),
             },
             "repo_root": self.repo_root,
             "files": dict(sorted(self.files.items())),
@@ -316,6 +318,7 @@ class GraphSnapshot:
             unresolved_refs=list(data.get("unresolved_refs") or []),
             diagnostics=list(data.get("diagnostics") or []),
             overlay_sources=list(backend.get("overlay_sources") or []),
+            overlay_versions=dict(backend.get("overlay_versions") or {}),
             schema=str(data.get("schema") or SCHEMA_GRAPH_V2),
         )
 
@@ -348,7 +351,9 @@ class GraphBackend(Protocol):
 
 @runtime_checkable
 class GraphOverlayBackend(Protocol):
-    """Optional Tier-2 semantic overlay protocol (e.g. future SCIP enrichment)."""
+    """Optional Tier-2 semantic overlay protocol (e.g. future SCIP enrichment). An overlay that costs much has a
+    method ``automatic`` too, with the arguments of ``overlay``: it is what ``auto`` runs, and it raises
+    ``GraphBackendError`` where it would take too long or has nothing to do."""
 
     name: str
 

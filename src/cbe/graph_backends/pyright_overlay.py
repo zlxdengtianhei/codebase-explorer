@@ -14,6 +14,7 @@ import ast
 import contextlib
 import itertools
 import json
+import math
 import os
 import queue
 import re
@@ -24,7 +25,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -41,6 +44,9 @@ INSTALL_HINT = ("install it with `npm install -g pyright` (needs Node.js), or gi
 SILENCE_LIMIT = 120
 #: Seconds the server gets to end by itself, and then to end when told to, before it is killed.
 CLOSE_LIMIT = 5
+#: What ``--overlay auto`` may cost: names to ask about, and seconds in all. Measured on five repositories of
+#: 7,000 to 301,000 places, the layer took about 8 s and 1 s more for every thousand.
+AUTO_PLACES, AUTO_SECONDS = 100_000, 180
 _IMPORTS = frozenset({"import_statement", "import_from_statement", "future_import_statement"})
 _NAMED = frozenset({"function_definition", "class_definition", "keyword_argument", "default_parameter",
                     "typed_default_parameter"})
@@ -92,9 +98,14 @@ def _edge_kind(node: Any) -> tuple[str, Any]:
     return "references", top
 
 
-def _sites(source: bytes, wanted: set[str]) -> list[_Site]:
-    """Every use, outside import statements, of a wanted name or of an alias imported for one."""
-    lines, found, wanted = source.split(b"\n"), [], set(wanted)
+def _sites(source: bytes, defined: Collection[str], only_here: Collection[str]) -> list[_Site]:
+    """Every use, outside import statements, of a name that another file defines or of an alias imported for one.
+    ``defined`` holds the names of all files, ``only_here`` those that no other file defines."""
+    lines, found, aliases = source.split(b"\n"), [], set()
+
+    def wanted(name: str) -> bool:
+        return name in aliases or name in defined and name not in only_here
+
     stack = [grammars.load_parser(grammars.grammar_for_path("a.py")).parse(source).root_node]
     while stack:
         node = stack.pop()
@@ -102,8 +113,8 @@ def _sites(source: bytes, wanted: set[str]) -> list[_Site]:
             for item in node.named_children:
                 if item.type == "aliased_import":
                     name, alias = (item.child_by_field_name(field).text.decode() for field in ("name", "alias"))
-                    if name.rsplit(".", 1)[-1] in wanted:
-                        wanted.add(alias)
+                    if wanted(name.rsplit(".", 1)[-1]):
+                        aliases.add(alias)
         elif node.type == "identifier":
             if not (node.parent.type in _NAMED and node.parent.child_by_field_name("name") == node):
                 found.append(node)
@@ -111,7 +122,7 @@ def _sites(source: bytes, wanted: set[str]) -> list[_Site]:
             stack.extend(node.named_children)
     sites = []
     for node in found:
-        if (name := node.text.decode()) in wanted:
+        if wanted(name := node.text.decode()):
             row, column = node.start_point
             kind, top = _edge_kind(node)
             before = lines[row][:column].decode("utf-8", "replace")
@@ -174,7 +185,8 @@ class _Server:
     """A language server on stdio. One thread writes and one reads, so the calling thread never waits longer
     than ``SILENCE_LIMIT``. Whatever ends the work, ``close`` leaves no process behind."""
 
-    def __init__(self, binary: Path, root: Path, scratch: Path):
+    def __init__(self, binary: Path, root: Path, scratch: Path, deadline: float = math.inf):
+        self.version, self._deadline = "", deadline
         (scratch / "site").mkdir()
         (scratch / "site" / "builtins.py").touch()
         interpreter = scratch / "python"
@@ -239,7 +251,9 @@ class _Server:
             self.send(id=number, method=method, params=params)
         waiting, results = {number for number, _ in asked}, {}
         while waiting:
-            message = self._inbox.get(timeout=SILENCE_LIMIT)
+            if (left := self._deadline - time.monotonic()) <= 0:
+                raise queue.Empty
+            message = self._inbox.get(timeout=min(SILENCE_LIMIT, left))
             if message is None:
                 raise EOFError
             if isinstance(message, Exception):
@@ -250,6 +264,8 @@ class _Server:
                                                  else {} for item in items])
                 case {"method": _, "id": number}:  # a request that needs no real answer
                     self.send(id=number, result=None)
+                case {"method": "window/logMessage", "params": {"message": str(text)}} if not self.version:
+                    self.version = found[1] if (found := re.search(r"language server (\d\S*)", text)) else ""
                 case {"method": _}:
                     pass
                 case {"id": number, "result": found} if number in waiting:
@@ -306,6 +322,10 @@ class _Symbols:
                     self.files_of[node.name].add(node.rel_path)
         self.text = {path: (root / path).read_bytes() for path in self.by_file  # a backend may follow links out
                      if (root / path).is_file() and (root / path).resolve().is_relative_to(root)}
+        self.only_in: dict[str, set[str]] = defaultdict(set)  # a file -> the names that no other file defines
+        for name, files in self.files_of.items():
+            if len(files) == 1:
+                self.only_in[next(iter(files))].add(name)
         self.lines = {path: source.split(b"\n") for path, source in self.text.items()}
         self._paths = {unquote((root / path).as_uri()): path for path in self.text}  # servers quote differently
 
@@ -479,24 +499,46 @@ class PyrightOverlay:
         return self.unavailable_reason() is None
 
     def overlay(self, snapshot: GraphSnapshot, repo_root: Path) -> GraphSnapshot:
-        root = Path(repo_root).resolve()
-        symbols = _Symbols(snapshot, root)
-        places = {}
+        return self._resolved(snapshot, repo_root)
+
+    def automatic(self, snapshot: GraphSnapshot, repo_root: Path) -> GraphSnapshot:
+        """``overlay`` where it has something to do and stays within ``AUTO_PLACES`` and ``AUTO_SECONDS``."""
+        if not any(node.language == "python" for node in snapshot.nodes.values()):
+            raise GraphBackendError(f"0 of the {len(snapshot.files):,} files in the graph are Python", backend=self.name)
+        if reason := self.unavailable_reason():
+            raise GraphBackendError(reason, backend=self.name)
+        return self._resolved(snapshot, repo_root, AUTO_PLACES, AUTO_SECONDS)
+
+    def _places(self, symbols: _Symbols, most: float, deadline: float) -> dict[str, list[_Site]]:
+        places, count = {}, 0
         for path, source in sorted(symbols.text.items()):
-            if sites := _sites(source, {name for name, files in symbols.files_of.items() if files - {path}}):
+            if time.monotonic() >= deadline:
+                raise queue.Empty
+            if sites := _sites(source, symbols.files_of.keys(), symbols.only_in.get(path, ())):
                 places[path] = sites
-        if not places:
-            return snapshot
+                count += len(sites)
+        if count > most:
+            raise GraphBackendError(f"{count:,} places to ask, limit {most:,} (about {round((8 + count / 1000) / 60)} min)",
+                                    backend=self.name)
+        return places
+
+    def _resolved(self, snapshot: GraphSnapshot, repo_root: Path, most: float = math.inf,
+                  seconds: float = math.inf) -> GraphSnapshot:
+        root, deadline = Path(repo_root).resolve(), time.monotonic() + seconds
+        symbols, server = _Symbols(snapshot, root), None
         with tempfile.TemporaryDirectory(prefix="cbe-pyright-") as scratch:
-            server = None
             try:
-                server = _Server(find_pyright_bin(self._explicit_bin), root, Path(scratch))
+                if not (places := self._places(symbols, most, deadline)):
+                    return snapshot
+                server = _Server(find_pyright_bin(self._explicit_bin), root, Path(scratch), deadline)
                 answers = _resolve(server, symbols, places)
             except (OSError, EOFError, queue.Empty) as exc:
-                why = (f"gave no answer for {SILENCE_LIMIT} s" if isinstance(exc, queue.Empty)
-                       else f"stopped early ({str(exc) or 'its output ended'})")
+                why = (f"stopped early ({str(exc) or 'its output ended'})" if not isinstance(exc, queue.Empty)
+                       else f"gave no answer for {SILENCE_LIMIT} s" if time.monotonic() < deadline
+                       else f"was not done after {seconds:.0f} s, the limit in all")
                 raise GraphBackendError(f"pyright-langserver {why}", backend=self.name) from exc
             finally:
                 if server is not None:
                     server.close()
-        return _merge(snapshot, symbols, answers)
+        return replace(_merge(snapshot, symbols, answers), overlay_versions={**snapshot.overlay_versions,
+                                                                             self.name: server.version or "unknown"})

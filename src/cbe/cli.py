@@ -41,6 +41,16 @@ def _exclude_option(parser: argparse.ArgumentParser) -> None:
                              "given its own")
 
 
+def _overlay_options(parser: argparse.ArgumentParser, what: str) -> None:
+    parser.add_argument("--overlay", choices=("auto", "pyright", "none"), default="auto",
+                        help=f"{what}: resolve names in Python files by type. auto (default): where pyright-langserver "
+                             "is installed and the repository is not too large; pyright: whatever the size")
+    parser.add_argument("--no-overlay", action="store_const", const="none", dest="overlay",
+                        help="leave the graph as its backend made it")
+    parser.add_argument("--pyright-bin", type=_abs, default=None,
+                        help="explicit path to the pyright-langserver binary")
+
+
 def _build_facts_option(parser: argparse.ArgumentParser, *, on_resume: bool = False) -> None:
     parser.add_argument("--build-facts", action="store_true",
                         help="write docs/BUILD.md from facts the program reads in build manifests, packaging, "
@@ -187,6 +197,7 @@ def _host_parsers(sub) -> argparse.ArgumentParser:
     _build_facts_option(host_plan)
     _explain_tests_option(host_plan)
     _exclude_option(host_plan)
+    _overlay_options(host_plan, "refine a --graph that was built before this option was the default")
     for name, text in (("next", "Lease ready tasks up to the concurrency limit and write their instruction files"),
                        ("submit", f"Check one subagent result: detail (module/repair) allows {DETAIL_MAX_ATTEMPTS} answers, "
                                   f"others {MAX_ATTEMPTS}; a detail re-ask lists only the gaps and the last detail answer "
@@ -312,6 +323,7 @@ def build_parser() -> argparse.ArgumentParser:
     _build_facts_option(generate_p, on_resume=True)
     _explain_tests_option(generate_p)
     _exclude_option(generate_p)
+    _overlay_options(generate_p, "refine a --graph that was built before this option was the default")
     generate_p.add_argument("--groups", choices=("layers", "files"), default=None,
                             help="files: pages follow the repository's folders and files (a big folder is a "
                                  "section, a big file a page with its classes as headings) and the model writes "
@@ -360,11 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
                              help="explicit path to the codegraph binary")
     graph_build.add_argument("--cbm-bin", type=_abs, default=None,
                              help="explicit path to the codebase-memory-mcp binary")
-    graph_build.add_argument("--overlay", action="append", choices=("pyright",), default=None,
-                             help="refine the graph: pyright resolves names in Python files by type (needs "
-                                  "pyright-langserver; off by default)")
-    graph_build.add_argument("--pyright-bin", type=_abs, default=None,
-                             help="explicit path to the pyright-langserver binary")
+    _overlay_options(graph_build, "refine the graph")
     graph_build.add_argument("--full", action="store_true",
                              help="force full re-index instead of incremental sync")
     graph_build.add_argument("--timeout", type=int, default=300)
@@ -437,7 +445,8 @@ def _host(args: argparse.Namespace):
         return host_run.plan(args.repo, args.run_dir, review=args.review, jobs=args.jobs, host=args.host,
                              graph_path=args.graph, build_tokens=args.build_page, update_from=args.update,
                              build_facts_page=_facts_wanted(args), explain_tests=args.explain_tests,
-                             exclude=args.exclude, say=host_run.run_report.stderr_line)
+                             exclude=args.exclude, overlay=args.overlay, pyright_bin=args.pyright_bin,
+                             say=host_run.run_report.stderr_line)
     if command == "update-graph":
         return host_run.update_graph(args.run_dir, args.graph)
     run_dir = args.run_dir or (host_run.latest_run(args.repo) if args.repo else None)
@@ -514,7 +523,7 @@ def _graph(args: argparse.Namespace) -> tuple[dict, int]:
                 timeout=args.timeout,
                 codegraph_bin=args.codegraph_bin,
                 cbm_bin=args.cbm_bin,
-                overlays=args.overlay,
+                overlays=[] if args.overlay == "none" else [args.overlay],
                 pyright_bin=args.pyright_bin,
             )
         except GraphError as exc:
@@ -525,7 +534,7 @@ def _graph(args: argparse.Namespace) -> tuple[dict, int]:
         if warning := fallback_warning(graph):
             print(warning, file=sys.stderr)
         for warning in overlay_warnings(graph):
-            print(warning, file=sys.stderr)
+            print(f"cbe: {warning}", file=sys.stderr)
         failures = [d["message"] for d in graph["diagnostics"]
                     if d.get("code") in BACKEND_FAILURE_CODES]
         failures += [f"{c.get('language')}/{c.get('graph')}: {c.get('status')}"
@@ -654,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
                              api_base_url=args.base_url, api_key_env=args.api_key_env, update_from=args.update,
                              explain_depth=args.explain_depth,
                              build_facts=_facts_wanted(args), groups=args.groups, explain_tests=args.explain_tests,
-                             exclude=args.exclude)
+                             exclude=args.exclude, overlay=args.overlay, pyright_bin=args.pyright_bin)
             print(json.dumps(value, ensure_ascii=False, indent=2))
             # 3 means docs were rendered but some tasks are still pending.
             return 0 if value.get("status") == "complete" else 3

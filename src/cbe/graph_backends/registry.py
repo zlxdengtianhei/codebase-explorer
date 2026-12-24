@@ -5,8 +5,8 @@ Default order:
 2. ``cbm`` (``DeusData/codebase-memory-mcp v0.12.1+``) — hot-standby engine
 3. ``ast`` (``TreeSitterFallbackBackend``) — lightweight fallback
 
-Overlays (Tier 2) refine the graph of whichever backend ran, and only when asked for by name:
-``pyright`` (``PyrightOverlay``) resolves the names used in Python files.
+Overlays (Tier 2) refine the graph of whichever backend ran, when asked for by name or, within their
+own limits, by ``auto``: ``pyright`` (``PyrightOverlay``) resolves the names used in Python files.
 """
 
 from __future__ import annotations
@@ -30,9 +30,11 @@ def fallback_warning(graph: dict[str, Any] | None) -> str | None:
 
 
 def overlay_warnings(graph: dict[str, Any]) -> list[str]:
-    """One stderr line per overlay that was asked for and is not in the graph."""
-    return [f"cbe: warning: {row['message']}" for row in graph.get("diagnostics") or []
-            if row.get("code") in ("overlay_unavailable", "overlay_failed")]
+    """One stderr line, after ``cbe: ``, per overlay that is not in the graph: a warning if it was asked for by
+    name, a note if ``auto`` left it out."""
+    kinds = {"overlay_unavailable": "warning", "overlay_failed": "warning", "overlay_left_out": "note"}
+    return [f"{kinds[row['code']]}: {row['message']}" for row in graph.get("diagnostics") or []
+            if row.get("code") in kinds]
 
 
 def _overlay_problem(overlay: GraphOverlayBackend | None) -> str | None:
@@ -124,12 +126,28 @@ class GraphBackendRegistry:
                 "code": "fallback_backend_used",
                 "message": "external codegraph/cbm binaries not found; used tree-sitter fallback backend",
             })
-        for overlay_name in overlays or []:
+        return self.apply_overlays(snapshot, Path(repo_root), overlays or [])
+
+    def apply_overlays(self, snapshot: GraphSnapshot, repo_root: Path, overlays: list[str]) -> GraphSnapshot:
+        """The graph after each named overlay; ``auto`` is every overlay that has limits of its own. One that
+        cannot run, or stops, leaves the graph as it was and a diagnostic that says why."""
+        if "auto" in overlays:
+            for name, overlay in sorted(self._overlays.items()):
+                if name in overlays or not hasattr(overlay, "automatic"):
+                    continue
+                try:
+                    snapshot = overlay.automatic(snapshot, repo_root)
+                    snapshot.overlay_sources.append(name)
+                except GraphBackendError as exc:
+                    snapshot.diagnostics.append({"path": None, "code": "overlay_left_out", "message":
+                        f"names were not resolved by type: {exc} (--overlay {name} asks for it without limits, "
+                        "--no-overlay turns it off)"})
+        for overlay_name in (name for name in overlays if name != "auto"):
             overlay = self._overlays.get(overlay_name)
             code, reason = "overlay_unavailable", _overlay_problem(overlay)
             if reason is None:
                 try:
-                    snapshot = overlay.overlay(snapshot, Path(repo_root))
+                    snapshot = overlay.overlay(snapshot, repo_root)
                 except GraphBackendError as exc:
                     code, reason = "overlay_failed", str(exc)
             if reason is not None:

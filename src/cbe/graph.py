@@ -475,16 +475,19 @@ def build_snapshot(
         raise GraphError(str(exc)) from exc
 
 
-def _fingerprint(manifest: list[dict], config_manifest: list[dict], components: list[dict]) -> str:
+def _fingerprint(manifest: list[dict], config_manifest: list[dict], components: list[dict],
+                 overlays: dict[str, str]) -> str:
+    """``overlays``: name to version of those in the graph; a graph without one keeps the fingerprint it had."""
     payload = json.dumps(
-        {"manifest": manifest, "config": config_manifest, "components": components},
+        {"manifest": manifest, "config": config_manifest, "components": components,
+         **({"overlays": overlays} if overlays else {})},
         sort_keys=True,
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 
 def _graph_document(repo_path: Path, suffix_map: dict[str, str], manifest: list[dict], config_manifest: list,
-                    requested: list[str], *, name: str, version: str, status: str, overlay_sources: list,
+                    requested: list[str], *, name: str, version: str, status: str, overlays: dict[str, str], overlays_asked: list,
                     nodes: list[dict], edges: list[dict], unresolved_refs: list,
                     diagnostics: list[dict]) -> dict[str, Any]:
     """The cbe-graph document of one backend run, ``resolved`` or ``failed``; its provenance records
@@ -497,15 +500,16 @@ def _graph_document(repo_path: Path, suffix_map: dict[str, str], manifest: list[
         "source_manifest_scope": "registered_sources",
         "analyzed_languages": requested,
         "backend_components": components,
-        "overlay_sources": overlay_sources,
+        "overlay_sources": sorted(overlays),
+        "overlays_asked": overlays_asked,
         "analyzed_at": datetime.now(timezone.utc).isoformat(),
-        "fingerprint": _fingerprint(manifest, config_manifest, components),
+        "fingerprint": _fingerprint(manifest, config_manifest, components, overlays),
     }
     return {
         "schema": SCHEMA_GRAPH,
         "source_manifest": manifest,
         "backend": {"name": name, "version": version, "components": components,
-                    "overlay_sources": list(overlay_sources)},
+                    "overlay_sources": sorted(overlays), "overlay_versions": overlays},
         "provenance": provenance,
         "nodes": nodes,
         "edges": edges,
@@ -515,6 +519,34 @@ def _graph_document(repo_path: Path, suffix_map: dict[str, str], manifest: list[
         "diagnostics": diagnostics,
         "non_call_sites": {},
     }
+
+
+def _overlays_of(snapshot: GraphSnapshot) -> dict[str, str]:
+    return {name: snapshot.overlay_versions.get(name, "unknown") for name in sorted(snapshot.overlay_sources)}
+
+
+def refine_graph(repo: Path, graph: dict[str, Any], overlays: list[str], *,
+                 pyright_bin: str | Path | None = None) -> dict[str, Any]:
+    """``graph``, which matches the source in ``repo``, after ``overlays``; the same object if there is nothing to do:
+    it has one already, or ``auto`` meets a graph whose maker chose (``overlays_asked``) or of another format."""
+    provenance, backend = graph.get("provenance") or {}, graph.get("backend") or {}
+    readable = all("relation" in edge for edge in graph.get("edges") or [])
+    if not overlays or backend.get("overlay_sources") or (
+            overlays == ["auto"] and ("overlays_asked" in provenance or not readable or not graph.get("nodes"))):
+        return graph
+    if not readable:
+        raise GraphError("the graph was made by another version of cbe; build it again to use an overlay")
+    snapshot = default_registry(pyright_bin=pyright_bin).apply_overlays(GraphSnapshot.from_dict(graph), Path(repo), overlays)
+    found = _overlays_of(snapshot)
+    refined = {**graph, "diagnostics": snapshot.diagnostics,
+               "provenance": {**provenance, "overlays_asked": overlays, "overlay_sources": sorted(found)}}
+    if found:
+        refined["edges"] = [edge.to_dict() for edge in snapshot.edges]
+        refined["backend"] = {**backend, "overlay_sources": sorted(found), "overlay_versions": found}
+        refined["provenance"]["fingerprint"] = _fingerprint(
+            graph.get("source_manifest") or [], provenance.get("config_manifest") or [], backend.get("components") or [], found)
+        refined["quality"] = graph_quality(refined, existing_paths=repository_files(Path(repo)))
+    return refined
 
 
 def _write_graph(graph: dict[str, Any], repo_path: Path, out_path: Path, files) -> dict[str, Any]:
@@ -573,7 +605,7 @@ def analyze_graph(
     except GraphError as exc:
         failed_graph = _graph_document(
             repo_path, suffix_map, manifest, config_manifest, requested, name=backend, version="unavailable",
-            status="failed", overlay_sources=[], nodes=[], edges=[], unresolved_refs=[],
+            status="failed", overlays={}, overlays_asked=overlays or [], nodes=[], edges=[], unresolved_refs=[],
             diagnostics=[{"path": None, "code": "no_backend_completed", "message": str(exc)},
                          {"path": None, "code": "backend_unavailable", "message": str(exc)}])
         failed_graph = _write_graph(failed_graph, repo_path, out_path, files)
@@ -602,7 +634,7 @@ def analyze_graph(
     ]
     graph = _graph_document(
         repo_path, suffix_map, manifest, config_manifest, requested, name=snapshot.backend_name,
-        version=snapshot.backend_version, status="resolved", overlay_sources=list(snapshot.overlay_sources),
+        version=snapshot.backend_version, status="resolved", overlays=_overlays_of(snapshot), overlays_asked=overlays or [],
         nodes=nodes, edges=edges, unresolved_refs=list(snapshot.unresolved_refs),
         diagnostics=list(snapshot.diagnostics))
     if not graph["provenance"]["source_stable"]:
@@ -790,6 +822,7 @@ __all__ = [
     "graph_state",
     "query_graph",
     "read_graph_quality",
+    "refine_graph",
     "repository_files",
     "validate_canonical_key",
     "validate_graph_provenance",
