@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Collection
 
 from cbe import batching, checks, layer_tree, old_addresses, symbols
 from cbe.run_records import HostRunError, partial_path, read_accepted, repo_name, state_dir, write_json
@@ -40,7 +40,7 @@ def _id_index(state: dict[str, Any], symbol_digests: dict[str, str]) -> dict[str
         for path in module["files"]:
             for symbol in symbols.read_symbols(state["inventory"][path]):
                 if keep is None or symbol["id"] in keep:
-                    index[symbol["id"]] = {"module": module["number"], "path": path,
+                    index[symbol["id"]] = {"module": module["number"], "path": path, "kind": symbol["kind"],
                                            "digest": symbol_digests.get(symbol["id"])}
     return index
 
@@ -76,6 +76,27 @@ def kept_pages(state: dict[str, Any], mode: str, budget: int) -> list[str]:
     return cut["roots"] if (cut.get("mode"), cut.get("budget")) == (mode, budget) else []
 
 
+def _ask_again(rows: list[dict], explained: set[str], kinds: set[tuple[str, str]], old_ids: dict[str, dict],
+               new_ids: dict[str, dict], files: Collection[str], partly_kept: bool) -> list[str]:
+    """Which of these rows, that no kept unit covers, must get a unit or a flag. Functions, methods and
+    classes always do (``checks.find_gaps``); this is about types and module code.
+
+    Always those the earlier run explained, and the named declarations new to a file it had. When
+    part of the batch is kept, the rest is asked for by number and not read as a whole, so also the
+    module code of a file it did not have, and new or changed code of the ``kinds`` it explained there."""
+
+    def asked(row: dict) -> bool:
+        ids, known = row["ids"], row["path"] in files
+        if any(sid in explained for sid in ids):
+            return True
+        if known and symbols.is_named(row["kind"], row["name"]) and not any(sid in old_ids for sid in ids):
+            return True
+        same = all(sid in old_ids and old_ids[sid]["digest"] == new_ids[sid]["digest"] for sid in ids)
+        return partly_kept and (not known or ((row["path"], row["kind"]) in kinds and not same))
+
+    return [row["id"] for row in rows if row["kind"] not in checks.GAP_KINDS and asked(row)]
+
+
 def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, Any], previous: Path) -> dict[str, Any]:
     """Keep from an earlier run of this repository what the code change did not touch.
 
@@ -102,7 +123,7 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
     old_ids = _id_index(before, _symbol_digests(before_context))
     pieces = {sid for chunk in context.get("chunks") or [] if chunk.get("piece")
               for sid in (chunk["id"], chunk.get("symbol_id"))}
-    explained_regions: set[tuple[str, str]] = set()  # (path, kind) of module code the earlier run explained
+    explained: set[str] = set()  # every inventory id the earlier run explained, alone or in a group
     units_before = 0
     kept: dict[int, list[dict]] = {}
     for row in before["modules"]:
@@ -115,10 +136,9 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
         for unit in output.get("units") or []:
             units_before += 1
             covered = checks._covered_ids(unit)
+            explained.update(covered)
             if unit.get("piece") or any(sid in pieces for sid in covered):
                 continue
-            if unit.get("kind") not in checks.GAP_KINDS and covered and covered[0] in old_ids:
-                explained_regions.add((old_ids[covered[0]]["path"], unit.get("kind")))
             homes = {new_ids.get(sid, {}).get("module") for sid in covered}
             same = all(sid in new_ids and sid in old_ids and new_ids[sid]["digest"] is not None
                        and new_ids[sid]["digest"] == old_ids[sid]["digest"] for sid in covered)
@@ -126,24 +146,23 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
                 kept.setdefault(homes.pop(), []).append(unit)
     host = state_dir(run_dir)
     done = gap_only = 0
+    ask: list[str] = []
+    kinds = {(old_ids[sid]["path"], old_ids[sid]["kind"]) for sid in explained if sid in old_ids}
     for module in state["modules"]:
-        units = kept.get(module["number"])
-        if not units:
-            continue
+        units = kept.get(module["number"]) or []
         tid = f"module_{module['number'] + 1}"
         task = state["tasks"][tid]
         table = symbols.batch_table(module["files"], state["inventory"], only=(module.get("part") or {}).get("ids"))
         covered = checks.covered_ids(units, table)
-        # Module code is asked again where the earlier run explained that kind in that file, and
-        # everywhere in a file the earlier run did not have: a full run asks for a new file's
-        # module code, so an update that keeps the rest of the batch must ask for it too.
-        also = [row["id"] for row in table if row["kind"] not in checks.GAP_KINDS and row["id"] not in covered
-                and ((row["path"], row["kind"]) in explained_regions or row["path"] not in before["inventory"])]
-        gaps = checks.find_gaps(table, units)
-        if gaps or also:
+        also = _ask_again([row for row in table if row["id"] not in covered], explained, kinds, old_ids, new_ids,
+                          before["inventory"], bool(units))
+        ask += also
+        if not units:
+            continue
+        if also or checks.find_gaps(table, units):
             write_json(partial_path(run_dir, tid), {"units": units, "flags": [f"kept {len(units)} unit(s) from run "
                                                                               f"{before['run_tag']}"],
-                                                    "invalid": [], "notes": "", "decoded": True, "ask": also})
+                                                    "invalid": [], "notes": "", "decoded": True})
             gap_only += 1
             continue
         write_json(host / "accepted" / f"{tid}.json", checks.assemble_details(table, units))
@@ -171,7 +190,7 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
                                    if key in {"input", "contract_hashes", "read", "chunks"}}
             state["clustering"]["addresses"] = layer_tree.addresses(previous, before)
     state["repo_name"] = repo_name(before)
-    state["update_from"] = {"run_dir": str(previous), "run_tag": before["run_tag"], **_page_cut(previous)}
+    state["update_from"] = {"run_dir": str(previous), "run_tag": before["run_tag"], "ask": ask, **_page_cut(previous)}
     write_json(host / old_addresses.EARLIER, old_addresses.snapshot(previous))
     return {"from_run_tag": before["run_tag"], "units_before": units_before,
             "units_kept": sum(len(units) for units in kept.values()),

@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Collection
 
-from cbe import treename
+from cbe import checks, symbols as inventory, treename
 
 EARLIER = "earlier_docs.json"
 SYMBOLS = "symbol_map.json"
@@ -42,16 +42,16 @@ def snapshot(previous: Path) -> dict[str, Any]:
     is read from its catalog and its pages."""
     from cbe.site.moved import site_pages
 
-    docs = previous / "docs"
+    docs, catalog = previous / "docs", _read(previous / "catalog.json")
     symbols = _read(docs / SYMBOLS).get("symbols")
     if symbols is None:
-        catalog = _read(previous / "catalog.json")
         texts = {f"nodes/{path.name}": path.read_text(encoding="utf-8") for path in (docs / "nodes").glob("*.md")}
         names = {sid: row.get("name") for sid, row in (catalog.get("symbols") or {}).items()}
         symbols = symbol_map(catalog.get("symbol_index") or {}, texts, names, catalog.get("short_names") or {})
     before = _read(previous / "host" / EARLIER)
     return {"slug_map": _read(docs / "slug_map.json"), "redirects": _read(docs / "redirects.json"),
-            "symbols": symbols, "moves": _read(docs / MOVES).get("moves") or [],
+            "symbols": symbols, "unexplained": sorted(set(catalog.get("symbol_index") or {}) - set(symbols)),
+            "moves": _read(docs / MOVES).get("moves") or [],
             "unit_members": _unit_members(symbols, before.get("unit_members") or {}),
             "site": site_pages(previous, before.get("site") or {})}
 
@@ -200,3 +200,23 @@ def check_moves(run_dir: Path, page_texts: dict[str, str]) -> tuple[bool, dict[s
     broken += [f"{sid}: left {old['page']} without a word" for sid, old in (_read(path).get("symbols") or {}).items()
                if sid in now and now[sid]["page"] != old["page"] and (sid, old["page"]) not in told]
     return not broken, {"moved": len(active), "broken": broken[:12]}
+
+
+def check_explained(run_dir: Path, rows: list[dict], dispositions: dict[str, dict],
+                    flagged: Collection[str]) -> tuple[bool, dict[str, Any]] | None:
+    """Whether the named symbols the earlier run explained, and the named declarations new to a file it had,
+    are each explained now or flagged ``unexplained``; ``None`` when this run updates none. ``rows`` are the
+    symbols a model reads (``symbols.batch_table``). A run planned before 4.6.1 did not note what the earlier
+    one left without prose, so its new declarations are not looked at."""
+    path = run_dir / "host" / EARLIER
+    if not path.is_file():
+        return None
+    kept = _read(path)
+    explained = set(kept.get("symbols") or {})
+    known = explained | set(kept.get("unexplained") or [])
+    files = {sid.split("::")[0] for sid in known} if "unexplained" in kept else set()
+    lost = [row["id"] for row in rows if inventory.is_named(row["kind"], row["name"]) and row["id"] not in flagged
+            and (dispositions.get(row["id"]) or {}).get("how") == "index_only"
+            and (not explained.isdisjoint(row["ids"])
+                 or (row["kind"] not in checks.GAP_KINDS and row["path"] in files and known.isdisjoint(row["ids"])))]
+    return not lost, {"checked": len(rows), "lost": lost[:12]}

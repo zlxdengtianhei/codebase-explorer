@@ -82,6 +82,11 @@ def read_symbols(entry: dict) -> list[dict]:
     return [symbol for symbol in entry["symbols"] if not symbol.get("index_only")]
 
 
+def is_named(kind: str, name: str) -> bool:
+    """Whether a symbol is told apart by its name: a file's leftover code and a whole-file region are not."""
+    return kind != "module_residual" and name not in {"<region>", "<file>"}
+
+
 def inventory_ids(inventory: dict[str, dict]) -> list[str]:
     return [row["id"] for file in inventory.values() for row in file["symbols"]]
 

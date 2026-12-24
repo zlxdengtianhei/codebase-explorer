@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from cbe import (batching, build_facts, build_page, carry_over, checks, detail_answers, docs, file_groups, layer_tree,
-                 page_budget, parts, prompts, run_report, source_context, symbols, tested)
+                 old_addresses, page_budget, parts, prompts, run_report, source_context, symbols, tested)
 from cbe import __version__
 from cbe.detail_answers import DETAIL_KINDS
 from cbe.grammars import ContextError
@@ -1303,6 +1303,10 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
         tree = semantic_tree(run_dir, state)
         top_pm = docs.program_made_top_level(tree)
         checks += docs.verify(run_dir, state.get("inventory") or {}, units, dispositions, tree)
+        rows = [row for module in state["modules"] for row in detail_answers.batch_table(state, {"module": module["number"]})]
+        flagged = {flag.removeprefix("unexplained: ") for task in state["tasks"].values() for flag in task.get("flags") or []}
+        if (told := old_addresses.check_explained(run_dir, rows, dispositions, flagged)) is not None:
+            check("earlier_symbols_explained", *told)
         if "test_files" in state:
             wrong = _test_index_errors(run_dir, state, units)
             check("test_code_indexed_not_explained", not wrong, wrong[:20])
