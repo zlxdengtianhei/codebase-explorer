@@ -1,4 +1,4 @@
-"""An update cuts the pages where the earlier run cut them; only a page grown past the budget is cut again."""
+"""An update cuts the pages where the earlier run cut them; only a page grown past the band over the budget is cut again."""
 from __future__ import annotations
 
 import json
@@ -25,9 +25,9 @@ def test_a_group_that_shrinks_does_not_pull_another_onto_its_page():
     assert _plan(smaller, keep=before) == before
 
 
-def test_only_a_page_over_the_budget_is_cut_again():
+def test_only_a_page_past_the_band_is_cut_again():
     before = {"root": ("a",), "b": (), "c": (), "d": ()}
-    grown = {"root": 10, "a": 95, "b": 5, "c": 5, "d": 5}
+    grown = {"root": 25, "a": 100, "b": 5, "c": 5, "d": 5}  # 125 of 100: past the band of a kept page
     assert _plan(grown, keep=before) == {"root": (), "a": (), "b": (), "c": (), "d": ()}
 
 
@@ -35,11 +35,46 @@ def test_a_page_that_grew_a_little_gives_up_the_smallest_group_that_is_enough():
     tree = {"root": ["area", "z"], "area": ["a", "b", "c"], "a": [], "b": [], "c": [], "z": []}
     before = {"root": 20, "area": 5, "a": 40, "b": 10, "c": 20, "z": 50}
     assert _plan(before, tree=tree) == {"root": ("area", "a", "b", "c"), "z": ()}
-    grown = {**before, "a": 50}  # 105 of 100: giving up b (10) is enough, a cut from scratch moves all of area
+    grown = {**before, "a": 66, "b": 25, "c": 5}  # 121 of 100: giving up b (25) is enough, a cut from scratch moves all of area
     assert _plan(grown, tree=tree)["root"] == ()
     assert _plan(grown, tree=tree, keep=["root", "z"]) == {"root": ("area", "a", "c"), "b": (), "z": ()}
     huge = {**before, "a": 85}
     assert _plan(huge, tree=tree, keep=["root", "z"]) == {"root": ("area", "b", "c"), "a": (), "z": ()}
+
+
+def test_a_kept_page_up_to_a_fifth_over_the_budget_is_left_whole_and_a_new_page_is_not():
+    tree = {"root": ["a", "b"], "a": ["a1"], "a1": [], "b": []}
+    nodes = {nid: {"unit_ids": [nid]} for nid in tree}
+
+    def pages(weights: dict[str, int], keep=("root", "a", "b")) -> dict[str, page_budget.Page]:
+        plan = page_budget.plan_pages(nodes=nodes, children=tree, roots=["root"], budget=100, keep=keep,
+                                      cost=lambda root, members: sum(weights[nid] for nid in (root, *members)))
+        return {page.root: page for page in plan.pages}
+
+    grown = pages({"root": 10, "a": 70, "a1": 50, "b": 100})
+    assert (grown["a"].members, grown["a"].tokens, grown["a"].over_budget) == (("a1",), 120, page_budget.GROWN_WITHIN_BAND)
+    assert grown["root"].over_budget is None
+    assert set(pages({"root": 10, "a": 70, "a1": 51, "b": 100})) == {"root", "a", "a1", "b"}  # 121: cut as before
+    new = pages({"root": 60, "a": 30, "a1": 20, "b": 100}, keep=("b",))  # root is no page of the earlier run
+    assert set(new) > {"root", "b"} and all(page.tokens <= 100 for page in new.values())
+    leaf = pages({"root": 10, "a": 10, "a1": 10, "b": 110})["b"]
+    assert leaf.over_budget == page_budget.UNSPLITTABLE_LEAF  # nothing below it could leave
+
+
+def test_verify_takes_the_band_and_still_reports_a_page_past_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(page_budget, "DEFAULT_PAGE_BUDGET", 600)
+    repo = _repo(tmp_path)
+    run = Path(host_run.plan(repo, tmp_path / "run1", review="none", jobs=8)["run_dir"])
+    _run(run)
+
+    def budget_check(tokens: int, reason: str | None) -> bool:
+        catalog = json.loads((run / "catalog.json").read_text())
+        catalog["pages"]["pages"][0].update(tokens=tokens, over_budget=reason)
+        (run / "catalog.json").write_text(json.dumps(catalog))
+        return next(row["ok"] for row in host_run.verify(run)["checks"] if row["check"] == "pages_respect_budget")
+
+    assert budget_check(720, page_budget.GROWN_WITHIN_BAND)
+    assert not budget_check(721, page_budget.GROWN_WITHIN_BAND) and not budget_check(601, None)
 
 
 def test_a_new_group_is_printed_with_its_parent_and_a_deleted_one_leaves_no_page():

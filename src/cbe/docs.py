@@ -736,7 +736,7 @@ def _recount_pages(prep: _RenderPrep, reason_over: str) -> None:
         text = (prep.layout.page_text(page.root, page.members, plan.page_of) if prep.layout is not None
                 else page_text(prep, page.root, page.members))
         tokens = count_text_tokens(text)
-        reason = page.over_budget or (reason_over if tokens > plan.budget else None)
+        reason = page_budget.over_reason(tokens, plan.budget, page.over_budget, reason_over)
         pages.append(replace(page, tokens=tokens, over_budget=reason))
     prep.pages = page_budget.PagePlan(mode=plan.mode, budget=plan.budget, pages=pages, root_of=plan.root_of)
 
@@ -1266,7 +1266,8 @@ def _verify_catalog(checks: list[dict], run_dir: Path, inventory: dict, units: d
         plan_pages = (catalog.get("pages") or {}).get("pages") or []
         budget = (catalog.get("pages") or {}).get("budget") or 0
         over = [f"{row['root']}: {row['tokens']} tokens" for row in plan_pages
-                if budget and row.get("tokens", 0) > budget and not row.get("over_budget")]
+                if budget and row.get("tokens", 0) > budget
+                and not page_budget.over_reason(row["tokens"], budget, row.get("over_budget"))]
         _add_check(checks, "pages_respect_budget", not over,
                    {"budget": budget, "pages": len(plan_pages), "over_budget_without_reason": over[:12],
                     "pages_over_budget_with_reason": [row["root"] for row in plan_pages

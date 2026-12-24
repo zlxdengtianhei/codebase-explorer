@@ -59,6 +59,10 @@ LINKS_OVER_BUDGET = "links_over_budget"
 SECTIONED_GROUP = "sectioned_group_kept_whole"
 #: A page the explain-depth rewrites (``cbe.deepen``) pushed past the budget it was cut by.
 DEEPENED_OVER_BUDGET = "deepened_over_budget"
+#: A page an update keeps is cut again only past this many times the budget: a page that grew a little
+#: stays whole, so the units on it that did not change keep their address. A new page has no such room.
+KEPT_PAGE_BAND = 1.2
+GROWN_WITHIN_BAND = "grown_within_band"
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,14 @@ class Page:
     @property
     def nodes(self) -> tuple[str, ...]:
         return (self.root,) + self.members
+
+
+def over_reason(tokens: int, budget: int, reason: str | None, otherwise: str | None = None) -> str | None:
+    """Why a page of ``tokens`` may be over the budget: its ``reason``, unless that is the band of a kept
+    page and the page is past it; then, or without a reason, ``otherwise``."""
+    if reason == GROWN_WITHIN_BAND and tokens > KEPT_PAGE_BAND * budget:
+        reason = None
+    return reason or (otherwise if tokens > budget else None)
 
 
 @dataclass
@@ -155,8 +167,8 @@ def plan_pages(*, nodes: Mapping[str, dict], children: Mapping[str, Sequence[str
     never guesses what a page will weigh. ``promote`` names the children of section
     groups that may stand as pages of their own (``sections-checked`` only). ``keep`` names the page
     roots of the run an update starts from (``budget`` only): the tree is cut at them first, so each
-    part is again one page unless it has grown past the budget, and only then is it cut again,
-    by moving the smallest group that is enough to a page of its own.
+    part is again one page unless it has grown past ``KEPT_PAGE_BAND`` times the budget, and only then
+    is it cut again, by moving the smallest group that is enough to a page of its own.
     """
     if mode not in PAGE_MODES:
         raise ValueError(f"unknown page mode {mode!r}; expected one of {', '.join(PAGE_MODES)}")
@@ -260,7 +272,7 @@ def plan_pages(*, nodes: Mapping[str, dict], children: Mapping[str, Sequence[str
     pages: list[Page] = []
     for root in roots:
         if root in nodes:
-            trimmed = _give_up_one(root, below, measure, budget) if keep and mode == "budget" else []
+            trimmed = _give_up_one(root, below, measure, budget, root in keep) if keep and mode == "budget" else []
             pages.extend(trimmed or plan_subtree(root))
     if mode == "budget" and keep:
         pages.sort(key=lambda page: order.index(page.root))
@@ -275,11 +287,15 @@ def _cut_at(keep: Collection[str], order: Sequence[str], roots: Sequence[str],
             {nid: [kid for kid in kids if kid not in apart] for nid, kids in children.items()})
 
 
-def _give_up_one(root: str, below: Mapping[str, tuple[str, ...]], measure: Cost, budget: int) -> list[Page]:
-    """A kept page that has grown past the budget, without the smallest group whose leaving is enough, and
-    that group's own page; nothing when the page fits or no single group is enough."""
-    if measure(root, below[root]) <= budget:
+def _give_up_one(root: str, below: Mapping[str, tuple[str, ...]], measure: Cost, budget: int, kept: bool) -> list[Page]:
+    """A page that has grown past the budget: whole while it was ``kept`` and is within the band, else without
+    the smallest group whose leaving is enough, and that group's own page; nothing when the page fits or no
+    single group is enough."""
+    whole = measure(root, below[root])
+    if whole <= budget:
         return []
+    if kept and below[root] and whole <= KEPT_PAGE_BAND * budget:
+        return [Page(root=root, members=below[root], tokens=whole, over_budget=GROWN_WITHIN_BAND)]
     for nid in sorted(below[root], key=lambda nid: measure(nid, below[nid])):
         alone = measure(nid, below[nid])
         gone = {nid, *below[nid]}
