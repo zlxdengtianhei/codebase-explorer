@@ -17,6 +17,7 @@ from pathlib import Path
 from cbe import docs
 from cbe.catalog_query import read_catalog_text
 from cbe.page_budget import DEFAULT_PAGE_BUDGET
+from cbe.site.moved import add_old_addresses
 from cbe.site.pages import Pages, SiteText
 from cbe.site.plan import SitePlan, build_plan
 from cbe.token_budget import count_text_tokens
@@ -114,6 +115,7 @@ def build_site(run_dir: Path, out: Path, *, budget: int = DEFAULT_PAGE_BUDGET,
     data = resources.files("cbe") / "data"
     for name, source in ASSETS.items():
         files[name] = (data / source).read_text(encoding="utf-8")
+    add_old_addresses(files, run_dir, catalog, pages, earlier)
     _clear(out, earlier)
     (out / "pages").mkdir(parents=True, exist_ok=True)
     for rel, body in files.items():
