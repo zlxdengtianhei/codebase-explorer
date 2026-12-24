@@ -301,6 +301,29 @@ def _divides(group: dict, row: dict) -> bool:
     return bool(row.get("new")) and len(group["members"]) > layers.MAX_GROUP
 
 
+def _inseparable(group: dict, level: int, records: dict[str, dict], subtrees: dict[str, list[str]]) -> list[list[str]]:
+    """The members a division leaves in one part: those that hold a function or class and what is declared
+    inside it (``Outer`` and ``Outer.inner`` of one file). A set too large for a part, or that would leave the
+    other members no part of their own, may be divided like any other."""
+    holders: dict[tuple[str, str], dict[str, None]] = {}
+    outer, nested = set(), set()
+    for member in group["members"]:
+        for uid in [member] if level == 1 else subtrees.get(member, []):
+            for pieces in (sid.split("::") for sid in (records.get(uid) or {}).get("members") or [uid]):
+                if len(pieces) > 2:
+                    owner = pieces[0], pieces[2].split(".")[0]
+                    (nested if "." in pieces[2] else outer).add(owner)
+                    holders.setdefault(owner, {})[member] = None
+    limit = min(layers.MAX_GROUP, len(group["members"]) - layers.MIN_GROUP)
+    sets = {member: {member} for member in group["members"]}
+    for owner, members in holders.items():
+        joined = set().union(*(sets[member] for member in members))
+        if owner in outer & nested and len(joined) <= limit:
+            sets.update(dict.fromkeys(joined, joined))
+    whole = {id(one): one for one in sets.values() if len(one) > 1}
+    return [[member for member in group["members"] if member in one] for one in whole.values()]
+
+
 def _unwritten(group: dict) -> bool:
     return str(group.get("note") or "").startswith("program-made group")
 
@@ -314,6 +337,7 @@ def _asked(held: dict[str, Any]) -> list[tuple[str, dict, dict]]:
 def body(run_dir: Path, task: dict[str, Any], records: dict[str, dict], below: list[dict] | None) -> str:
     """The prompt of a task that brings groups up to date."""
     children = {group["id"]: group for group in below or []}
+    subtrees = {gid: child.get("subtree") or [] for gid, child in children.items()}
 
     def line(member: str, full: bool) -> str:
         if task["level"] > 1:
@@ -330,6 +354,9 @@ def body(run_dir: Path, task: dict[str, Any], records: dict[str, dict], below: l
                  [f"## {label} — {group['title']}", f"capability: {group['capability']}", f"summary: {group['summary']}"])
         if divide:
             lines.append(f"This group now has {len(group['members'])} members, more than {layers.MAX_GROUP}: it may be divided.")
+            labels = {member: f"m{number}" for number, member in enumerate(group["members"], 1)}
+            lines += [f"Keep in one part: {', '.join(labels[member] for member in one)} (a function or class and what is "
+                      "declared inside it)." for one in _inseparable(group, task["level"], records, subtrees)]
         for number, member in enumerate(group["members"], 1):
             mark = "new" if member in row.get("new", []) else "changed" if member in row.get("changed", []) else ""
             lines.append(f"  {f'm{number}: ' if divide else '- '}{f'[{mark}] ' if mark else ''}"
@@ -345,12 +372,16 @@ def _rewritten(group: dict, row: dict) -> dict | None:
     return {**kept, **fields} if all(fields.values()) else None
 
 
-def _parts(group: dict, rows: list[dict], level: int, subtrees: dict[str, list[str]]) -> list[dict] | None:
-    """A divided group: every member in one part, no part of one. The part with most of the
+def _parts(group: dict, rows: list[dict], level: int, subtrees: dict[str, list[str]],
+           records: dict[str, dict]) -> list[dict] | None:
+    """A divided group: every member in one part, no part of one, no ``_inseparable`` set in two. The part with most of the
     members the group had keeps its id; the others say which group they came from."""
     labels = {f"m{number}": member for number, member in enumerate(group["members"], 1)}
     listed = [[str(label) for label in row.get("members") or []] for row in rows]
     if sorted(label for part in listed for label in part) != sorted(labels) or min(map(len, listed)) < layers.MIN_GROUP:
+        return None
+    part_of = {labels[label]: number for number, part in enumerate(listed) for label in part}
+    if any(len({part_of[member] for member in one}) > 1 for one in _inseparable(group, level, records, subtrees)):
         return None
     parts = []
     for row, part in zip(rows, listed):
@@ -365,7 +396,8 @@ def _parts(group: dict, rows: list[dict], level: int, subtrees: dict[str, list[s
 
 
 def settle(run_dir: Path, state: dict[str, Any], task: dict[str, Any], value: dict[str, Any] | None,
-           error: str | None, final: bool, subtrees: dict[str, list[str]]) -> tuple[str | None, dict | None, list[str]]:
+           error: str | None, final: bool, subtrees: dict[str, list[str]],
+           records: dict[str, dict]) -> tuple[str | None, dict | None, list[str]]:
     """Fold the answer into the task's groups. On the last answer a group without a usable one keeps
     its text, and names the members that joined it."""
     held, level = waiting(run_dir, task) or {"groups": [], "ask": {}}, task["level"]
@@ -382,7 +414,7 @@ def settle(run_dir: Path, state: dict[str, Any], task: dict[str, Any], value: di
             replaced[group["id"]] = [group]
         elif len(mine) == 1 and (written := _rewritten(group, mine[0])):
             replaced[group["id"]] = [written]
-        elif len(mine) > 1 and _divides(group, row) and (parts := _parts(group, mine, level, subtrees)):
+        elif len(mine) > 1 and _divides(group, row) and (parts := _parts(group, mine, level, subtrees, records)):
             old = set(group["members"]) - set(row["new"])
             stays = max(parts, key=lambda part: len(old & set(part["members"])))
             stays["id"] = group["id"]
@@ -393,7 +425,8 @@ def settle(run_dir: Path, state: dict[str, Any], task: dict[str, Any], value: di
             flags.append(f"{group['title']!r} was divided into {len(parts)} groups")
         else:
             problems.append(f"{label} needs one object with title, capability and summary, or \"unchanged\": true"
-                            + ("; to divide it, one object per part, with every member in exactly one part of two or more"
+                            + ("; to divide it, one object per part, with every member in exactly one part of two or more, "
+                               "and the members of a \"Keep in one part\" line together"
                                if _divides(group, row) else ""))
     if problems and not final:
         return error or "schema_error:" + "; ".join(problems), None, []

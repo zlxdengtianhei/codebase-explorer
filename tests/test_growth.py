@@ -582,3 +582,135 @@ def test_a_named_constant_that_moved_to_another_file_keeps_its_group():
     gone = {"css/src/plugin.ts::module_region::CSS_LANGS_RE": "g4", "css/src/plugin.ts::module_residual::residual": "g1"}
     new = "css/src/utils.ts::module_region::CSS_LANGS_RE"
     assert _place(OLD, [new], gone=gone) == {new: ("g4", "moved")}
+
+
+# ------------------------------------------------------- a function and what is declared inside it
+
+
+def _plugin(hooks: list[str], helpers: int) -> str:
+    return ("export function CssPlugin(config: number) {\n  return {\n    name: 'css',\n    buildStart() {\n      return config\n    },\n"
+            + "".join(f"    {hook}: {{\n      handler(id: string) {{\n        return id + '{hook}'\n      }},\n    }},\n" for hook in hooks)
+            + "  }\n}\n" + "".join(f"\nexport function helper{index}(value: number) {{\n  return value + {index}\n}}\n"
+                                   for index in range(helpers)))
+
+
+def _node_of(run: Path) -> dict[str, str]:
+    return {uid: row["node"] for uid, row in _catalog(run)["units"].items()}
+
+
+def _part(title: str, members: list[str]) -> dict:
+    return {"group": "G1", "title": title, "capability": f"Does {title}.", "summary": "One job.", "members": members}
+
+
+def test_a_divided_group_keeps_a_function_and_its_hooks_in_one_part(tmp_path):
+    # tsdown C0->C3: ``CssPlugin`` and its ``handler`` hooks went to two groups, then to two pages.
+    repo = _repo(tmp_path)
+    path = repo / "pkg" / "plugin.ts"
+    path.write_text(_plugin(["transform"], 8), encoding="utf-8")
+    first = _first(tmp_path, repo)
+    path.write_text(_plugin(["transform", "resolveId", "load"], 9), encoding="utf-8")
+    prompts = []
+
+    def divide(prompt):
+        rows = re.findall(r"(?m)^  (m\d+): .*?plugin\.ts · (\S+)", prompt)
+        if not rows:
+            return {"groups": [{"group": "G1", "unchanged": True}]}
+        prompts.append(prompt)
+        inside = [label for label, name in rows if name.startswith("CssPlugin.") or len(prompts) > 1 and name == "CssPlugin"]
+        return {"groups": [_part("Plugin work", inside), _part("Helper work", [label for label, _ in rows if label not in inside])]}
+
+    second, _ = _update(tmp_path, repo, first, divide)
+    where = _node_of(second)
+    nested = {uid for uid in where if "::CssPlugin" in uid}
+    assert len(nested) == 5 and len({where[uid] for uid in nested}) == 1
+    assert len({at for uid, at in where.items() if "plugin.ts" in uid}) == 2  # the group is divided, elsewhere
+    assert len(prompts) == 2  # the first answer took the function away from its hooks
+    labels = [label for label, name in re.findall(r"(?m)^  (m\d+): .*?plugin\.ts · (\S+)", prompts[0]) if name.startswith("CssPlugin")]
+    assert f"Keep in one part: {', '.join(labels)} (" in prompts[0] and prompts[0].count("Keep in one part") == 1
+
+
+def test_a_group_whose_last_answer_parts_a_function_from_its_hooks_stays_whole(tmp_path):
+    repo = _repo(tmp_path)
+    path = repo / "pkg" / "plugin.ts"
+    path.write_text(_plugin(["transform"], 8), encoding="utf-8")
+    first = _first(tmp_path, repo)
+    path.write_text(_plugin(["transform", "resolveId", "load"], 9), encoding="utf-8")
+
+    def apart(prompt):
+        rows = re.findall(r"(?m)^  (m\d+): .*?plugin\.ts · (\S+)", prompt)
+        inside = [label for label, name in rows if name.startswith("CssPlugin.")]
+        return {"groups": [_part("Plugin work", inside), _part("Helper work", [label for label, _ in rows if label not in inside])]
+                if rows else [{"group": "G1", "unchanged": True}]}
+
+    second, _ = _update(tmp_path, repo, first, apart)
+    assert {at for uid, at in _node_of(second).items() if "plugin.ts" in uid} == {
+        at for uid, at in _node_of(first).items() if "plugin.ts" in uid}
+
+
+def test_a_divided_parent_keeps_the_groups_of_one_function_in_one_part(tmp_path, monkeypatch):
+    # A map made by 4.6.0 may have ``CssPlugin`` in one group and its hooks in another; the layer above keeps the two together.
+    repo = _repo(tmp_path, files=30)
+    (repo / "pkg" / "plugin.ts").write_text(_plugin(["transform", "load"], 1), encoding="utf-8")
+
+    def hooks_apart(prompt):
+        rows = re.findall(r"(?m)^[ \t]+(u\d+): (\S+) · (\S+)", prompt)
+        files: dict[str, list[str]] = {}
+        for label, name, symbol in rows:
+            files.setdefault("hooks.ts" if symbol.startswith("CssPlugin.") else name, []).append(label)
+        return {"groups": [{"title": f"Work of {name.split('.')[0]}", "capability": f"Does the work of {name}.",
+                            "summary": "It adds numbers.", "members": labels} for name, labels in files.items()]}
+
+    def by_twelve(task, prompt):
+        labels = re.findall(r"(?m)^## (g\d+) — (.*)$", prompt)
+        if task["kind"] != "layer" or not labels:
+            return _answer(task, prompt)
+        order = [label for label, _ in sorted(labels, key=lambda row: not re.search("plugin|hooks|part_00", row[1]))]
+        return {"groups": [{"title": f"Dozen {start // 12 + 1}", "capability": "Holds a dozen.", "summary": "Twelve jobs.",
+                            "members": order[start:start + 12]} for start in range(0, len(order), 12)]}
+
+    monkeypatch.setitem(globals(), "_by_file", hooks_apart)
+    monkeypatch.setitem(globals(), "_answer_task", by_twelve)
+    first = _first(tmp_path, repo)
+    parent = lambda run: {uid: _nodes(run)[at]["parent"] for uid, at in _node_of(run).items() if "::CssPlugin" in uid}
+    assert len(set(_node_of(first)[uid] for uid in parent(first))) == 2 and len(set(parent(first).values())) == 1
+    _file(repo, "part_00.py", ["step_00_0", "step_00_1", "step_00_2", *(f"extra_{index:02}" for index in range(11))])
+    asked = []
+
+    def divide(prompt):
+        rows = re.findall(r"(?m)^  (m\d+): (.*)$", prompt)
+        if not rows:
+            return {"groups": [{"group": label, "unchanged": True} for label in re.findall(r"(?m)^## (G\d+) —", prompt)]}
+        if "This is layer 1" in prompt:
+            extra = [label for label, text in rows if "extra_" in text]
+            return {"groups": [_part("Step work", [label for label, _ in rows if label not in extra]), _part("Extra work", extra)]}
+        asked.append(prompt)
+        near = [label for label, text in rows if "plugin" in text or len(asked) > 1 and "hooks" in text]
+        near += [label for label, text in rows if "part_" in text][:3]
+        return {"groups": [_part("Near half", near), _part("Far half", [label for label, _ in rows if label not in near])]}
+
+    second, _ = _update(tmp_path, repo, first, divide)
+    assert len(set(parent(second).values())) == 1
+    assert len(asked) == 2 and "Keep in one part: " in asked[0]
+
+
+@pytest.mark.parametrize("members, records, expected", [
+    # The outer function, its segments' unit and its hooks; the helper stays free, another file's namesake too.
+    (["a.ts::function::Outer::s0", "a.ts::method::Outer.run", "a.ts::function::help", "b.ts::method::Outer.run"], {}, [[0, 1]]),
+    # Hooks whose function is in another group, and leftover code, tie nothing.
+    (["a.ts::method::Outer.run", "a.ts::method::Outer.stop", "a.ts::module_residual::residual::1", "a.ts::module_residual::residual::2"], {}, []),
+    # A group unit is tied by the symbols it explains.
+    (["grp:outer", "a.ts::method::Outer.run", "a.ts::function::help", "a.ts::function::more"],
+     {"grp:outer": {"members": ["a.ts::class::Outer", "a.ts::function::tail"]}}, [[0, 1]]),
+    # The rest would be a part of one: the set may be divided.
+    (["a.ts::class::Outer", "a.ts::method::Outer.run", "a.ts::function::help"], {}, []),
+    # A class larger than a group may be divided.
+    (["a.ts::class::Big", *(f"a.ts::method::Big.m{index}" for index in range(12)), "a.ts::function::x", "a.ts::function::y"], {}, []),
+])
+def test_what_a_division_keeps_together(members, records, expected):
+    from cbe import group_update
+
+    found = group_update._inseparable({"members": members}, 1, records, {})
+    assert found == [[members[index] for index in row] for row in expected]
+    # The layer above: each unit in a group of its own.
+    subtrees = {f"g{index}": [uid] for index, uid in enumerate(members)}
+    assert group_update._inseparable({"members": list(subtrees)}, 2, records, subtrees) == [[f"g{i}" for i in row] for row in expected]

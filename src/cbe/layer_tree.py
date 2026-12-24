@@ -411,7 +411,7 @@ def settle_layer(run_dir: Path, state: dict[str, Any], task: dict[str, Any], val
     below = groups_at(run_dir, state, level - 1) if level > 1 else None
     subtrees = _subtrees(below)
     if task.get("refresh"):
-        return group_update.settle(run_dir, state, task, value, error, final, subtrees)
+        return group_update.settle(run_dir, state, task, value, error, final, subtrees, aggregation_inputs(run_dir, state)[0])
     chunk = {"members": members, "candidates": task.get("candidates") or [members],
              "linked": task.get("linked") or []}
     shape_retry = bool(task.get("shape_retry"))
