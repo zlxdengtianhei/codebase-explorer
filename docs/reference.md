@@ -82,7 +82,7 @@ On one small Python repository (`responses`, 4 source files) the three backends 
 
 - **Install:** `npm install -g pyright` (needs Node.js; tested with pyright 1.1.414). CBE looks at `--pyright-bin PATH` only when it is given, else at `CBE_PYRIGHT_BIN`, then at `pyright-langserver` on `PATH`.
 - **The repository is only read.** Its dependencies need not be installed, and installed packages are not looked at, so the edges do not depend on what is installed on the machine.
-- **When it cannot run,** or its server stops, reports an error or sends an answer that breaks the protocol, the graph is written without it: the command prints a warning that says why and exits 0, the graph has the diagnostic `overlay_unavailable` or `overlay_failed`, and `backend.overlay_sources` is empty.
+- **When it cannot run,** or its server stops, reports an error, stays silent or sends an answer CBE cannot read, the graph is written without it: the command prints a warning that says why and exits 0, the graph has the diagnostic `overlay_unavailable` or `overlay_failed`, and `backend.overlay_sources` is empty. CBE checks that it can read pyright's answers, not that they are right.
 - **Limits:** Python only. It is for Linux and macOS (tested on Linux); on Windows the graph is written without it. Several uses of one symbol in one function are one added edge, with the line of the first. It adds edges, not nodes, so a name the backend has no node for (a `type X = ...` alias, an instance attribute) gets no edge.
 
 On flask, pint and tox, 163 of 168 cross-file references that one person had marked by hand in 48 sampled functions were in the graph with the overlay, against 81 without it, and none of the edges it had in those functions was wrong. Other repositories can differ.
