@@ -213,8 +213,9 @@ def test_skill_starts_with_using_an_existing_map() -> None:
 def test_the_part_every_lookup_loads_is_short_and_says_only_what_a_lookup_needs() -> None:
     from cbe.token_budget import count_text_tokens
 
-    body = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split("---\n", 2)[2]
-    assert count_text_tokens(body) <= 1_500
+    text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    body = text.split("---\n", 2)[2]
+    assert count_text_tokens(text) <= 980  # the whole file, with its header
     assert "capabilities" not in body and "cbe ask" not in body
     steps = [f"{number}. **{name}" for number, name in enumerate(
         ("Plan", "Dispatch", "Submit", "Repeat", "Verify", "Point later agents at the map"), 1)]
