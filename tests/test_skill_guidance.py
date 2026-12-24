@@ -215,7 +215,8 @@ def test_the_part_every_lookup_loads_is_short_and_says_only_what_a_lookup_needs(
 
     text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     body = text.split("---\n", 2)[2]
-    assert count_text_tokens(text) <= 980  # the whole file, with its header
+    assert count_text_tokens(text) <= 1_000  # the whole file, with its header
+    assert "all matches" not in body
     assert "capabilities" not in body and "cbe ask" not in body
     steps = [f"{number}. **{name}" for number, name in enumerate(
         ("Plan", "Dispatch", "Submit", "Repeat", "Verify", "Point later agents at the map"), 1)]

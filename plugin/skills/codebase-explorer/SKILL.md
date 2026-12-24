@@ -24,7 +24,7 @@ cbe query config file discovery
 cbe find config file discovery
 ```
 
-`query` prints the likeliest entry and names the next few; `find` lists all matches, likeliest first. Read the entry before you trust the choice.
+`query` prints the likeliest entry and names the next few; `find` lists the top 25 matches, likeliest first (`--limit` raises it). Read the entry before you trust the choice.
 
 **To learn how the repository is built up,** read `docs/INDEX.md` in the map, then the page that fits the question.
 
