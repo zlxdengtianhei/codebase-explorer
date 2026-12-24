@@ -10,6 +10,7 @@ The repository is only read: files are sent over the protocol and nothing is wri
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import itertools
 import json
@@ -27,7 +28,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote
 
 from cbe import grammars
 
@@ -119,8 +120,31 @@ def _sites(source: bytes, wanted: set[str]) -> list[_Site]:
     return sorted(sites, key=lambda site: (site.line, site.character))
 
 
+def _declared_only(source: bytes) -> set[tuple[str, int]]:
+    """The methods that a class body writes, without a body of their own, under ``if TYPE_CHECKING:``: name and
+    line, of the ``def`` and of its first decorator. They do not exist when the program runs."""
+    found: set[tuple[str, int]] = set()
+    if b"TYPE_CHECKING" not in source:
+        return found
+    with contextlib.suppress(SyntaxError, ValueError, RecursionError):  # code of another Python version
+        for owner in ast.walk(ast.parse(source)):
+            for block in owner.body if isinstance(owner, ast.ClassDef) else ():
+                if (isinstance(block, ast.If) and not block.orelse
+                        and getattr(block.test, "id", getattr(block.test, "attr", "")) == "TYPE_CHECKING"):
+                    for item in block.body:
+                        if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef) and all(
+                                isinstance(line, ast.Pass) or isinstance(line, ast.Expr) and isinstance(line.value, ast.Constant)
+                                for line in item.body):
+                            found |= {(item.name, at.lineno) for at in (item, *item.decorator_list[:1])}
+    return found
+
+
 def _broken(what: object) -> GraphBackendError:
     return GraphBackendError(f"pyright-langserver sent {what}", backend="pyright")
+
+
+def _no_constant(text: str) -> None:
+    raise ValueError(f"{text} is no JSON")
 
 
 def _checked(message: Any) -> dict:
@@ -193,7 +217,7 @@ class _Server:
                             size = int(header.split(b":")[1])
                     if not header:
                         break
-                    self._inbox.put(json.loads(stream.read(size)))
+                    self._inbox.put(json.loads(stream.read(size), parse_constant=_no_constant))
         except Exception as exc:  # any: the output is not ours, and ``ask`` raises what is put here
             end = exc
         self._inbox.put(end)
@@ -283,6 +307,7 @@ class _Symbols:
         self.text = {path: (root / path).read_bytes() for path in self.by_file  # a backend may follow links out
                      if (root / path).is_file() and (root / path).resolve().is_relative_to(root)}
         self.lines = {path: source.split(b"\n") for path, source in self.text.items()}
+        self._paths = {unquote((root / path).as_uri()): path for path in self.text}  # servers quote differently
 
     def at(self, path: str, line: int, name: str | None = None) -> GraphNode | None:
         """The smallest symbol around a line (with that name, if given); a file's module if there is none."""
@@ -295,12 +320,7 @@ class _Symbols:
 
     def place(self, location: dict) -> tuple[str, int, str, str] | None:
         """A location the server gave, if it is in the graph's files: file, line, what precedes the name, the rest."""
-        from urllib.request import url2pathname  # here only: it loads an HTTP client, and no lookup needs one
-        try:
-            path = Path(url2pathname(urlparse(location["uri"]).path))
-        except ValueError as exc:
-            raise _broken(f"a location that is no URI: {location['uri'][:80]}") from exc
-        rel, start = path.relative_to(self.root).as_posix() if path.is_relative_to(self.root) else "", location["range"]["start"]
+        rel, start = self._paths.get(unquote(location["uri"]), ""), location["range"]["start"]
         if start["line"] >= len(self.lines.get(rel, ())):
             return None
         line = self.lines[rel][start["line"]].decode("utf-8", "replace").encode("utf-16-le")
@@ -345,9 +365,51 @@ def _resolve(server: _Server, symbols: _Symbols,
     return answers
 
 
+def _past_declarations(snapshot: GraphSnapshot, symbols: _Symbols,
+                       answers: list[tuple[str, _Site, list[GraphNode]]]) -> list[tuple[str, _Site, list[GraphNode]]]:
+    """An answer that is a declaration for the type checker alone becomes the member that runs: the first one with
+    a body in the order in which Python looks through the base classes. Without one the answer stays."""
+    declared = {path: found for path, source in symbols.text.items() if (found := _declared_only(source))}
+
+    def is_declared(node: GraphNode) -> bool:
+        return (node.name, node.span.start_line) in declared.get(node.rel_path, ())
+
+    if not any(is_declared(node) for *_, targets in answers for node in targets):
+        return answers
+    bases: dict[str, dict[int, dict[str, None]]] = defaultdict(lambda: defaultdict(dict))  # class -> line -> its bases
+    asked = {(path, line, site.name) for path, site, targets in answers if targets for line in site.lines}
+    for edge in snapshot.edges:
+        target = snapshot.nodes.get(edge.target_key)
+        if edge.kind == "extends" and target and (edge.rel_path, edge.line, target.name) not in asked:
+            bases[edge.source_key][edge.line or 0][edge.target_key] = None
+    for path, site, targets in answers:
+        if site.kind == "extends" and (owner := symbols.at(path, site.line)):
+            bases[owner.canonical_key][site.line].update((node.canonical_key, None) for node in targets)
+    members = {(node.rel_path, node.norm_qname): node for nodes in symbols.by_file.values() for node in nodes
+               if node.norm_kind != "module" and not is_declared(node)}
+
+    def runs(node: GraphNode) -> GraphNode:
+        owner, _, name = node.norm_qname.rpartition(".")
+        order, seen = [], set()
+
+        def visit(cls: GraphNode) -> None:  # the reverse of ``order`` is a class, then its bases from left to right
+            seen.add(cls.canonical_key)
+            for key in reversed([key for _, row in sorted(bases[cls.canonical_key].items()) for key in row]):
+                if key not in seen:
+                    visit(snapshot.nodes[key])
+            order.append(cls)
+
+        if start := members.get((node.rel_path, owner)):
+            visit(start)
+        return next((found for cls in reversed(order) if (found := members.get((cls.rel_path, f"{cls.norm_qname}.{name}")))), node)
+
+    return [(path, site, [runs(node) if is_declared(node) else node for node in targets]) for path, site, targets in answers]
+
+
 def _merge(snapshot: GraphSnapshot, symbols: _Symbols,
            answers: list[tuple[str, _Site, list[GraphNode]]]) -> GraphSnapshot:
-    """Answered places take pyright's targets; every other edge of the base graph stays."""
+    """Answered places take pyright's targets; every other edge of the base graph stays, and says so."""
+    answers = _past_declarations(snapshot, symbols, answers)
     told: dict[tuple[str, int, str], set[str]] = defaultdict(set)
     silent: set[tuple[str, int, str]] = set()  # a line can use one name twice, and only one be known
     for path, site, targets in answers:
@@ -357,27 +419,38 @@ def _merge(snapshot: GraphSnapshot, symbols: _Symbols,
             if not targets:
                 silent.add((path, line, site.name))
 
-    def contradicted(edge: GraphEdge) -> bool:
-        if edge.kind in ("contains", "imports") or edge.line is None or edge.target_key not in snapshot.nodes:
-            return False
-        place = (edge.rel_path, edge.line, snapshot.nodes[edge.target_key].name)
-        return bool(told.get(place)) and place not in silent and edge.target_key not in told[place]
-
-    edges = [edge for edge in snapshot.edges if not contradicted(edge)]
-    known: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for edge in edges:
-        known[edge.source_key, edge.target_key].add(edge.kind)
-    for path, site, targets in answers:
+    edges, typed = [], {}  # typed: a relation -> the place in ``edges`` of the edge that takes its other lines
+    known: dict[tuple[str, ...], set[int]] = defaultdict(set)  # a relation, or a pair of symbols -> its lines
+    for edge in snapshot.edges:
+        if edge.kind not in ("contains", "imports") and edge.line is not None and edge.target_key in snapshot.nodes:
+            place = (edge.rel_path, edge.line, snapshot.nodes[edge.target_key].name)
+            if edge.target_key in told.get(place, ()):
+                edge = replace(edge, verification="typed")
+                typed.setdefault((edge.source_key, edge.target_key, edge.kind), len(edges))
+            elif told.get(place) and place not in silent:
+                continue  # pyright names something else there
+            known[edge.source_key, edge.target_key].add(edge.line)
+            known[edge.source_key, edge.target_key, edge.kind].add(edge.line)
+        edges.append(edge)
+    uses: dict[tuple[str, str, str], tuple[str, set[int]]] = {}
+    for path, site, targets in sorted(answers, key=lambda answer: answer[1].kind == "references"):
         source = symbols.at(path, site.line)
         for target in targets:
             kind = "instantiates" if site.kind == "calls" and target.norm_kind == "class" else site.kind
             if source is None or source is target:
                 continue
-            kinds = known[source.canonical_key, target.canonical_key]
-            if kind not in kinds and not (kinds and kind == "references"):
-                kinds.add(kind)
-                edges.append(GraphEdge(source.canonical_key, target.canonical_key, kind, provenance="pyright",
-                                       rel_path=path, line=site.line))
+            pair = source.canonical_key, target.canonical_key
+            if site.line not in known[pair if kind == "references" else (*pair, kind)]:  # a call says more than a use
+                known[pair].add(site.line)
+                uses.setdefault((*pair, kind), (path, set()))[1].add(site.line)
+    for relation, (path, lines) in uses.items():
+        at = typed.get(relation)
+        lines |= set(edges[at].all_lines) if at is not None else set()
+        every = dict(line=min(lines), lines=tuple(sorted(lines)) if len(lines) > 1 else ())
+        if at is not None:
+            edges[at] = replace(edges[at], **every)
+        else:
+            edges.append(GraphEdge(*relation, provenance="pyright", rel_path=path, verification="typed", **every))
     return replace(snapshot, edges=edges)
 
 

@@ -98,6 +98,14 @@ class SourceOwnership:
         return self.at(owner.get("path"), owner.get("start_line"))
 
 
+def _join_places(row: dict, earlier: dict) -> None:
+    """All lines of both; checked by type only if every one of them is."""
+    if lines := sorted({*(earlier.get("lines") or ()), *(row.get("lines") or ())}):
+        row.update(line=lines[0], lines=lines)
+    if "name" in (earlier.get("verification"), row.get("verification")):
+        row["verification"] = "name"
+
+
 def build_records(units: dict, dispositions: dict, inventory: dict, ranges: dict,
                   sources: dict[str, str], languages: dict[str, str],
                   context: dict | None, graph: dict | None,
@@ -152,8 +160,10 @@ def build_records(units: dict, dispositions: dict, inventory: dict, ranges: dict
             if caller:
                 internal[caller][edge["kind"]] += 1
             continue
-        evidence = {key: edge[key] for key in ("id", "kind", "status", "source", "target", "path", "line", "column")
-                    if key in edge}
+        evidence = {key: edge[key] for key in ("id", "kind", "relation", "status", "source", "target", "path", "line", "lines",
+                                               "column", "verification") if key in edge}
+        if earlier := edge_table.get(edge["id"]):  # one row for the same relation at several places
+            _join_places(evidence, earlier)
         evidence.update(source_symbol=caller, target_symbol=callee,
                         source_name=symbols.get(caller, {}).get("name") or source.get("name") or edge.get("source"),
                         target_name=symbols.get(callee, {}).get("name") or graph_nodes.get(edge.get("target"), {}).get("name") or edge.get("expression") or edge.get("method_full_name") or edge.get("target") or "unknown target")

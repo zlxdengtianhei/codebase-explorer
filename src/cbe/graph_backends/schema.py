@@ -183,6 +183,14 @@ class GraphEdge:
     rel_path: str = ""
     line: int | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: ``typed``: the type of the expression names the target. ``name``: only spelling and imports do.
+    verification: str = "name"
+    #: Every line of the source that uses the target this way; empty when ``line`` is the only one.
+    lines: tuple[int, ...] = ()
+
+    @property
+    def all_lines(self) -> tuple[int, ...]:
+        return self.lines or (() if self.line is None else (self.line,))
 
     def to_dict(self) -> dict[str, Any]:
         # Map edge kind to legacy-compatible category for readers expecting call/import
@@ -200,11 +208,13 @@ class GraphEdge:
             "status": "resolved",
             "confidence": self.confidence,
             "provenance": self.provenance,
+            "verification": self.verification,
         }
         if self.rel_path:
             out["path"] = self.rel_path
         if self.line is not None:
             out["line"] = self.line
+            out["lines"] = list(self.all_lines)
         if self.metadata:
             out["metadata"] = dict(self.metadata)
         return out
@@ -225,6 +235,8 @@ class GraphEdge:
             rel_path=str(data.get("path") or data.get("rel_path") or ""),
             line=data.get("line"),
             metadata=dict(data.get("metadata") or {}),
+            verification=str(data.get("verification") or "name"),
+            lines=tuple(lines) if len(lines := data.get("lines") or ()) > 1 else (),
         )
 
 

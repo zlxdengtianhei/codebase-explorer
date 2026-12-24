@@ -317,7 +317,9 @@ def test_an_interrupt_ends_the_server(repo, server, short, monkeypatch) -> None:
 SAID = [{"say": {"result_without_id": 1}}, {"say": {"id": None, "error": {"code": -32700}}}, {"say": {"id": 99}},
         {"say": {"id": [0]}}, {"say": [1, 2]}, {"say": "text"}, {"say": 5}, {"raw": "garbage\r\n\r\n"},
         {"raw": "Content-Length: 4\r\n\r\n{{{{"}, {"raw": "Content-Length: many\r\n\r\n{}"},
-        {"raw": "Content-Length: 99999999999999999999\r\n\r\n{}"}]
+        {"raw": "Content-Length: 99999999999999999999\r\n\r\n{}"},
+        *({"raw": f"Content-Length: {len(body)}\r\n\r\n{body}"} for body in (
+            '{"jsonrpc": "2.0", "method": "x", "params": %s}' % number for number in ("NaN", "Infinity", "-Infinity")))]
 
 
 def _place(uri: str, line: object = 0, character: object = 4, end: object = None) -> dict:
@@ -327,7 +329,7 @@ def _place(uri: str, line: object = 0, character: object = 4, end: object = None
 
 LOCATED = [{"reply": value} for value in (
     5, "x", [5], [{"uri": 1}], {"uri": "file:///x"}, [_place("file:///x", -1)], [_place("file:///x", "1")],
-    [_place("file://[", 1)], _place("file:///x", False), _place("file:///x", 0, True), _place("file:///x", 0.0),
+    _place("file:///x", False), _place("file:///x", 0, True), _place("file:///x", 0.0),
     _place("file:///x", 1, 4, {"line": 0, "character": 9}), _place("file:///x", 1, 4, {"line": 1}),
     {"uri": "file:///x", "range": {"start": {"line": 1, "character": 4}}})]
 
@@ -443,3 +445,130 @@ def test_the_interpreter_takes_paths_as_they_are(tmp_path, monkeypatch, name) ->
 def test_windows_is_said_to_be_unsupported(server, monkeypatch) -> None:
     monkeypatch.setattr(pyright_overlay.sys, "platform", "win32")
     assert "Linux and macOS" in PyrightOverlay(server({})).unavailable_reason()
+
+
+@pytest.mark.parametrize("uri", ["file://[", "https://evil/app.py", "file://host/app.py", "file:///app.py?y", "file://[/app.py"])
+def test_a_place_outside_the_files_of_the_graph_is_no_symbol(repo, uri) -> None:
+    symbols = pyright_overlay._Symbols(_base(repo), repo)
+    assert symbols.defined_at(_place(uri, 0, 6)) is None and symbols.alias_at(_place(uri, 0, 6)) is None
+
+
+def test_a_place_is_found_however_the_server_quotes_the_path(tmp_path) -> None:
+    root = tmp_path / "a #b (中文) 100%41@c+d"
+    root.mkdir()
+    for name, text in FILES.items():
+        (root / name).write_text(text, encoding="utf-8")
+    symbols, uri = pyright_overlay._Symbols(_base(root), root), (root / "app.py").as_uri()
+    for said in (uri, uri.replace("@", "%40").replace("+", "%2B").replace("(", "%28")):
+        assert symbols.defined_at(_place(said, 0, 6)).name == "Flask"
+
+
+# ---- a declaration for the type checker alone stands for the member that runs
+STUBBED = {
+    "base.py": "class Root:\n    def units(self):\n        return 0\n\n\nclass Plain(Root):\n    def units(self):\n        return 1\n",
+    "other.py": "class Other:\n    def units(self):\n        return 2\n",
+    "quantity.py": ("from typing import TYPE_CHECKING\nfrom base import Plain\nfrom other import Other\n\n\n"
+                    "class Mixed(Plain):\n    pass\n\n\nclass Quantity(Mixed, Other):\n    if TYPE_CHECKING:\n\n"
+                    "        @property\n        def units(self) -> int: ...\n"),
+    "test_it.py": "def test_units(q):\n    q.units\n\n\ndef test_other(q):\n    q.units\n"}
+
+
+def _stubbed(root: Path, files: dict[str, str]) -> GraphSnapshot:
+    root.mkdir()
+    for name, text in files.items():
+        (root / name).write_text(text, encoding="utf-8")
+    quantity = files["quantity.py"].split("\n")
+    start = next(i for i, line in enumerate(quantity, 1) if "@property" in line)
+    rows = [("base.py", "class", "Root", "Root", 1, 3), ("base.py", "method", "units", "Root.units", 2, 3),
+            ("base.py", "class", "Plain", "Plain", 6, 8), ("base.py", "method", "units", "Plain.units", 7, 8),
+            ("other.py", "class", "Other", "Other", 1, 3), ("other.py", "method", "units", "Other.units", 2, 3),
+            ("quantity.py", "class", "Mixed", "Mixed", 6, 7), ("quantity.py", "class", "Quantity", "Quantity", 10, len(quantity) - 1),
+            ("quantity.py", "method", "units", "Quantity.units", start, start + 1),
+            ("test_it.py", "function", "test_units", "test_units", 1, 2), ("test_it.py", "function", "test_other", "test_other", 5, 6)]
+    nodes = assign_canonical_keys([RawSymbol(str(i), path, kind, name, qname, first, last, language="python")
+                                   for i, (path, kind, name, qname, first, last) in enumerate(rows)], root)
+    extends = dict(kind="extends", rel_path="quantity.py")
+    return GraphSnapshot("stub", "1", str(root), {n.canonical_key: n for n in nodes}, [
+        GraphEdge("quantity.py::class::Quantity", "quantity.py::class::Mixed", line=10, **extends),
+        GraphEdge("base.py::class::Plain", "base.py::class::Root", line=6, kind="extends", rel_path="base.py"),
+        GraphEdge(TEST + "test_other", "quantity.py::method::Quantity.units", kind="references", rel_path="test_it.py", line=6)])
+
+
+def _stub_answers(files: dict[str, str]) -> dict:
+    lines = files["quantity.py"].split("\n")
+    at = ["quantity.py", next(i for i, line in enumerate(lines, 1) if "def units(self) -> int: ..." in line), "units"]
+    return {"test_it.py:2:units": at, "test_it.py:6:units": at,
+            "quantity.py:6:Plain": ["base.py", 6, "Plain"], "quantity.py:10:Other": ["other.py", 1, "Other"]}
+
+
+def test_a_declaration_for_the_type_checker_stands_for_the_member_that_runs(tmp_path, server) -> None:
+    """The nearest body in the order Python looks: neither the other base nor what the found one overrides."""
+    root = tmp_path / "repo"
+    after = PyrightOverlay(server(_stub_answers(STUBBED))).overlay(_stubbed(root, STUBBED), root)
+    for test in ("test_units", "test_other"):  # the base graph had linked the second to the declaration
+        assert _calls(after, test) == {("base.py::method::Plain.units", "references")}
+
+
+@pytest.mark.parametrize("change", ["no body anywhere", "a body beside it", "an else branch"])
+def test_a_declaration_that_nothing_stands_behind_keeps_its_edge(tmp_path, server, change) -> None:
+    files = dict(STUBBED)
+    if change == "no body anywhere":
+        for name in ("base.py", "other.py"):
+            files[name] = files[name].replace("def units", "def other")
+    elif change == "a body beside it":
+        files["quantity.py"] = files["quantity.py"].replace("-> int: ...", "-> int: ... ; return 5").replace("... ; ", "")
+    else:
+        files["quantity.py"] += "    else:\n        units = property(lambda self: 7)\n"
+    root = tmp_path / "repo"
+    snapshot = _stubbed(root, files)
+    if change == "no body anywhere":
+        snapshot.nodes = {key: node for key, node in snapshot.nodes.items() if node.name != "units" or "Quantity" in key}
+    answers = _stub_answers(STUBBED)
+    after = PyrightOverlay(server(answers)).overlay(snapshot, root)
+    assert _calls(after, "test_units") == {("quantity.py::method::Quantity.units", "references")}
+
+
+# ---- what an edge says about itself
+def _twice(repo: Path, body: str) -> GraphSnapshot:
+    text = "def test_run(project):\n" + "".join(f"    {line}\n" for line in body.split("; "))
+    (repo / "test_it.py").write_text(text, encoding="utf-8")
+    base = _base(repo)
+    nodes = {key: node for key, node in base.nodes.items() if not key.startswith("test_it")}
+    [test] = assign_canonical_keys([RawSymbol("t", "test_it.py", "function", "test_run", "test_run", 1, len(body.split("; ")) + 1,
+                                              language="python")], repo)
+    return GraphSnapshot("stub", "1", str(repo), {**nodes, test.canonical_key: test}, [])
+
+
+ROUTE, FLASK = "app.py::method::Flask.route", "app.py::class::Flask"
+
+
+def test_every_line_of_a_repeated_use_is_kept(repo, server) -> None:
+    snapshot = _twice(repo, "a.route(); a.route(); pass; a.route()")
+    after = PyrightOverlay(server({f"test_it.py:{n}:route": ["app.py", 2, "route"] for n in (2, 3, 5)})).overlay(snapshot, repo)
+    [edge] = after.edges
+    assert (edge.line, edge.lines, edge.verification) == (2, (2, 3, 5), "typed")
+    row = edge.to_dict()
+    assert (row["line"], row["lines"], row["verification"], row["relation"]) == (2, [2, 3, 5], "typed", "calls")
+    assert GraphEdge.from_dict(json.loads(json.dumps(row))) == edge
+
+
+def test_a_confirmed_base_edge_is_typed_gets_the_other_lines_and_one_without_an_answer_stays_by_name(repo, server) -> None:
+    snapshot = _twice(repo, "a.route(); a.route(); b.assert_success()")
+    call = dict(source_key=TEST + "test_run", kind="calls", rel_path="test_it.py")
+    snapshot.edges = [GraphEdge(target_key=ROUTE, line=2, **call),
+                      GraphEdge(target_key="run.py::method::ToxRunOutcome.assert_success", line=4, **call)]
+    after = PyrightOverlay(server({f"test_it.py:{n}:route": ["app.py", 2, "route"] for n in (2, 3)})).overlay(snapshot, repo)
+    assert [(e.target_key, e.provenance, e.verification, e.all_lines) for e in after.edges] == [
+        (ROUTE, "extracted", "typed", (2, 3)), ("run.py::method::ToxRunOutcome.assert_success", "extracted", "name", (4,))]
+
+
+def test_a_call_and_a_type_annotation_of_one_class_are_two_relations(repo, server) -> None:
+    snapshot = _twice(repo, "x = Flask(); y: Flask = x; Flask(Flask)")
+    after = PyrightOverlay(server({f"test_it.py:{n}:Flask": ["app.py", 1, "Flask"] for n in (2, 3, 4)})).overlay(snapshot, repo)
+    assert {(e.kind, e.all_lines) for e in after.edges} == {("instantiates", (2, 4)), ("references", (3,))}
+
+
+def test_without_the_overlay_every_edge_says_it_is_by_name(repo, tmp_path, capsys) -> None:
+    _, _, graph, _ = _build(repo, tmp_path, capsys)
+    assert graph["edges"] and {e["verification"] for e in graph["edges"]} == {"name"}
+    assert all(e["lines"] == [e["line"]] for e in graph["edges"] if e.get("line"))
