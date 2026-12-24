@@ -38,7 +38,7 @@ from urllib.parse import unquote
 here = Path(__file__).parent
 answers, log, texts = json.loads((here / "answers.json").read_text()), (here / "log").open("a"), {{}}
 def send(message):
-    body = json.dumps(message).encode()
+    body = json.dumps({{"jsonrpc": "2.0", **message}} if isinstance(message, dict) else message).encode()
     sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(body) + body); sys.stdout.buffer.flush()
 while True:
     size = 0
@@ -57,6 +57,12 @@ while True:
             send(answers["say"])
         elif "reply" in answers:
             send({{"id": message["id"], "result": answers["reply"]}})
+            continue
+        elif "answer" in answers:  # the right shape, with some fields changed, left out or sent twice
+            answer = {{"jsonrpc": "2.0", "id": message["id"], "result": answers["place"], **answers["answer"]}}
+            for _ in range(answers.get("times", 1)):
+                body = json.dumps({{key: value for key, value in answer.items() if value != "left out"}}).encode()
+                sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(body) + body); sys.stdout.buffer.flush()
             continue
         if "exit" in answers:
             sys.exit(3)
@@ -312,10 +318,18 @@ SAID = [{"say": {"result_without_id": 1}}, {"say": {"id": None, "error": {"code"
         {"say": {"id": [0]}}, {"say": [1, 2]}, {"say": "text"}, {"say": 5}, {"raw": "garbage\r\n\r\n"},
         {"raw": "Content-Length: 4\r\n\r\n{{{{"}, {"raw": "Content-Length: many\r\n\r\n{}"},
         {"raw": "Content-Length: 99999999999999999999\r\n\r\n{}"}]
+
+
+def _place(uri: str, line: object = 0, character: object = 4, end: object = None) -> dict:
+    return {"uri": uri, "range": {"start": {"line": line, "character": character},
+                                  "end": end or {"line": 9, "character": 9}}}
+
+
 LOCATED = [{"reply": value} for value in (
-    5, "x", [5], [{"uri": 1}], {"uri": "file:///x"}, [{"uri": "file:///x", "range": {"start": {"line": -1, "character": 0}}}],
-    [{"uri": "file:///x", "range": {"start": {"line": "1", "character": 0}}}],
-    [{"uri": "file://[", "range": {"start": {"line": 1, "character": 0}}}])]
+    5, "x", [5], [{"uri": 1}], {"uri": "file:///x"}, [_place("file:///x", -1)], [_place("file:///x", "1")],
+    [_place("file://[", 1)], _place("file:///x", False), _place("file:///x", 0, True), _place("file:///x", 0.0),
+    _place("file:///x", 1, 4, {"line": 0, "character": 9}), _place("file:///x", 1, 4, {"line": 1}),
+    {"uri": "file:///x", "range": {"start": {"line": 1, "character": 4}}})]
 
 
 @pytest.mark.parametrize("stage, how", [*((stage, how) for stage in STAGES for how in SAID), *((STAGES[1], how) for how in LOCATED)])
@@ -324,6 +338,75 @@ def test_an_answer_that_breaks_the_protocol_leaves_the_base_graph(repo, tmp_path
     code, printed, graph, err = _build(repo, tmp_path, capsys, "--overlay", "pyright", "--pyright-bin", str(binary))
     assert code == 0 and graph["nodes"] and printed["backend"]["overlay_sources"] == []
     assert "the graph was built without the pyright overlay: pyright-langserver sent " in err and _gone(short[0].pid)
+
+
+@pytest.fixture
+def two_uses(tmp_path: Path) -> Path:
+    """Two files that each use one function of ``foo.py``, and a function that nothing calls."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    for name, text in {"foo.py": "def amount_due(value):\n    return value * 7\n\n\ndef amount_paid():\n    return 0\n",
+                       "bar.py": "from foo import amount_due\n\n\ndef pay():\n    return amount_due(3)\n",
+                       "baz.py": "from foo import amount_paid\n\n\ndef check():\n    return amount_paid()\n",
+                       "other.py": "def wrong_place():\n    return False\n"}.items():
+        (root / name).write_text(text, encoding="utf-8")
+    return root
+
+
+def _with_answer(repo: Path, tmp_path: Path, server, capsys, stage: str, **how) -> tuple:
+    """The graph without the overlay, then with a server that gives ``how`` as its answer at ``stage``."""
+    _, _, base, _ = _build(repo, tmp_path, capsys)
+    place = {} if stage == "initialize" else _place((repo / "other.py").as_uri(), end={"line": 0, "character": 15})
+    binary = server({"at": stage, "place": place, "child": 1, **how})
+    code, printed, graph, err = _build(repo, tmp_path, capsys, "--overlay", "pyright", "--pyright-bin", str(binary))
+    assert all(map(_gone, json.loads((binary.parent / "pids").read_text())))
+    return base, graph, code, printed["backend"]["overlay_sources"], err
+
+
+BROKEN = {
+    "id is false": {"id": False}, "id is true": {"id": True}, "id is 0.0": {"id": 0.0}, "id is text": {"id": "0"},
+    "id is null": {"id": None}, "id is missing": {"id": "left out"},
+    "result and error": {"error": {"code": -32603, "message": "internal error"}}, "result and a null error": {"error": None},
+    "another version": {"jsonrpc": "invalid"}, "version as a number": {"jsonrpc": 2.0}, "no version": {"jsonrpc": "left out"},
+    "no result and no error": {"result": "left out"},
+    "an error": {"result": "left out", "error": {"code": -32600, "message": "bad"}}}
+
+
+@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("answer", BROKEN.values(), ids=BROKEN)
+def test_an_answer_that_is_no_json_rpc_response_changes_no_edge(two_uses, tmp_path, server, short, capsys, stage, answer) -> None:
+    """Each answer names a function that nothing calls; taken for true, it would be an edge of confidence 1.0."""
+    base, graph, code, overlays, err = _with_answer(two_uses, tmp_path, server, capsys, stage, answer=answer)
+    assert (graph["nodes"], graph["edges"]) == (base["nodes"], base["edges"])
+    assert code == 0 and overlays == [] and [row["code"] for row in graph["diagnostics"]][-1] == "overlay_failed"
+    assert "the graph was built without the pyright overlay: pyright-langserver sent " in err
+
+
+def test_the_same_answer_in_the_right_form_is_taken(two_uses, tmp_path, server, short, capsys) -> None:
+    _, graph, code, overlays, err = _with_answer(two_uses, tmp_path, server, capsys, STAGES[1], answer={})
+    assert (code, overlays, err) == (0, ["pyright"], "")
+    assert {(e["source"], e["target"]) for e in graph["edges"] if e["provenance"] == "pyright"} == {
+        ("bar.py::function::pay", "other.py::function::wrong_place"),
+        ("baz.py::function::check", "other.py::function::wrong_place")}
+
+
+def test_an_answer_sent_twice_is_not_taken_for_the_answer_about_the_next_file(two_uses, tmp_path, server, short, capsys) -> None:
+    base, graph, code, overlays, err = _with_answer(two_uses, tmp_path, server, capsys, STAGES[1], answer={}, times=2)
+    assert graph["edges"] == base["edges"] and code == 0 and overlays == [] and "to nothing that was asked" in err
+
+
+@pytest.mark.parametrize("result", [None, [], 5, "x"])
+def test_an_initialize_result_that_is_no_object_leaves_the_base_graph(two_uses, tmp_path, server, short, capsys, result) -> None:
+    base, graph, code, overlays, err = _with_answer(two_uses, tmp_path, server, capsys, "initialize", answer={"result": result})
+    assert graph["edges"] == base["edges"] and code == 0 and overlays == [] and "pyright-langserver sent " in err
+
+
+@pytest.mark.parametrize("notice", [{"jsonrpc": "1.0", "method": "window/logMessage"}, {"method": 5},
+                                    {"method": "x", "id": False}, {"method": "x", "id": 1, "result": None}])
+def test_a_request_or_notice_of_the_server_is_checked_too(repo, tmp_path, server, short, capsys, notice) -> None:
+    binary = server({"at": STAGES[1], "say": notice})
+    code, printed, _, err = _build(repo, tmp_path, capsys, "--overlay", "pyright", "--pyright-bin", str(binary))
+    assert code == 0 and printed["backend"]["overlay_sources"] == [] and "pyright-langserver sent " in err
 
 
 def test_a_place_past_the_end_of_its_file_is_no_symbol(repo) -> None:

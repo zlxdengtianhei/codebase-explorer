@@ -11,6 +11,7 @@ The repository is only read: files are sent over the protocol and nothing is wri
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import queue
@@ -122,13 +123,25 @@ def _broken(what: object) -> GraphBackendError:
     return GraphBackendError(f"pyright-langserver sent {what}", backend="pyright")
 
 
+def _checked(message: Any) -> dict:
+    """A JSON-RPC 2.0 message: a call, a result or an error, and exactly one of them. The types are compared
+    as they are, because ``False == 0`` would make ``"id": false`` the answer to request 0."""
+    if (not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or type(message.get("id", 0)) not in (int, str)
+            or len({"method", "result", "error"} & message.keys()) != 1 or not isinstance(message.get("method", ""), str)):
+        raise _broken(f"a message that is not JSON-RPC 2.0: {str(message)[:80]}")
+    return message
+
+
 def _locations(found: Any) -> list[dict]:
     """The locations in the answer to a definition request; anything else is an error of the server."""
     locations = [found] if isinstance(found, dict) else [] if found is None else found
     for location in locations if isinstance(locations, list) else [locations]:
         match location:
-            case {"uri": str(), "range": {"start": {"line": int(line), "character": int(character)}}} if min(line, character) >= 0:
-                continue
+            case {"uri": str(), "range": {"start": {"line": line, "character": character},
+                                          "end": {"line": last, "character": end}}}:
+                if {*map(type, (line, character, last, end))} == {int} and min(line, character, end) >= 0 and (
+                        (line, character) <= (last, end)):
+                    continue
         raise _broken(f"something that is no location: {str(location)[:80]}")
     return locations
 
@@ -149,6 +162,7 @@ class _Server:
         self._inbox: queue.Queue = queue.Queue()  # messages, then None or what was wrong with the output
         self._outbox: queue.Queue = queue.Queue()  # messages, then None
         self._open: set[str] = set()
+        self._numbers = itertools.count()  # of the requests; none is used twice, so a late answer fits no later one
         # In a process group of its own: some installs of pyright are a script that starts the server.
         self._process = subprocess.Popen([str(binary), "--stdio"], cwd=scratch, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
@@ -158,9 +172,11 @@ class _Server:
             for thread in self._threads:
                 thread.start()
             folder = {"uri": root.as_uri(), "name": root.name}
-            self.ask("initialize", [{
+            [found] = self.ask("initialize", [{
                 "processId": os.getpid(), "rootUri": folder["uri"], "workspaceFolders": [folder],
                 "capabilities": {"workspace": {"configuration": True, "workspaceFolders": True}}}])
+            if not isinstance(found, dict):
+                raise _broken(f"no object as the result of initialize: {str(found)[:80]}")
             self.send(method="initialized", params={})
         except BaseException:
             self.close()
@@ -192,16 +208,19 @@ class _Server:
         self._outbox.put(json.dumps({"jsonrpc": "2.0", **message}).encode())
 
     def ask(self, method: str, requests: list[dict]) -> list[Any]:
-        """Send all requests, then return their results in the same order (None for an error)."""
-        for number, params in enumerate(requests):
+        """Send all requests, then return their results in the same order. An error for one of them is an error
+        of the server: nothing it said is used."""
+        asked = [(next(self._numbers), params) for params in requests]
+        for number, params in asked:
             self.send(id=number, method=method, params=params)
-        results: dict[int, Any] = {}
-        while len(results) < len(requests):
-            match self._inbox.get(timeout=SILENCE_LIMIT):
-                case None:
-                    raise EOFError
-                case Exception() as exc:
-                    raise _broken(f"output that is not JSON-RPC ({exc})") from exc
+        waiting, results = {number for number, _ in asked}, {}
+        while waiting:
+            message = self._inbox.get(timeout=SILENCE_LIMIT)
+            if message is None:
+                raise EOFError
+            if isinstance(message, Exception):
+                raise _broken(f"output that is not JSON-RPC ({message})") from message
+            match _checked(message):
                 case {"method": "workspace/configuration", "id": number, "params": {"items": [*items]}}:
                     self.send(id=number, result=[self._settings.get(str(item.get("section")), {}) if isinstance(item, dict)
                                                  else {} for item in items])
@@ -209,11 +228,14 @@ class _Server:
                     self.send(id=number, result=None)
                 case {"method": _}:
                     pass
-                case {"id": int(number), **rest} if 0 <= number < len(requests) and number not in results:
-                    results[number] = rest.get("result")
-                case message:
+                case {"id": number, "result": found} if number in waiting:
+                    waiting.remove(number)
+                    results[number] = found
+                case {"id": number, "error": error} if number in waiting:
+                    raise _broken(f"an error for {method}: {str(error)[:80]}")
+                case _:
                     raise _broken(f"an answer to nothing that was asked: {str(message)[:80]}")
-        return [results[number] for number in range(len(requests))]
+        return [results[number] for number, _ in asked]
 
     def definitions(self, uri: str, text: bytes, positions: list[tuple[int, int]]) -> list[list[dict]]:
         """The locations that define the name at each (line, character) of a file, both counted from 0."""
