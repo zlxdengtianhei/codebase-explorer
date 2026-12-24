@@ -27,8 +27,9 @@ import tempfile
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -125,29 +126,71 @@ def _sites(source: bytes, defined: Collection[str], only_here: Collection[str]) 
         if wanted(name := node.text.decode()):
             row, column = node.start_point
             kind, top = _edge_kind(node)
-            before = lines[row][:column].decode("utf-8", "replace")
             sites.append(_Site(name, frozenset({row + 1, top.start_point[0] + 1}), row + 1,
-                               len(before.encode("utf-16-le")) // 2, kind))
+                               _utf16(lines[row][:column]), kind))
     return sorted(sites, key=lambda site: (site.line, site.character))
 
 
-def _declared_only(source: bytes) -> set[tuple[str, int]]:
-    """The methods that a class body writes, without a body of their own, under ``if TYPE_CHECKING:``: name and
-    line, of the ``def`` and of its first decorator. They do not exist when the program runs."""
-    found: set[tuple[str, int]] = set()
-    if b"TYPE_CHECKING" not in source:
-        return found
+def _utf16(before: bytes) -> int:
+    """The column behind these bytes of a line, as the protocol counts it."""
+    return len(before.decode("utf-8", "replace").encode("utf-16-le")) // 2
+
+
+def _classes(source: bytes) -> tuple[set[tuple[str, int]], dict[tuple[str, int], list[tuple[str, int, int]]]]:
+    """What a file writes in its classes. First the methods without a body of their own under ``if
+    TYPE_CHECKING:``, which do not exist when the program runs. Then the bases of every class in the order
+    written: the dotted name, and the line and column of its last part. A method or class is given by its name and
+    line, of the ``def`` or ``class`` and of its first decorator."""
+    declared: set[tuple[str, int]] = set()
+    bases: dict[tuple[str, int], list[tuple[str, int, int]]] = {}
     with contextlib.suppress(SyntaxError, ValueError, RecursionError):  # code of another Python version
+        lines = source.split(b"\n")
         for owner in ast.walk(ast.parse(source)):
-            for block in owner.body if isinstance(owner, ast.ClassDef) else ():
+            if not isinstance(owner, ast.ClassDef):
+                continue
+            written = []
+            for base in owner.bases:
+                base = base.value if isinstance(base, ast.Subscript) else base
+                if isinstance(base, ast.Name | ast.Attribute):
+                    dotted, line = ast.unparse(base), base.end_lineno
+                    start = base.end_col_offset - len(dotted.rpartition(".")[2].encode())
+                    written.append((dotted, line, _utf16(b"".join(lines[line - 1:line])[:start])))
+            bases |= dict.fromkeys(((owner.name, at.lineno) for at in (owner, *owner.decorator_list[:1])), written)
+            for block in owner.body:
                 if (isinstance(block, ast.If) and not block.orelse
                         and getattr(block.test, "id", getattr(block.test, "attr", "")) == "TYPE_CHECKING"):
                     for item in block.body:
                         if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef) and all(
                                 isinstance(line, ast.Pass) or isinstance(line, ast.Expr) and isinstance(line.value, ast.Constant)
                                 for line in item.body):
-                            found |= {(item.name, at.lineno) for at in (item, *item.decorator_list[:1])}
-    return found
+                            declared |= {(item.name, at.lineno) for at in (item, *item.decorator_list[:1])}
+    return declared, bases
+
+
+def _mro(start: str, bases: Callable[[str], tuple[str, ...]]) -> list[str]:
+    """The order in which Python looks through a class and its bases (C3). Where there is none, because the graph
+    has a ring or bases that contradict each other: the nearest first."""
+    @cache
+    def order(cls: str) -> tuple[str, ...]:
+        if cls in entered:
+            raise ValueError(f"{cls} is a base of itself")
+        entered.add(cls)
+        rows, found = [*map(order, bases(cls)), bases(cls)], [cls]
+        while rows := [row for row in rows if row]:
+            head = next((row[0] for row in rows if not any(row[0] in other[1:] for other in rows)), None)
+            if head is None:
+                raise ValueError(f"the bases of {cls} have no order")
+            found.append(head)
+            rows = [row[row[0] == head:] for row in rows]
+        return tuple(found)
+
+    entered: set[str] = set()
+    with contextlib.suppress(ValueError, RecursionError):
+        return list(order(start))
+    near = [start]
+    for cls in near:
+        near += [base for base in bases(cls) if base not in near]
+    return near
 
 
 def _broken(what: object) -> GraphBackendError:
@@ -389,40 +432,50 @@ def _past_declarations(snapshot: GraphSnapshot, symbols: _Symbols,
                        answers: list[tuple[str, _Site, list[GraphNode]]]) -> list[tuple[str, _Site, list[GraphNode]]]:
     """An answer that is a declaration for the type checker alone becomes the member that runs: the first one with
     a body in the order in which Python looks through the base classes. Without one the answer stays."""
-    declared = {path: found for path, source in symbols.text.items() if (found := _declared_only(source))}
+    read = cache(lambda path: _classes(symbols.text.get(path, b"")))
+    checked = {path for path, source in symbols.text.items() if b"TYPE_CHECKING" in source}
 
     def is_declared(node: GraphNode) -> bool:
-        return (node.name, node.span.start_line) in declared.get(node.rel_path, ())
+        return node.rel_path in checked and (node.name, node.span.start_line) in read(node.rel_path)[0]
 
     if not any(is_declared(node) for *_, targets in answers for node in targets):
         return answers
-    bases: dict[str, dict[tuple[int, int], str]] = defaultdict(dict)  # class -> line and column -> a base
-    asked = {(path, line, site.name) for path, site, targets in answers if targets for line in site.lines}
+    told = {(path, site.line, site.character): targets for path, site, targets in answers if site.kind == "extends"}
+    linked: dict[str, list[GraphNode]] = defaultdict(list)
     for edge in snapshot.edges:
-        target = snapshot.nodes.get(edge.target_key)
-        if edge.kind == "extends" and target and (edge.rel_path, edge.line, target.name) not in asked:
-            written = (symbols.lines.get(edge.rel_path) or [b""])[max(0, (edge.line or 1) - 1):][:1] or [b""]
-            bases[edge.source_key][edge.line or 0, written[0].find(target.name.encode())] = edge.target_key
-    for path, site, targets in answers:
-        if site.kind == "extends" and (owner := symbols.at(path, site.line)):
-            bases[owner.canonical_key].update({(site.line, site.character): node.canonical_key for node in targets[:1]})
-    members = {(node.rel_path, node.norm_qname): node for nodes in symbols.by_file.values() for node in nodes
-               if node.norm_kind != "module" and not is_declared(node)}
+        if edge.kind == "extends" and edge.target_key in snapshot.nodes:
+            linked[edge.source_key].append(snapshot.nodes[edge.target_key])
+    named: dict[tuple[str, str], list[GraphNode]] = defaultdict(list)
+    for path, nodes in symbols.by_file.items():
+        for node in nodes:
+            if node.norm_kind != "module":
+                named[path, node.norm_qname].append(node)
+
+    @cache
+    def bases(key: str) -> tuple[str, ...]:
+        """The bases of a class that are in the graph, in the order written: pyright's answer; the base graph's
+        where pyright has none; for a name it was not asked about, the class of that name above in the file."""
+        cls = snapshot.nodes[key]
+        written = read(cls.rel_path)[1].get((cls.name, cls.span.start_line), ())
+        found = [told.get((cls.rel_path, line, column)) for _, line, column in written]
+        taken = {key, *(targets[0].canonical_key for targets in found if targets)}
+        for at, (dotted, *_) in enumerate(written):
+            if found[at] is None:
+                scope = cls.norm_qname.rpartition(".")[0]
+                near = [node for name in (dotted, f"{scope}.{dotted}") for node in named.get((cls.rel_path, name), ())]
+                found[at] = sorted((node for node in near if node.norm_kind == "class" and node.span.start_line < cls.span.start_line),
+                                   key=lambda node: -node.span.start_line)
+            elif not found[at]:
+                found[at] = [node for node in linked[key] if node.name == dotted.rpartition(".")[2] and node.canonical_key not in taken]
+        return tuple(dict.fromkeys(targets[0].canonical_key for targets in found if targets and targets[0].canonical_key != key))
 
     def runs(node: GraphNode) -> GraphNode:
         owner, _, name = node.norm_qname.rpartition(".")
-        order, seen = [], set()
-
-        def visit(cls: GraphNode) -> None:  # the reverse of ``order`` is a class, then its bases from left to right
-            seen.add(cls.canonical_key)
-            for _, key in sorted(bases[cls.canonical_key].items(), reverse=True):
-                if key not in seen:
-                    visit(snapshot.nodes[key])
-            order.append(cls)
-
-        if start := members.get((node.rel_path, owner)):
-            visit(start)
-        return next((found for cls in reversed(order) if (found := members.get((cls.rel_path, f"{cls.norm_qname}.{name}")))), node)
+        around = [cls for cls in named.get((node.rel_path, owner), ()) if cls.span.start_line <= node.span.start_line <= cls.span.end_line]
+        order = [snapshot.nodes[key] for key in _mro(around[-1].canonical_key, bases)] if around else []
+        bodies = (found for cls in order for found in reversed(named.get((cls.rel_path, f"{cls.norm_qname}.{name}"), ()))
+                  if not is_declared(found))
+        return next(bodies, node)
 
     return [(path, site, [runs(node) if is_declared(node) else node for node in targets]) for path, site, targets in answers]
 

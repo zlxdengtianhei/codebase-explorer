@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import subprocess
 import sys
 import time
@@ -474,7 +475,7 @@ STUBBED = {
     "test_it.py": "def test_units(q):\n    q.units\n\n\ndef test_other(q):\n    q.units\n"}
 
 
-def _stubbed(root: Path, files: dict[str, str]) -> GraphSnapshot:
+def _stubbed(root: Path, files: dict[str, str], mixed: str = "Mixed") -> GraphSnapshot:
     root.mkdir()
     for name, text in files.items():
         (root / name).write_text(text, encoding="utf-8")
@@ -483,14 +484,14 @@ def _stubbed(root: Path, files: dict[str, str]) -> GraphSnapshot:
     rows = [("base.py", "class", "Root", "Root", 1, 3), ("base.py", "method", "units", "Root.units", 2, 3),
             ("base.py", "class", "Plain", "Plain", 6, 8), ("base.py", "method", "units", "Plain.units", 7, 8),
             ("other.py", "class", "Other", "Other", 1, 3), ("other.py", "method", "units", "Other.units", 2, 3),
-            ("quantity.py", "class", "Mixed", "Mixed", 6, 7), ("quantity.py", "class", "Quantity", "Quantity", 10, len(quantity) - 1),
+            ("quantity.py", "class", mixed, mixed, 6, 7), ("quantity.py", "class", "Quantity", "Quantity", 10, len(quantity) - 1),
             ("quantity.py", "method", "units", "Quantity.units", start, start + 1),
             ("test_it.py", "function", "test_units", "test_units", 1, 2), ("test_it.py", "function", "test_other", "test_other", 5, 6)]
     nodes = assign_canonical_keys([RawSymbol(str(i), path, kind, name, qname, first, last, language="python")
                                    for i, (path, kind, name, qname, first, last) in enumerate(rows)], root)
     extends = dict(kind="extends", rel_path="quantity.py")
     return GraphSnapshot("stub", "1", str(root), {n.canonical_key: n for n in nodes}, [
-        GraphEdge("quantity.py::class::Quantity", "quantity.py::class::Mixed", line=10, **extends),
+        GraphEdge("quantity.py::class::Quantity", f"quantity.py::class::{mixed}", line=10, **extends),
         GraphEdge("base.py::class::Plain", "base.py::class::Root", line=6, kind="extends", rel_path="base.py"),
         GraphEdge(TEST + "test_other", "quantity.py::method::Quantity.units", kind="references", rel_path="test_it.py", line=6)])
 
@@ -502,11 +503,13 @@ def _stub_answers(files: dict[str, str]) -> dict:
             "quantity.py:6:Plain": ["base.py", 6, "Plain"], "quantity.py:10:Other": ["other.py", 1, "Other"]}
 
 
-@pytest.mark.parametrize("bases, runs", [("Mixed, Other", "base.py::method::Plain.units"), ("Other, Mixed", "other.py::method::Other.units")])
+@pytest.mark.parametrize("bases, runs", [("Mixed, Other", "base.py::method::Plain.units"), ("Other, Mixed", "other.py::method::Other.units"),
+                                         ("Other, Quant", "other.py::method::Other.units")])
 def test_a_declaration_for_the_type_checker_stands_for_the_member_that_runs(tmp_path, server, bases, runs) -> None:
     """The nearest body in the order Python looks: neither the other base nor what the found one overrides."""
-    root, files = tmp_path / "repo", {**STUBBED, "quantity.py": STUBBED["quantity.py"].replace("Mixed, Other", bases)}
-    after = PyrightOverlay(server(_stub_answers(files))).overlay(_stubbed(root, files), root)
+    mixed = "Quant" if "Quant" in bases else "Mixed"  # its name is also the start of ``Quantity``
+    root, files = tmp_path / "repo", {**STUBBED, "quantity.py": STUBBED["quantity.py"].replace("Mixed, Other", bases).replace("Mixed", mixed)}
+    after = PyrightOverlay(server(_stub_answers(files))).overlay(_stubbed(root, files, mixed), root)
     for test in ("test_units", "test_other"):  # the base graph had linked the second to the declaration
         assert _calls(after, test) == {(runs, "references")}
 
@@ -528,6 +531,69 @@ def test_a_declaration_that_nothing_stands_behind_keeps_its_edge(tmp_path, serve
     answers = _stub_answers(STUBBED)
     after = PyrightOverlay(server(answers)).overlay(snapshot, root)
     assert _calls(after, "test_units") == {("quantity.py::method::Quantity.units", "references")}
+
+
+def _runs(tmp_path: Path, server, files: dict[str, str], answers: dict, backend: str = "ast") -> set[tuple[str, str]]:
+    """What ``q.run()`` in ``user.py`` calls in the graph that `cbe graph build` writes."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    for name, text in {**files, "user.py": "from sub import Sub\n\n\ndef use(q: Sub):\n    return q.run()\n"}.items():
+        (root / name).write_text(text, encoding="utf-8")
+    line = next(i for i, text in enumerate(files["sub.py"].split("\n"), 1) if "def run(self) -> int: ..." in text)
+    binary = server({**answers, "user.py:5:run": ["sub.py", line, "run"]})
+    assert cli.main(["graph", "build", str(root), "--output", str(tmp_path / "g.json"), "--backend", backend, "--pyright-bin", str(binary)]) == 0
+    return {(edge["target"], edge["verification"]) for edge in json.loads((tmp_path / "g.json").read_text())["edges"]
+            if edge["source"] == "user.py::function::use" and edge["relation"] == "calls"}
+
+
+STUB = "    if TYPE_CHECKING:\n        def run(self) -> int: ...\n"
+BODY = "    def run(self):\n        return 1\n"
+OTHER = {"other.py": f"class Other:\n{BODY}\n\nclass BaseMixin:\n    pass\n"}
+
+
+@pytest.mark.parametrize("sub, answers, runs", [
+    # A(X, Y) and B(X) share X: Python looks into B before Y
+    (f"class X: pass\nclass Y:\n{BODY}class A(X, Y): pass\nclass B(X):\n{BODY}class Sub(A, B):\n{STUB}", {}, "sub.py::method::B.run"),
+    # the name of a base inside the name of the class, and at the start of the name of another base
+    (f"class S:\n{BODY}class Sub(Other, S):\n{STUB}", {"Other": 1}, "other.py::method::Other.run"),
+    (f"class Base:\n{BODY}class Sub(BaseMixin, Base):\n{STUB}", {"BaseMixin": 6}, "sub.py::method::Base.run"),
+    # bases on lines of their own, with type arguments, a dotted name, a decorator and wide characters before them
+    (f"class Late:\n{BODY}@final\nclass Sub(\n    Generic['😀é'], other.Other[int],\n    Late, metaclass=Meta):\n{STUB}", {"Other": 1},
+     "other.py::method::Other.run"),
+    # a class outside the graph with the name of a class of this file is not that class
+    (f"class Client:\n{BODY}class Last:\n{BODY}class Sub(httpx.Client, Last):\n{STUB}", {}, "sub.py::method::Last.run"),
+    # the class a name means is the one above it, and in the class around it
+    (f"class Outer:\n    class Base:\n        def run(self):\n            return 1\nclass Sub(Outer.Base):\n{STUB}", {}, "sub.py::method::Outer.Base.run"),
+    (f"class Sub(Missing):\n{STUB}", {}, "sub.py::method::Sub.run"),
+], ids=["shared base", "base in the class name", "base starts another base", "several lines", "outside the graph", "nested", "no base known"])
+def test_the_member_that_runs_is_the_one_python_finds(tmp_path, server, sub, answers, runs) -> None:
+    text = "from typing import TYPE_CHECKING, Generic, final\nimport httpx, other\nfrom other import Other, BaseMixin\n" + sub
+    asked = {f"sub.py:{n}:{name}": ["other.py", at, name] for name, at in answers.items()
+             for n, line in enumerate(text.split("\n"), 1) if name in line and n > 3}
+    assert _runs(tmp_path, server, {**OTHER, "sub.py": text}, asked) == {(runs, "typed")}
+
+
+def test_the_order_of_bases_is_that_of_python() -> None:
+    """Random class hierarchies, among them ones Python refuses; those still give every class once."""
+    draw, refused = random.Random(460), 0
+    for _ in range(400):
+        table: dict[str, tuple[str, ...]] = {}
+        made: dict[str, type] = {}
+        for number in range(8):
+            name = f"C{number}"
+            table[name] = tuple(draw.sample(sorted(table), min(len(table), draw.randint(0, 3))))
+            try:
+                made[name] = type(name, tuple(made[base] for base in table[name]), {})
+            except (TypeError, KeyError):  # no consistent order, or a base that has none
+                refused += 1
+        for name in table:
+            found = pyright_overlay._mro(name, table.__getitem__)
+            assert found[0] == name and len(found) == len(set(found))
+            if name in made:
+                assert found == [cls.__name__ for cls in made[name].__mro__[:-1]]
+    assert refused > 50
+    ring = {"a": ("b", "c"), "b": ("a",), "c": ()}
+    assert pyright_overlay._mro("a", ring.__getitem__) == ["a", "b", "c"]
 
 
 # ---- what an edge says about itself
