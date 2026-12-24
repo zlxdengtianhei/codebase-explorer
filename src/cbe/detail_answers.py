@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from cbe import checks, grounding, prompts, symbols
+from cbe import checks, grounding, old_addresses, prompts, symbols
 from cbe.run_records import (log_event, module_output, partial_path, read_files, semantic_units, verified_context,
                              write_json)
 from cbe.token_budget import count_text_tokens
@@ -78,14 +78,14 @@ def length_counters(state: dict[str, Any]) -> dict[str, int]:
     return state.setdefault("explain_length", {"over_signal": 0, "truncated": 0})
 
 
-def _gaps(state: dict[str, Any], table: list[dict], units: list[dict]) -> list[dict]:
+def _gaps(run_dir: Path, state: dict[str, Any], table: list[dict], partial: dict[str, Any]) -> list[dict]:
     """Symbols no unit explains yet: every function, method and class (see ``checks.find_gaps``),
     plus the types and module code an update must not lose (``carry_over._ask_again``)."""
-    gaps = checks.find_gaps(table, units)
-    if also := set((state.get("update_from") or {}).get("ask") or []):
-        done = checks.covered_ids(units, table) | {row["id"] for row in gaps}
-        gaps += [row for row in table if row["id"] in also and row["id"] not in done]
-    return gaps
+    gaps, also = checks.find_gaps(table, partial["units"]), (state.get("update_from") or {}).get("ask")
+    if also is None:  # no update, or one planned by 4.6.0: it noted only what to ask beside the units it kept
+        also = [*(partial.get("ask") or []), *(old_addresses.owed(run_dir, table) or [])]
+    left = set(also) - checks.covered_ids(partial["units"], table) - {row["id"] for row in gaps}
+    return gaps + [row for row in table if row["id"] in left]
 
 
 def gap_inputs(run_dir: Path, state: dict[str, Any], task: dict[str, Any]) -> tuple | None:
@@ -95,7 +95,7 @@ def gap_inputs(run_dir: Path, state: dict[str, Any], task: dict[str, Any]) -> tu
     partial = _load_partial(run_dir, task["id"])
     if not partial.get("decoded"):
         return None
-    gaps = _gaps(state, batch_table(state, task), partial["units"])
+    gaps = _gaps(run_dir, state, batch_table(state, task), partial)
     problem = (task["errors"][-1][:300] if task["errors"]
                and task["errors"][-1].startswith(("schema_error", "ungrounded")) else None)
     return gaps, partial.get("invalid") or [], problem
@@ -212,7 +212,7 @@ def settle_detail(run_dir: Path, state: dict[str, Any], task: dict[str, Any], va
             return grounding_error, None, []
     gaps: list[dict] = []
     budget_stop = False
-    gaps = _gaps(state, table, partial["units"])
+    gaps = _gaps(run_dir, state, table, partial)
     budget_stop = bool(gaps) and not final and _budget_gate(
         state, _gap_source_tokens(run_dir, state, gaps))
     if decoded is not None and not gaps:

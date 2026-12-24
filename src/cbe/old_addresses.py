@@ -38,8 +38,8 @@ def is_update(run_dir: Path) -> bool:
 
 
 def snapshot(previous: Path) -> dict[str, Any]:
-    """What a finished run published, for the run that updates it. A run made before ``docs/symbol_map.json``
-    is read from its catalog and its pages."""
+    """What a finished run published, for the run that updates it, and which files and symbols it knew without
+    explaining them. A run made before ``docs/symbol_map.json`` is read from its catalog and its pages."""
     from cbe.site.moved import site_pages
 
     docs, catalog = previous / "docs", _read(previous / "catalog.json")
@@ -49,8 +49,10 @@ def snapshot(previous: Path) -> dict[str, Any]:
         names = {sid: row.get("name") for sid, row in (catalog.get("symbols") or {}).items()}
         symbols = symbol_map(catalog.get("symbol_index") or {}, texts, names, catalog.get("short_names") or {})
     before = _read(previous / "host" / EARLIER)
+    files = _read(previous / "host" / "state.json").get("inventory") or {}
+    known = {*(catalog.get("symbol_index") or {}), *inventory.inventory_ids(files)}
     return {"slug_map": _read(docs / "slug_map.json"), "redirects": _read(docs / "redirects.json"),
-            "symbols": symbols, "unexplained": sorted(set(catalog.get("symbol_index") or {}) - set(symbols)),
+            "symbols": symbols, "unexplained": sorted(known - set(symbols)), "files": sorted(files),
             "moves": _read(docs / MOVES).get("moves") or [],
             "unit_members": _unit_members(symbols, before.get("unit_members") or {}),
             "site": site_pages(previous, before.get("site") or {})}
@@ -202,21 +204,26 @@ def check_moves(run_dir: Path, page_texts: dict[str, str]) -> tuple[bool, dict[s
     return not broken, {"moved": len(active), "broken": broken[:12]}
 
 
-def check_explained(run_dir: Path, rows: list[dict], dispositions: dict[str, dict],
-                    flagged: Collection[str]) -> tuple[bool, dict[str, Any]] | None:
-    """Whether the named symbols the earlier run explained, and the named declarations new to a file it had,
-    are each explained now or flagged ``unexplained``; ``None`` when this run updates none. ``rows`` are the
-    symbols a model reads (``symbols.batch_table``). A run planned before 4.6.1 did not note what the earlier
-    one left without prose, so its new declarations are not looked at."""
+def owed(run_dir: Path, rows: list[dict]) -> list[str] | None:
+    """Which of ``rows`` (the symbols a model reads, ``symbols.batch_table``) an update may not leave out without
+    a flag: the named symbols the earlier run explained, and the named declarations new to a file it had, also when
+    that file was empty. ``None`` when this run updates none. A run planned before 4.6.1 noted neither the files of
+    the earlier one nor what it left without prose, so its new declarations are not among them."""
     path = run_dir / "host" / EARLIER
     if not path.is_file():
         return None
     kept = _read(path)
-    explained = set(kept.get("symbols") or {})
+    explained, files = set(kept.get("symbols") or {}), set(kept.get("files") or [])
     known = explained | set(kept.get("unexplained") or [])
-    files = {sid.split("::")[0] for sid in known} if "unexplained" in kept else set()
-    lost = [row["id"] for row in rows if inventory.is_named(row["kind"], row["name"]) and row["id"] not in flagged
-            and (dispositions.get(row["id"]) or {}).get("how") == "index_only"
+    return [row["id"] for row in rows if inventory.is_named(row["kind"], row["name"])
             and (not explained.isdisjoint(row["ids"])
                  or (row["kind"] not in checks.GAP_KINDS and row["path"] in files and known.isdisjoint(row["ids"])))]
+
+
+def check_explained(run_dir: Path, rows: list[dict], dispositions: dict[str, dict],
+                    flagged: Collection[str]) -> tuple[bool, dict[str, Any]] | None:
+    """Whether each symbol an update owes (``owed``) is explained now or flagged ``unexplained``."""
+    if (ids := owed(run_dir, rows)) is None:
+        return None
+    lost = [sid for sid in ids if sid not in flagged and (dispositions.get(sid) or {}).get("how") == "index_only"]
     return not lost, {"checked": len(rows), "lost": lost[:12]}

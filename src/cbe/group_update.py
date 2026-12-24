@@ -302,23 +302,26 @@ def _divides(group: dict, row: dict) -> bool:
 
 
 def _inseparable(group: dict, level: int, records: dict[str, dict], subtrees: dict[str, list[str]]) -> list[list[str]]:
-    """The members a division leaves in one part: those that hold a function or class and what is declared
-    inside it (``Outer`` and ``Outer.inner`` of one file). A set too large for a part, or that would leave the
-    other members no part of their own, may be divided like any other."""
+    """The members a division leaves in one part: those that hold a function, class or namespace and what is
+    declared inside it (``Outer`` and ``Outer.inner`` of one file), at every depth. A set too large for a part, or
+    that would leave the other members no part of their own, may be divided like any other; what is declared
+    inside one of its members (``Outer.inner`` and ``Outer.inner.step``) is then held on its own."""
     holders: dict[tuple[str, str], dict[str, None]] = {}
-    outer, nested = set(), set()
+    declared, nested = set(), set()
     for member in group["members"]:
         for uid in [member] if level == 1 else subtrees.get(member, []):
             for pieces in (sid.split("::") for sid in (records.get(uid) or {}).get("members") or [uid]):
-                if len(pieces) > 2:
-                    owner = pieces[0], pieces[2].split(".")[0]
-                    (nested if "." in pieces[2] else outer).add(owner)
+                names = pieces[2].split(".") if len(pieces) > 2 else []
+                owners = [(pieces[0], ".".join(names[:depth])) for depth in range(1, len(names) + 1)]
+                declared.update(owners[-1:])
+                nested.update(owners[:-1])
+                for owner in owners:
                     holders.setdefault(owner, {})[member] = None
     limit = min(layers.MAX_GROUP, len(group["members"]) - layers.MIN_GROUP)
     sets = {member: {member} for member in group["members"]}
-    for owner, members in holders.items():
-        joined = set().union(*(sets[member] for member in members))
-        if owner in outer & nested and len(joined) <= limit:
+    for owner in sorted(holders, key=lambda owner: owner[1].count(".")):  # from the outside in
+        joined = set().union(*(sets[member] for member in holders[owner]))
+        if owner in declared & nested and len(joined) <= limit:
             sets.update(dict.fromkeys(joined, joined))
     whole = {id(one): one for one in sets.values() if len(one) > 1}
     return [[member for member in group["members"] if member in one] for one in whole.values()]
@@ -355,8 +358,8 @@ def body(run_dir: Path, task: dict[str, Any], records: dict[str, dict], below: l
         if divide:
             lines.append(f"This group now has {len(group['members'])} members, more than {layers.MAX_GROUP}: it may be divided.")
             labels = {member: f"m{number}" for number, member in enumerate(group["members"], 1)}
-            lines += [f"Keep in one part: {', '.join(labels[member] for member in one)} (a function or class and what is "
-                      "declared inside it)." for one in _inseparable(group, task["level"], records, subtrees)]
+            lines += [f"Keep in one part: {', '.join(labels[member] for member in one)} (a function, class or namespace and "
+                      "what is declared inside it)." for one in _inseparable(group, task["level"], records, subtrees)]
         for number, member in enumerate(group["members"], 1):
             mark = "new" if member in row.get("new", []) else "changed" if member in row.get("changed", []) else ""
             lines.append(f"  {f'm{number}: ' if divide else '- '}{f'[{mark}] ' if mark else ''}"
@@ -372,12 +375,21 @@ def _rewritten(group: dict, row: dict) -> dict | None:
     return {**kept, **fields} if all(fields.values()) else None
 
 
+def _no_labels(rows: list[dict]) -> str:
+    """Which parts of a division name their members by something else than a list of labels; "" when none does."""
+    wrong = [str(number) for number, row in enumerate(rows, 1) if not isinstance(row.get("members"), list)
+             or not all(isinstance(label, str) for label in row["members"])]
+    return f'; "members" of part {", ".join(wrong)} is not a list of labels such as ["m1", "m2"]' if wrong else ""
+
+
 def _parts(group: dict, rows: list[dict], level: int, subtrees: dict[str, list[str]],
            records: dict[str, dict]) -> list[dict] | None:
     """A divided group: every member in one part, no part of one, no ``_inseparable`` set in two. The part with most of the
     members the group had keeps its id; the others say which group they came from."""
+    if _no_labels(rows):
+        return None
     labels = {f"m{number}": member for number, member in enumerate(group["members"], 1)}
-    listed = [[str(label) for label in row.get("members") or []] for row in rows]
+    listed = [row["members"] for row in rows]
     if sorted(label for part in listed for label in part) != sorted(labels) or min(map(len, listed)) < layers.MIN_GROUP:
         return None
     part_of = {labels[label]: number for number, part in enumerate(listed) for label in part}
@@ -426,7 +438,7 @@ def settle(run_dir: Path, state: dict[str, Any], task: dict[str, Any], value: di
         else:
             problems.append(f"{label} needs one object with title, capability and summary, or \"unchanged\": true"
                             + ("; to divide it, one object per part, with every member in exactly one part of two or more, "
-                               "and the members of a \"Keep in one part\" line together"
+                               "and the members of a \"Keep in one part\" line together" + (_no_labels(mine) if len(mine) > 1 else "")
                                if _divides(group, row) else ""))
     if problems and not final:
         return error or "schema_error:" + "; ".join(problems), None, []

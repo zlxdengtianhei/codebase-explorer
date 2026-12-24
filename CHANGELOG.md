@@ -2,13 +2,15 @@
 
 ## 4.6.1 (2026-12-24)
 
-Three fixes to `--update`, found by going through a five-commit update of tsdown symbol by symbol; full runs are not affected by them. No command or option is removed. Six features that were hardly used or not shown to help now print a deprecation line on stderr when you use them, and the next release removes them.
+Fixes to `--update`, most of them found by going through a five-commit update of tsdown symbol by symbol. Of a full run only the list of unexplained symbols changes, and only when a review had a batch written again. No command or option is removed. Six features that were hardly used or not shown to help now print a deprecation line on stderr when you use them, and the next release removes them.
 
 ### Fixed
 
-- **An update no longer drops types and module code without saying so.** When a changed symbol shared one explanation with others (`ExeOptions` and `SeaConfig` in tsdown, the modules of a `mod.rs` in walker), the interfaces, type aliases, modules and constants among them were not asked for again and left the pages. A declaration of these kinds that was new to a file the map already had (`declare module '*?inline'`) was not asked for either. Both now get a unit, or are listed as unexplained when no answer explains them. An update without a code change still calls no model, except to read again the pieces of a symbol cut for length. This can add a follow-up question to an update that adds or changes such code.
-- **`cbe host verify` checks this** as `earlier_symbols_explained` and names the symbols. It also fails on an update made by 4.6.0 that lost symbols this way; to get them back, update again from the run before it.
-- **Dividing a group keeps a function or class together with what is declared inside it.** An update that divided a group could leave `CssPlugin` on one page and its `handler` hooks on another. The members are now marked in the question and an answer that separates them is asked again; if the last answer still does, the group stays whole. The same holds one layer up, for groups that hold parts of one function. A class too large for one group may still be divided.
+- **An update no longer drops types and module code without saying so.** When a changed symbol shared one explanation with others (`ExeOptions` and `SeaConfig` in tsdown, the modules of a `mod.rs` in walker), the interfaces, type aliases, modules and constants among them were not asked for again and left the pages. A declaration of these kinds that was new to a file the map already had (`declare module '*?inline'`) was not asked for either. Both now get a unit, or are listed as unexplained when no answer explains them; so does what the update had kept when a `--review` has the batch written again. This can add a follow-up question to an update that adds or changes such code, or whose review asks for a repair. An update planned by 4.6.0 and finished by 4.6.1 asks for what the earlier run had explained, but not for every new declaration.
+- **`cbe host verify` checks this** as `earlier_symbols_explained` and names the symbols. On an update made by 4.6.0 it finds the symbols that lost their explanation; to get them back, update again from the run before it. It does not find a new declaration that 4.6.0 left out: such a run did not note which symbols and files the earlier one had without an explanation.
+- **Code the earlier run only indexed is not read again while it is the same.** A batch of nothing but types or constants that the model had left without a unit was read again by every update. When no code changed, an update now has a model read code only for a review you ask for, for the pieces of a symbol cut for length, and for functions, methods and classes the earlier run left unexplained.
+- **A repair replaces the list of what its batch left unexplained.** `summary.json` and `STATUS.md` also listed the symbols that only the replaced answer had left out.
+- **Dividing a group keeps a function or class together with what is declared inside it.** An update that divided a group could leave `CssPlugin` on one page and its `handler` hooks on another. The members are now marked in the question and an answer that separates them is asked again; if the last answer still does, the group stays whole. The same holds one layer up, for groups that hold parts of one function. A class or namespace too large for one group may still be divided; a class inside such a namespace then stays with its methods. An answer whose `members` is not a list of labels is asked again; a number there ended `cbe host submit` with a traceback.
 - **The leftover code of a new file is not taken for code that moved.** Every file's code outside its declarations has the same internal name, so a new file could be pulled into the group of an older file whose imports had changed, and push unchanged functions out of it. Named constants that move to another file still keep their group.
 
 ### Deprecated
@@ -17,7 +19,7 @@ These work as they did in 4.6.0, with the same stdout, files and exit codes. Eac
 
 - **`cbe host render --pages sections-checked` and `cbe host name-check`.** Use `--pages sections`. `sections-checked` did worse than `sections` in our tree test (readings under 4.1.0).
 - **`cbe host render --pages wide`.** Use `--pages budget`, the default, or `--pages sections`.
-- **`cbe host update-graph`.** Build the graph again with `cbe graph build REPO --output GRAPH`, then `cbe generate REPO --update RUN --graph GRAPH` or `cbe host plan REPO --update RUN --graph GRAPH`. It replaced the dataflow of graphs made with 3.x; no backend has exported dataflow since 4.0.
+- **`cbe host update-graph`.** Build the graph again with `cbe graph build REPO --output GRAPH`, then `cbe generate REPO --model MODEL --update RUN --graph GRAPH` or `cbe host plan REPO --update RUN --graph GRAPH`. It replaced the dataflow of graphs made with 3.x; no backend has exported dataflow since 4.0.
 - **`cbe generate --explain-depth`.** Leave it out. Its scores could not be told apart from the default, at 1.31 times the generation cost.
 - **`cbe build-facts`, and `--build-facts` on `cbe generate` and `cbe host plan`.** Use `--build-page`, which is one model task; `--build-facts` asks no model. `cbe build-facts --brief-tokens` without `--json` still prints its JSON line on stderr, now after the warning; with `--json` the count is in the output.
 - **`cbe ask`.** Use `cbe query WORDS`; for `cbe ask --list`, use `cbe find WORDS`. The warning takes the place of the line about `cbe query` that `cbe ask` printed on stderr.
@@ -731,7 +733,7 @@ Joern (marktext without a graph), and each side was generated once.
   The rubric is written from each project's own documentation, so a higher score shows that
   those topics are covered, not that the page is better written.
 - **Update a map after the code changed.** `cbe host plan . --update RUN` (and `cbe generate .
-  --update RUN`) plans a new run from an earlier one. A detail unit is kept when every id it
+  --model MODEL --update RUN`) plans a new run from an earlier one. A detail unit is kept when every id it
   covers has the same source text; a reading batch whose units are all kept needs no subagent,
   and a batch with some kept asks only for its changed and new symbols (and changed module code)
   with only their source. The earlier grouping layers and overview are kept; once every detail

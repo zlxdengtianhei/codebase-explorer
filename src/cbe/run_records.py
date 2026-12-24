@@ -197,13 +197,15 @@ def module_task(state: dict[str, Any], number: int) -> dict[str, Any]:
     return state["tasks"][f"module_{number + 1}"]
 
 
+def standing_task(state: dict[str, Any], number: int) -> dict[str, Any] | None:
+    """The finished detail task whose answer stands for a reading batch: its repair, else its own."""
+    tasks = (state["tasks"].get(f"{kind}_{number + 1}") for kind in ("repair", "module"))
+    return next((task for task in tasks if task and task["status"] == "done"), None)
+
+
 def module_output(run_dir: Path, state: dict[str, Any], number: int) -> dict[str, Any] | None:
-    repair = state["tasks"].get(f"repair_{number + 1}")
-    if repair and repair["status"] == "done":
-        return read_accepted(run_dir, repair["id"])
-    if module_task(state, number)["status"] == "done":
-        return read_accepted(run_dir, f"module_{number + 1}")
-    return None
+    task = standing_task(state, number)
+    return read_accepted(run_dir, task["id"]) if task else None
 
 
 def done_modules(state: dict[str, Any]) -> list[int]:

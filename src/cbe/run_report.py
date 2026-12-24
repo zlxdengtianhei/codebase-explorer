@@ -16,8 +16,8 @@ from typing import Any, Callable
 from cbe import catalog_query, docs, grammars, layer_tree, tested
 from cbe.detail_answers import BUDGET_MIN_SOURCE, SOURCE_BUDGET, length_counters
 from cbe.group_update import ROUTE
-from cbe.run_records import (FALLBACK_CODES, epoch, module_output, module_task, read_accepted, read_files, task_order,
-                             task_title)
+from cbe.run_records import (FALLBACK_CODES, epoch, module_output, module_task, read_accepted, read_files, standing_task,
+                             task_order, task_title)
 from cbe.token_budget import count_text_tokens
 
 
@@ -91,10 +91,12 @@ def _semantic_review_summary(run_dir: Path, state: dict[str, Any]) -> dict[str, 
                     "this is not a whole-map proof"}
 
 
-def _unexplained(state: dict[str, Any]) -> list[dict[str, str]]:
-    """Symbols that kept no prose because no answer explained them (flag ``unexplained: <id>``)."""
+def unexplained(state: dict[str, Any]) -> list[dict[str, str]]:
+    """Symbols that kept no prose because no answer explained them (flag ``unexplained: <id>``), as the answer
+    that stands for their batch says it: a repair replaces the flags of the answer it replaces."""
+    standing = [task for row in state["modules"] if (task := standing_task(state, row["number"]))]
     return [{"task": task["id"], "symbol": flag.removeprefix("unexplained: ")}
-            for task in sorted(state["tasks"].values(), key=lambda row: row["id"])
+            for task in sorted(standing, key=lambda row: row["id"])
             for flag in task.get("flags") or [] if flag.startswith("unexplained: ")]
 
 
@@ -291,9 +293,9 @@ def status_markdown(state: dict[str, Any]) -> str:
                     "reviewed by a separate reader of the source. This is independent of the "
                     "deterministic structure/coverage checks and does not prove whole-map truth.", ""]
                    if review_tasks else [])
-    unexplained = _unexplained(state)
-    correction_lines = [f"unexplained {len(unexplained)}", ""]
-    correction_lines += [f"- {row['task']}: {docs.code_text(row['symbol'])}" for row in unexplained]
+    left = unexplained(state)
+    correction_lines = [f"unexplained {len(left)}", ""]
+    correction_lines += [f"- {row['task']}: {docs.code_text(row['symbol'])}" for row in left]
     if rows := state.get("gap_fill_unsourced"):  # gap-fills closed with no source to send
         correction_lines += ["", f"gap_fill_unsourced {len(rows)}", ""]
         correction_lines += [f"- {row['task']}: {row['gaps']} gap(s) had no source text to send" for row in rows]
@@ -318,7 +320,7 @@ def status_markdown(state: dict[str, Any]) -> str:
              "| Task | Module | State | Attempts | Seconds | Output | Note |", "|---|---|---|---:|---:|---|---|"]
     for task in sorted(state["tasks"].values(), key=task_order):
         output = task["output"] or ""
-        task_unexplained = sum(row["task"] == task["id"] for row in unexplained)
+        task_unexplained = sum(row["task"] == task["id"] for row in left)
         shape_flags = [flag for flag in task["flags"] if not flag.startswith("unexplained: ")]
         note = (task["errors"][-1][:120] if task["status"] in {"failed", "pending"} and task["errors"]
                 else f"normalized ({len(shape_flags)})" if shape_flags else "")
@@ -490,15 +492,8 @@ def index_notes(run_dir: Path, state: dict[str, Any], units: dict, tree: dict[st
     if normalized:
         notes.append("Accepted with repairs or gaps (see each task's flags in host/state.json): "
                      + ", ".join(normalized) + ".")
-    unexplained: dict[str, int] = {}
-    for row in _unexplained(state):
-        task = state["tasks"][row["task"]]
-        repair = (state["tasks"].get(f"repair_{task['module'] + 1}") if task["kind"] == "module" else None)
-        if task["status"] == "done" and not (repair and repair["status"] == "done"):
-            unexplained[row["task"]] = unexplained.get(row["task"], 0) + 1
-    for tid, count in sorted(unexplained.items()):
-        notes.append(f"{tid}: {count} function/method/class symbol(s) were left without prose "
-                     "because no model answer explained them.")
+    for tid, count in sorted(Counter(row["task"] for row in unexplained(state)).items()):
+        notes.append(f"{tid}: {count} symbol(s) were left without prose because no model answer explained them.")
     return notes
 
 
@@ -523,7 +518,7 @@ def summary(run_dir: Path, state: dict[str, Any], *, units: dict, tree: dict[str
     """``summary.json`` after a render; ``state["verify"]`` holds the deterministic checks of that render."""
     pending, open_layers = _open_work(run_dir, state)
     source_tokens = sum(row["tokens"] for row in read_files(state))
-    unexplained_rows = _unexplained(state)
+    unexplained_rows = unexplained(state)
     shape = _layer_shape(run_dir, state)
     result = {"status": state["status"], "driver": state.get("driver", "host"), "host": state["host"],
               "source_files": len(state["files"]), "source_tokens": source_tokens,

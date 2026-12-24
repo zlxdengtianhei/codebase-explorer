@@ -1304,7 +1304,7 @@ def verify_state(run_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
         top_pm = docs.program_made_top_level(tree)
         checks += docs.verify(run_dir, state.get("inventory") or {}, units, dispositions, tree)
         rows = [row for module in state["modules"] for row in detail_answers.batch_table(state, {"module": module["number"]})]
-        flagged = {flag.removeprefix("unexplained: ") for task in state["tasks"].values() for flag in task.get("flags") or []}
+        flagged = {row["symbol"] for row in run_report.unexplained(state)}
         if (told := old_addresses.check_explained(run_dir, rows, dispositions, flagged)) is not None:
             check("earlier_symbols_explained", *told)
         if "test_files" in state:

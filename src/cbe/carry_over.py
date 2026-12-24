@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Collection
 
 from cbe import batching, checks, layer_tree, old_addresses, symbols
-from cbe.run_records import HostRunError, partial_path, read_accepted, repo_name, state_dir, write_json
+from cbe.run_records import HostRunError, module_output, partial_path, read_accepted, repo_name, state_dir, write_json
 
 
 def _symbol_digests(context: dict[str, Any]) -> dict[str, str]:
@@ -78,8 +78,9 @@ def kept_pages(state: dict[str, Any], mode: str, budget: int) -> list[str]:
 
 def _ask_again(rows: list[dict], explained: set[str], kinds: set[tuple[str, str]], old_ids: dict[str, dict],
                new_ids: dict[str, dict], files: Collection[str], partly_kept: bool) -> list[str]:
-    """Which of these rows, that no kept unit covers, must get a unit or a flag. Functions, methods and
-    classes always do (``checks.find_gaps``); this is about types and module code.
+    """Which rows of a batch must get a unit or a flag, from a kept unit or from an answer; a repair writes the
+    whole batch again, so what a kept unit covers is among them. Functions, methods and classes always must
+    (``checks.find_gaps``); this is about types and module code.
 
     Always those the earlier run explained, and the named declarations new to a file it had. When
     part of the batch is kept, the rest is asked for by number and not read as a whole, so also the
@@ -97,13 +98,23 @@ def _ask_again(rows: list[dict], explained: set[str], kinds: set[tuple[str, str]
     return [row["id"] for row in rows if row["kind"] not in checks.GAP_KINDS and asked(row)]
 
 
+def _same_files(old_ids: dict[str, dict], new_ids: dict[str, dict], files: Collection[str]) -> set[str]:
+    """Which of ``files``, those of the earlier run, hold the same symbols with the same text now."""
+    old, new = {}, {}
+    for side, index in ((old, old_ids), (new, new_ids)):
+        for sid, row in index.items():
+            side.setdefault(row["path"], {})[sid] = row["digest"]
+    return {path for path in files if old.get(path) == new.get(path) and all(new.get(path, {}).values())}
+
+
 def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, Any], previous: Path) -> dict[str, Any]:
     """Keep from an earlier run of this repository what the code change did not touch.
 
     A detail unit is kept when every symbol it explains has the same source text in both
     snapshots (symbol ids carry no byte offset, so a line added above does not change them)
     and all of them fall in one reading batch of the new plan. A batch whose units are all
-    kept needs no subagent; a batch with some kept asks only for its changed and new symbols,
+    kept needs no subagent, nor does one whose files are the same and which the earlier run read and
+    left without a unit; a batch with some kept asks only for its changed and new symbols,
     with only their source. A file read in parts is compared the same way; only the pieces of a
     unit cut for length are read again, because where it is cut moves with its text. The earlier
     grouping layers and overview are kept too: once the detail is settled, only the groups the
@@ -124,15 +135,12 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
     pieces = {sid for chunk in context.get("chunks") or [] if chunk.get("piece")
               for sid in (chunk["id"], chunk.get("symbol_id"))}
     explained: set[str] = set()  # every inventory id the earlier run explained, alone or in a group
+    read: set[str] = set()  # and every one it had an answer for
     units_before = 0
     kept: dict[int, list[dict]] = {}
     for row in before["modules"]:
-        number = row["number"] + 1
-        tid = f"repair_{number}" if before["tasks"].get(f"repair_{number}", {}).get("status") == "done" \
-            else f"module_{number}"
-        if before["tasks"].get(tid, {}).get("status") != "done":
-            continue
-        output = read_accepted(previous, tid) or {}
+        output = module_output(previous, before, row["number"]) or {}
+        read.update(output.get("dispositions") or {})
         for unit in output.get("units") or []:
             units_before += 1
             covered = checks._covered_ids(unit)
@@ -148,18 +156,20 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
     done = gap_only = 0
     ask: list[str] = []
     kinds = {(old_ids[sid]["path"], old_ids[sid]["kind"]) for sid in explained if sid in old_ids}
+    same_files = _same_files(old_ids, new_ids, before["inventory"])
     for module in state["modules"]:
         units = kept.get(module["number"]) or []
         tid = f"module_{module['number'] + 1}"
         task = state["tasks"][tid]
         table = symbols.batch_table(module["files"], state["inventory"], only=(module.get("part") or {}).get("ids"))
-        covered = checks.covered_ids(units, table)
-        also = _ask_again([row for row in table if row["id"] not in covered], explained, kinds, old_ids, new_ids,
-                          before["inventory"], bool(units))
-        ask += also
-        if not units:
+        must = _ask_again(table, explained, kinds, old_ids, new_ids, before["inventory"], bool(units))
+        ask += must
+        missing = set(must) - checks.covered_ids(units, table) or checks.find_gaps(table, units)
+        ids = {sid for row in table for sid in row["ids"]}
+        as_before = ids and ids <= read - pieces and same_files.issuperset(module["files"])
+        if not units and (missing or not as_before):
             continue
-        if also or checks.find_gaps(table, units):
+        if missing:
             write_json(partial_path(run_dir, tid), {"units": units, "flags": [f"kept {len(units)} unit(s) from run "
                                                                               f"{before['run_tag']}"],
                                                     "invalid": [], "notes": "", "decoded": True})
@@ -167,7 +177,9 @@ def from_previous_run(run_dir: Path, state: dict[str, Any], context: dict[str, A
             continue
         write_json(host / "accepted" / f"{tid}.json", checks.assemble_details(table, units))
         task.update(status="done", output=f"host/accepted/{tid}.json",
-                    flags=[f"kept from run {before['run_tag']}: the source of all {len(units)} unit(s) is unchanged"])
+                    flags=[f"kept from run {before['run_tag']}: " + (
+                        f"the source of all {len(units)} unit(s) is unchanged" if units else
+                        "the same files, which its answer indexed without a unit")])
         done += 1
     layer_kept = 0
     if before.get("clustering"):

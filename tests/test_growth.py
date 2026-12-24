@@ -705,6 +705,22 @@ def test_a_divided_parent_keeps_the_groups_of_one_function_in_one_part(tmp_path,
     (["a.ts::class::Outer", "a.ts::method::Outer.run", "a.ts::function::help"], {}, []),
     # A class larger than a group may be divided.
     (["a.ts::class::Big", *(f"a.ts::method::Big.m{index}" for index in range(12)), "a.ts::function::x", "a.ts::function::y"], {}, []),
+    # Dividing it leaves whole what is declared inside one of its methods, and a class inside a namespace of that size.
+    (["a.ts::class::Big", "a.ts::method::Big.m0", "a.ts::function::Big.m0.step", *(f"a.ts::method::Big.m{index}" for index in range(1, 12)),
+      "a.ts::function::x"], {}, [[1, 2]]),
+    (["a.ts::class::Work.Parser::s0", *(f"a.ts::function::Work.helper{index}" for index in range(11)), "a.ts::method::Work.Parser.run",
+      "a.ts::namespace::Work::s0"], {}, [[0, 12]]),
+    (["a.ts::class::Work.Left", "a.ts::method::Work.Left.run", "a.ts::class::Work.Right", "a.ts::method::Work.Right.run",
+      "a.ts::method::Work.Right.stop", *(f"a.ts::function::Work.helper{index}" for index in range(9)), "a.ts::namespace::Work"], {}, [[0, 1], [2, 3, 4]]),
+    # Three deep: the largest that fits is the one that is held.
+    (["a.ts::namespace::A", *(f"a.ts::function::A.f{index}" for index in range(12)), "a.ts::namespace::A.B", "a.ts::class::A.B.C",
+      "a.ts::method::A.B.C.run", "a.ts::function::A.B.more"], {}, [[13, 14, 15, 16]]),
+    (["a.ts::namespace::A", "a.ts::namespace::A.B", *(f"a.ts::function::A.B.f{index}" for index in range(12)), "a.ts::class::A.B.C",
+      "a.ts::method::A.B.C.run"], {}, [[14, 15]]),
+    # A namespace that fits is held whole, once; one that leaves the others no part of their own gives way to its class.
+    (["a.ts::namespace::Work", "a.ts::class::Work.Parser", "a.ts::method::Work.Parser.run", "a.ts::function::x", "a.ts::function::y"], {}, [[0, 1, 2]]),
+    (["a.ts::namespace::Work", "a.ts::class::Work.Parser", "a.ts::method::Work.Parser.run", "a.ts::function::Work.more", "a.ts::function::x"],
+     {}, [[1, 2]]),
 ])
 def test_what_a_division_keeps_together(members, records, expected):
     from cbe import group_update
@@ -714,3 +730,65 @@ def test_what_a_division_keeps_together(members, records, expected):
     # The layer above: each unit in a group of its own.
     subtrees = {f"g{index}": [uid] for index, uid in enumerate(members)}
     assert group_update._inseparable({"members": list(subtrees)}, 2, records, subtrees) == [[f"g{i}" for i in row] for row in expected]
+
+
+def test_an_outer_set_that_fits_is_held_before_an_inner_one_of_another_file():
+    from cbe import group_update
+
+    # g2 holds code of both files: with {g2, g3} joined first there would be no room for the whole of W.
+    subtrees = {"g0": ["a.ts::namespace::W"], "g1": ["a.ts::function::W.a"], "g2": ["a.ts::function::W.b", "b.ts::method::Z.Q.run"],
+                "g3": ["b.ts::class::Z.Q", "b.ts::namespace::Z"], "g4": ["b.ts::function::Z.f"]}
+    assert group_update._inseparable({"members": list(subtrees)}, 2, {}, subtrees) == [["g0", "g1", "g2"]]
+
+
+def test_a_class_in_a_namespace_too_large_for_one_group_stays_with_its_method(tmp_path):
+    def source(helpers):
+        return ("export namespace Work {\n  export class Parser {\n    run() { return 7 }\n  }\n"
+                + "".join(f"  export function helper{index}() {{ return {index} }}\n" for index in range(helpers)) + "}\n")
+
+    repo = _repo(tmp_path)
+    path = repo / "pkg" / "plugin.ts"
+    path.write_text(source(3), encoding="utf-8")
+    first = _first(tmp_path, repo)
+    path.write_text(source(11), encoding="utf-8")
+    prompts = []
+
+    def divide(prompt):
+        rows = re.findall(r"(?m)^  (m\d+): .*?plugin\.ts · (\S+)", prompt)
+        if not rows:
+            return {"groups": [{"group": "G1", "unchanged": True}]}
+        prompts.append(prompt)
+        near = [label for label, name in rows if name.endswith(".run") or len(prompts) > 1 and name == "Work.Parser"
+                or re.fullmatch(r"Work\.helper[0-5]", name)]
+        return {"groups": [_part("Near work", near), _part("Other work", [label for label, _ in rows if label not in near])]}
+
+    second, _ = _update(tmp_path, repo, first, divide)
+    where = {uid: at for uid, at in _node_of(second).items() if "plugin.ts" in uid}
+    assert len({at for uid, at in where.items() if "Work.Parser" in uid}) == 1 and len(set(where.values())) == 2
+    assert len(prompts) == 2 and prompts[0].count("Keep in one part: ") == 1
+
+
+@pytest.mark.parametrize("members", [42, 1.5, True, "m1", {"m1": "m2"}, [1, 2], [["m1"], ["m2"]], [None], None])
+def test_a_part_whose_members_are_no_list_of_labels_is_asked_again(tmp_path, members):
+    repo = _repo(tmp_path)
+    path = repo / "pkg" / "plugin.ts"
+    path.write_text(_plugin(["transform"], 8), encoding="utf-8")
+    first = _first(tmp_path, repo)
+    path.write_text(_plugin(["transform", "resolveId", "load"], 9), encoding="utf-8")
+    asked = []
+
+    def broken(prompt):
+        rows = [label for label, _ in re.findall(r"(?m)^  (m\d+): .*?plugin\.ts · (\S+)", prompt)]
+        if not rows:
+            return {"groups": [{"group": label, "unchanged": True} for label in re.findall(r"(?m)^## (G\d+) —", prompt)]}
+        asked.append(prompt)
+        # The dict names every member the other part leaves out: only its type is wrong.
+        given = dict.fromkeys(rows[:2], "x") if isinstance(members, dict) else members
+        return {"groups": [_part("Plugin work", given), "a stray line", _part("Helper work", rows[2:])]}
+
+    second, _ = _update(tmp_path, repo, first, broken)
+    task = json.loads((second / "host/state.json").read_text(encoding="utf-8"))["tasks"]["layer_1_1"]
+    assert len(asked) == 2 and '"members" of part 1 is not a list of labels' in task["errors"][0]
+    assert any("keeps its earlier text" in flag for flag in task["flags"])
+    assert {at for uid, at in _node_of(second).items() if "plugin.ts" in uid} == {
+        at for uid, at in _node_of(first).items() if "plugin.ts" in uid}
