@@ -21,7 +21,7 @@ cbe --version
 cbe languages
 ```
 
-`cbe --version` prints `cbe 4.5.0`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
+`cbe --version` prints `cbe 4.6.0`. When `cbe` runs from a source tree without installed package metadata, it prints `cbe source` instead.
 
 The standard installation includes Tree-sitter grammars for C, C++, Python, JavaScript, TypeScript/TSX, Java, and Go. The `languages` extra adds Ruby, Rust, PHP, and C#; `languages-community` adds the community grammars for Kotlin and Swift:
 
@@ -473,7 +473,7 @@ Four files of [cJSON](https://github.com/DaveGamble/cJSON) at commit `6d9f244`, 
 
    ```sh
    uv tool install codebase-explorer      # or: pipx install codebase-explorer; from a checkout: uv tool install --python 3.13 .
-   cbe --version    # prints: cbe 4.5.0
+   cbe --version    # prints: cbe 4.6.0
    cbe languages    # c, cpp, python, javascript, typescript, tsx, java and go show "available": true
    ```
 
