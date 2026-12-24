@@ -63,6 +63,8 @@ DEEPENED_OVER_BUDGET = "deepened_over_budget"
 #: stays whole, so the units on it that did not change keep their address. A new page has no such room.
 KEPT_PAGE_BAND = 1.2
 GROWN_WITHIN_BAND = "grown_within_band"
+#: The list of the symbols that left a page (``cbe.old_addresses``) pushed it past the budget it was cut by.
+MOVES_OVER_BUDGET = "moved_symbols_listed"
 
 
 @dataclass(frozen=True)

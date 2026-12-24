@@ -118,6 +118,7 @@ def write_golden() -> None:
 def test_default_and_group_pages_match_the_pre_wide_bytes(tmp_path: Path, name: str) -> None:
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))[name]
     current = _render_case(tmp_path, name)
-    assert sorted(current) == sorted(golden)
+    # 4.6 writes one more file, the map the next update reads; every file from before keeps its bytes.
+    assert sorted(current) == sorted([*golden, "docs/symbol_map.json"])
     for path, text in golden.items():
         assert current[path] == text, f"{name}: {path} changed"

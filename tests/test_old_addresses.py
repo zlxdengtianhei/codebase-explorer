@@ -1,4 +1,5 @@
-"""An update keeps every address the earlier run published: a page that is gone says where its code went."""
+"""An update keeps every address the earlier run published: a page that is gone says where its code went,
+and so does a page that is still there but no longer explains a function it explained before."""
 from __future__ import annotations
 
 import json
@@ -108,3 +109,107 @@ def test_an_update_from_a_run_without_a_slug_map_says_it_did_not_check_the_pages
     row = _check(second, "earlier_pages_reachable")
     assert row["ok"] and "slug_map.json" in row["detail"]["skipped"]
     assert not any(check["check"].startswith("earlier_") for check in host_run.verify(first)["checks"])
+
+
+def _pages(run: Path) -> dict[str, str]:
+    return {path.stem: path.read_text() for path in (run / "docs/nodes").glob("*.md")}
+
+
+def _moves(run: Path) -> dict[tuple[str, str], str | None]:
+    """``{(function, old page): new page}``; ``None`` for a function that is gone."""
+    rows = json.loads((run / "docs/symbol_moves.json").read_text())["moves"]
+    return {(row["name"], Path(row["old_page"]).stem): None if row.get("deleted") else Path(row["new_page"]).stem for row in rows}
+
+
+def _reaches(run: Path, start: str, name: str) -> bool:
+    """A reader of ``start`` finds ``name`` there, or one link away under the heading that explains it."""
+    text = _pages(run)[start]
+    if f"### `{name}`" in text:
+        return True
+    hops = [line.split(f"[`{name}`](", 1)[1].split(")")[0] for line in text.splitlines() if f"[`{name}`](" in line]
+    if docs.treename.is_redirect_stub(text):  # the page went as a whole, or lists what went elsewhere
+        hops += [_redirects(run)[start].removeprefix("nodes/")]
+    file, _, anchor = hops[0].partition("#")
+    page = _pages(run)[file.removesuffix(".md")]
+    return f"### `{name}`" in page and (not anchor or old_addresses.page_anchors(page)[f"`{name}`"] == anchor)
+
+
+def test_a_function_that_moves_leaves_word_on_its_old_page_and_no_other_page_changes(tmp_path):
+    first = _render(tmp_path, "r0", {"a": ["load_all", "save"], "b": ["send"], "c": ["parse"]})
+    second = _render(tmp_path, "r1", {"a": ["save"], "b": ["send", "load_all"], "c": ["parse"]}, first)
+    old, new = _pages(first), _pages(second)
+    assert new["c"] == old["c"] and new["root"] == old["root"]  # nothing left them: byte for byte the same
+    assert new["a"].endswith("## Moved Symbols\n\n- To [Work of b](b.md): [`load_all`](b.md#load_all)\n")
+    assert "Moved Symbols" not in new["b"] + old["a"] and not (first / "docs/symbol_moves.json").exists()
+    row, = json.loads((second / "docs/symbol_moves.json").read_text())["moves"]
+    assert row == {"symbol_id": "pkg/a.py::function::load_all", "name": "load_all",
+                   "old_page": "nodes/a.md", "old_anchor": "load_all", "old_unit": "pkg/a.py::function::load_all",
+                   "new_page": "nodes/b.md", "new_anchor": "load_all", "new_unit": "pkg/a.py::function::load_all"}
+    listed = next(p for p in json.loads((second / "catalog.json").read_text())["pages"]["pages"] if p["root"] == "a")
+    assert listed["tokens"] == docs.count_text_tokens(new["a"])
+    third = _render(tmp_path, "r2", {"a": ["save"], "b": ["send", "load_all"], "c": ["parse"]}, second)
+    assert _pages(third) == new  # an update that moves nothing changes no page
+
+
+def test_a_chain_of_moves_is_one_hop_from_every_page_a_function_was_on(tmp_path):
+    steps = [{"a": ["f", "keep"], "b": ["g"], "c": ["h", "k"], "d": ["m"]},
+             {"a": ["keep"], "b": ["g", "f"], "c": ["h", "k"], "d": ["m"]},      # f: a > b
+             {"a": ["keep"], "b": ["g"], "c": ["h", "f"], "d": ["m", "k"]},      # f: b > c, k: c > d
+             {"a": ["keep"], "b": ["g"], "d": ["m", "k", "h"], "e": ["f"]},      # c is gone: h > d, f > e
+             {"a": ["keep", "f"], "b": ["g"], "d": ["m", "k"]}]                  # f returns, h is deleted, e is gone
+    runs = []
+    for number, groups in enumerate(steps):
+        runs.append(_render(tmp_path, f"r{number}", groups, runs[-1] if runs else None))
+        for earlier, then in zip(runs, steps):
+            for page, fns in then.items():
+                for fn in fns:
+                    if any(fn in now for now in groups.values()):
+                        assert _reaches(runs[-1], page, fn), (number, page, fn)
+    assert _moves(runs[2]) == {("f", "a"): "c", ("f", "b"): "c", ("k", "c"): "d"}
+    assert _moves(runs[4]) == {("f", "b"): "a", ("f", "c"): "a", ("f", "e"): "a", ("k", "c"): "d",
+                               ("h", "c"): None, ("h", "d"): None}
+    assert "Moved Symbols" not in _pages(runs[4])["a"] and "`h`" not in _pages(runs[4])["d"]
+
+
+def test_verify_reports_a_move_that_leads_nowhere(tmp_path, monkeypatch):
+    monkeypatch.setattr(page_budget, "DEFAULT_PAGE_BUDGET", 600)
+    repo = _repo(tmp_path)
+    first = _first(tmp_path, repo)
+    second, _ = _update(tmp_path, repo, first)
+    assert _check(second, "moved_symbols_reachable")["ok"]
+    path = second / "docs/symbol_moves.json"
+    assert json.loads(path.read_text())["moves"] == []
+    uid, row = next(iter(json.loads((second / "docs/symbol_map.json").read_text())["symbols"].items()))
+    move = {"symbol_id": uid, "name": row["name"], "old_page": "nodes/x.md", "old_anchor": "", "old_unit": uid,
+            "new_page": row["page"], "new_anchor": row["anchor"], "new_unit": uid}
+    for change, ok in (({}, True), ({"new_anchor": "nowhere"}, False), ({"new_page": "nodes/gone.md"}, False),
+                       ({"new_page": "nodes/gone.md", "deleted": True}, True)):
+        path.write_text(json.dumps({"moves": [{**move, **change}]}))
+        assert _check(second, "moved_symbols_reachable")["ok"] == ok, change
+    # a function whose page changed without a word in the table is found from the copy of the earlier run
+    path.write_text(json.dumps({"moves": []}))
+    kept = json.loads((second / "host" / old_addresses.EARLIER).read_text())
+    kept["symbols"][uid]["page"] = "nodes/before.md"
+    write_json(second / "host" / old_addresses.EARLIER, kept)
+    assert _check(second, "moved_symbols_reachable")["detail"]["broken"] == [f"{uid}: left nodes/before.md without a word"]
+
+
+def test_a_run_made_before_the_symbol_map_is_read_from_its_catalog_and_pages(tmp_path):
+    first = _render(tmp_path, "r0", {"a": ["f", "g"], "b": ["h"]})
+    kept = old_addresses.snapshot(first)["symbols"]
+    (first / "docs/symbol_map.json").unlink()
+    assert kept and old_addresses.snapshot(first)["symbols"] == kept
+    assert _moves(_render(tmp_path, "r1", {"a": ["g"], "b": ["h", "f"]}, first)) == {("f", "a"): "b"}
+
+
+def test_headings_get_the_anchors_a_markdown_viewer_gives_them():
+    text = "# A page\n\n### `Pool.submit`\n\n### `run_it (a.py)`\n\n```\n# not a heading\n```\n\n### `run_it a.py`\n"
+    assert old_addresses.page_anchors(text) == {"A page": "a-page", "`Pool.submit`": "poolsubmit",
+                                                "`run_it (a.py)`": "run_it-apy", "`run_it a.py`": "run_it-apy-1"}
+
+
+def test_the_note_that_functions_moved_is_a_reason_to_be_over_the_budget():
+    reason = page_budget.over_reason
+    band, moved = page_budget.GROWN_WITHIN_BAND, page_budget.MOVES_OVER_BUDGET
+    assert reason(110, 100, band, moved) == band and reason(121, 100, band, moved) == moved
+    assert reason(100, 100, None, moved) is None and reason(101, 100, None, moved) == moved

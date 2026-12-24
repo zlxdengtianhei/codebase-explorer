@@ -548,10 +548,20 @@ class _RenderPrep:
     pages: page_budget.PagePlan = None  # type: ignore[assignment]  # set by attach_pages
     layout: Any = None  # ``wide_pages.Layout`` when the page mode is ``wide``; set by attach_pages
     deepened: int = 0  # key units printed with their explain-depth rewrite; set by _apply_deepen
+    symbol_index: dict[str, dict] = field(default_factory=dict)  # set by _note_moves
+    moves: list[dict] = field(default_factory=list)  # rows of docs/symbol_moves.json; set by _note_moves
+    moved: dict[str, str] = field(default_factory=dict)  # page root -> its list of the symbols that left it
     forms_index: str = ""  # INDEX.md overview of a --groups files run; set by _apply_forms
 
     def name_of(self, uid: str) -> str:
         return self.names.get(uid, short_name(uid))
+
+    @property
+    def titles(self) -> dict[str, str]:
+        return {nid: link_text(str(node.get("title") or nid)) for nid, node in self.nodes.items()}
+
+    def page_file(self, nid: str | None) -> str | None:
+        return f"nodes/{self.pages.page_of(nid)}.md" if nid in self.nodes else None
 
     def page_link(self, nid: str, prefix: str = "") -> str:
         """Link to the page that prints this node; a node printed as a section of a bigger
@@ -710,17 +720,36 @@ def _apply_deepen(prep: _RenderPrep) -> None:
     _recount_pages(prep, page_budget.DEEPENED_OVER_BUDGET)
 
 
+def _printed_text(prep: _RenderPrep, page: page_budget.Page) -> str:
+    return (prep.layout.page_text(page.root, page.members, prep.pages.page_of) if prep.layout is not None
+            else page_text(prep, page.root, page.members)) + prep.moved.get(page.root, "")
+
+
 def _recount_pages(prep: _RenderPrep, reason_over: str) -> None:
     """Measure each page's tokens again after an overlay changed its text (the boundary stays)."""
     plan = prep.pages
     pages = []
     for page in plan.pages:
-        text = (prep.layout.page_text(page.root, page.members, plan.page_of) if prep.layout is not None
-                else page_text(prep, page.root, page.members))
-        tokens = count_text_tokens(text)
+        tokens = count_text_tokens(_printed_text(prep, page))
         reason = page_budget.over_reason(tokens, plan.budget, page.over_budget, reason_over)
         pages.append(replace(page, tokens=tokens, over_budget=reason))
     prep.pages = page_budget.PagePlan(mode=plan.mode, budget=plan.budget, pages=pages, root_of=plan.root_of)
+
+
+def _note_moves(prep: _RenderPrep) -> None:
+    """Say on each page of the updated run which symbols left it (``cbe.old_addresses``). The page boundary
+    is cut before, so the lines never move anything themselves."""
+    prep.symbol_index = _symbol_index(prep)
+    texts = {f"nodes/{page.root}.md": _printed_text(prep, page) for page in prep.pages.pages}
+    now = old_addresses.symbol_map(prep.symbol_index, texts,
+                                   {sid: row.get("name") for sid, row in prep.symbol_records.items()}, prep.names)
+    rows = old_addresses.moves(prep.run_dir, now)
+    old_addresses.write_moves(prep.docs_dir, now, rows)
+    prep.moves = rows or []
+    prep.moved = {page.root: text for page in prep.pages.pages
+                  if (text := old_addresses.moved_section(prep.moves, f"nodes/{page.root}.md", prep.titles))}
+    if prep.moved:
+        _recount_pages(prep, page_budget.MOVES_OVER_BUDGET)
 
 
 def _write_node_pages(prep: _RenderPrep) -> None:
@@ -732,9 +761,7 @@ def _write_node_pages(prep: _RenderPrep) -> None:
     """
     active_pages = {page.root for page in prep.pages.pages}
     for page in prep.pages.pages:
-        text = (prep.layout.page_text(page.root, page.members, prep.pages.page_of) if prep.layout
-                else page_text(prep, page.root, page.members))
-        (prep.nodes_dir / f"{page.root}.md").write_text(text, encoding="utf-8")
+        (prep.nodes_dir / f"{page.root}.md").write_text(_printed_text(prep, page), encoding="utf-8")
 
     updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     prep.slug_map = treename.build_slug_map(
@@ -753,7 +780,8 @@ def _write_node_pages(prep: _RenderPrep) -> None:
     )
     prep.redirects_doc = old_addresses.unchanged_or(prep.redirects_doc, prep.docs_dir / "redirects.json")
     for old_slug, entry in sorted((prep.redirects_doc.get("redirects") or {}).items()):
-        stub = treename.render_redirect_stub(old_slug, entry)
+        stub = treename.render_redirect_stub(old_slug, entry) + old_addresses.moved_section(
+            prep.moves, f"nodes/{old_slug}.md", prep.titles, otherwise=entry["target_page"])
         (prep.nodes_dir / f"{old_slug}.md").write_text(stub, encoding="utf-8")
 
     (prep.docs_dir / "slug_map.json").write_text(
@@ -960,34 +988,35 @@ def _clustering_lines(clustering: dict) -> list[str]:
     return lines
 
 
-def _write_catalog(prep: _RenderPrep) -> dict:
-    """``catalog.json``: semantic index plus the per-id ``symbols`` and per-file ``files`` maps."""
-    units, owner, nodes = prep.units, prep.owner, prep.nodes
-    plan = prep.pages
-
-    def page_of(node: str | None) -> str | None:
-        return f"nodes/{plan.page_of(node)}.md" if node in nodes else None
-
+def _symbol_index(prep: _RenderPrep) -> dict[str, dict]:
+    """``{unit or inventory id: how it is explained, by which unit, on which page}``."""
     symbol_index: dict[str, dict] = {}
-    for uid in sorted(units):
-        node = owner.get(uid)
+    for uid in sorted(prep.units):
+        node = prep.owner.get(uid)
         symbol_index[uid] = {"how": "unit", "unit": uid, "node": node,
-                             "page": page_of(node),
+                             "page": prep.page_file(node),
                              "anchor": f"#{anchor(uid)}"}
     for key in sorted(prep.dispositions):
         if key in symbol_index:
             continue
         entry = prep.dispositions[key]
         target = entry.get("unit")
-        if entry.get("how") in {"unit", "grouped"} and target in units:
-            node = owner.get(target)
+        if entry.get("how") in {"unit", "grouped"} and target in prep.units:
+            node = prep.owner.get(target)
             symbol_index[key] = {"how": entry.get("how"), "unit": target, "node": node,
-                                 "page": page_of(node),
+                                 "page": prep.page_file(node),
                                  "anchor": f"#{anchor(target)}"}
         else:
             symbol_index[key] = {"how": entry.get("how", "index_only"), "unit": None,
                                  "node": None, "page": None, "anchor": None,
                                  "reason": entry.get("reason", "")}
+    return symbol_index
+
+
+def _write_catalog(prep: _RenderPrep) -> dict:
+    """``catalog.json``: semantic index plus the per-id ``symbols`` and per-file ``files`` maps."""
+    units, owner, nodes = prep.units, prep.owner, prep.nodes
+    plan, page_of, symbol_index = prep.pages, prep.page_file, prep.symbol_index
 
     catalog_symbol_rows: dict[str, dict] = {}
     catalog_file_rows: dict[str, dict] = {}
@@ -1094,6 +1123,7 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
     _apply_deepen(prep)
     if build_page is not None:
         (prep.docs_dir / "BUILD.md").write_text(build_page, encoding="utf-8")
+    _note_moves(prep)
     _write_node_pages(prep)
     index_meta = _write_index(prep, build=build_page is not None)
     index_path, listing = prep.docs_dir / "INDEX.md", prep.docs_dir / SKIPPED_TESTS
@@ -1180,7 +1210,7 @@ def _add_check(checks: list[dict], name: str, ok: bool, detail: Any = None) -> N
 
 def _markdown_has_anchor(md_text: str, fragment: str) -> bool:
     """True if ``md_text`` contains either an HTML id or a Markdown heading matching ``fragment``."""
-    if f'id="{fragment}"' in md_text:
+    if f'id="{fragment}"' in md_text or fragment in old_addresses.page_anchors(md_text).values():
         return True
     for line in md_text.splitlines():
         if line.startswith("#"):
@@ -1248,6 +1278,7 @@ def _verify_catalog(checks: list[dict], run_dir: Path, inventory: dict, units: d
                    {"redirects": redirect_count, "broken": broken_redirects[:12]})
         if (reach := old_addresses.check_pages(run_dir, page_texts)) is not None:
             _add_check(checks, "earlier_pages_reachable", *reach)
+            _add_check(checks, "moved_symbols_reachable", *old_addresses.check_moves(run_dir, page_texts))
         plan_pages = (catalog.get("pages") or {}).get("pages") or []
         budget = (catalog.get("pages") or {}).get("budget") or 0
         over = [f"{row['root']}: {row['tokens']} tokens" for row in plan_pages
