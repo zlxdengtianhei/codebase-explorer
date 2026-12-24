@@ -23,8 +23,11 @@ graph of a Python repository can be corrected by type.
   2,435 on tox and 1,382 of 1,418 instead of 1,377 on pint, with no page over its budget
   (`explain-tests=on`, 0 files skipped; one chain each, rendered again without a model). On walker one of
   the five steps kept fewer than before, 466 of 515 instead of all.
-- **A test is linked by name in fewer cases.** A name inside a string or comment, and an attribute call that
-  cannot reach the function, link no test any more. This is about the `[name]` links, made where the code
+- **A test is linked by name in fewer cases.** Names that stand only in a comment, a string or the text of a
+  template, and attribute calls that cannot reach the function, now make fewer false links. Some are left:
+  outside Python, comments and strings are found by rules, not by a parser. A name still counts, for example,
+  after a block comment inside another one (Rust, Kotlin, Swift), in a raw string with quotes in it (Rust, C++),
+  in a here-document or in a PHP `#` comment. This is about the `[name]` links, made where the code
   graph did not resolve the call; the `[call]` links are the same. On tox 700 are left of 759, on pint 516 of
   535. A wider text check found a little less: the functions for which every test file that names them in a
   call is linked went from 103 to 102 of 114 on tox and from 66 to 64 of 68 on pint. Which of the links that

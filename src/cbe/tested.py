@@ -52,9 +52,11 @@ _JS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
 _QUOTED = (".py", ".rb", ".rake", ".php", ".phtml", *_JS)
 #: Languages with ``#`` comments and no ``/* */``.
 _HASH = (".py", ".rb", ".rake", ".gemspec", ".ru")
-_STRING = r'"""(?s:.*?)"""|"(?:\\.|[^"\\\n])*"'
+_STRING = r'"""(?s:.*?)"""|"(?:\\(?s:.)|[^"\\\n])*"'
 #: A JavaScript regular expression, told from a division by what stands before it.
-_REGEX = r"(?:(?<=[(=,:\[!&|?{;])|(?<=\breturn))\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/"
+_REGEX = r"(?:(?<=[(=,:\[!&|?{;])|(?<==>)|(?<=\breturn))\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/"
+#: The text of a JavaScript template, up to its end or to the next expression in it.
+_TEMPLATE = re.compile(r"(?:\\(?s:.)|\$(?!\{)|[^`\\$])*(`|\$\{)")
 #: ``to_root = util.to_root`` in a class body, and ``import lib.plain as p``.
 _TAKEN = re.compile(r"(?m)^[ \t]+(\w+)[ \t]*=[ \t]*(?:staticmethod\()?(?:\w+\.)*\1\)?[ \t]*$")
 _IMPORTED = re.compile(r"(?m)^\s*from\s+[\w.]+\s+import\s+(\([^)]*\)|[^\n]*)")
@@ -142,7 +144,7 @@ def _subject(path: str) -> str:
 
 def _code_only(path: str, source: str) -> list[str]:
     """The lines of ``source`` without its comments and the text of its strings: what a string or a comment
-    names is not called. The expressions inside a Python f-string are code and stay."""
+    names is not called. The expressions inside a Python f-string or a JavaScript template are code and stay."""
     lines = source.split("\n")
     if path.endswith(".py"):
         try:
@@ -156,20 +158,35 @@ def _code_only(path: str, source: str) -> list[str]:
                 if last <= len(lines):  # one blank for the text, and the line count stays
                     lines[first - 1:last] = [lines[first - 1][:left] + " " + lines[last - 1][right:]] + [""] * (last - first)
             return lines
-    # Whatever opens first wins: a quote inside a comment is comment, and ``/*`` inside a string is string.
-    kinds = [_STRING, r"'(?:\\.|[^'\\\n])" + ("*'" if path.endswith(_QUOTED) else "'"),
-             rf"(?<![^\s;,(){{}}]){'#' if path.endswith(_HASH) else '//'}.*"]
-    if not path.endswith(_HASH):
-        kinds.append(r"/\*(?s:.*?)\*/")
+    return _blanked(path, source).split("\n")
+
+
+def _blanked(path: str, source: str) -> str:
+    """``_code_only`` by rules, not by a parser. Whatever opens first wins: a quote inside a comment is comment,
+    and ``/*`` inside a string is string."""
+    kinds = [_STRING, r"'(?:\\(?s:.)|[^'\\\n])" + ("*'" if path.endswith(_QUOTED) else "'")]
+    # In Ruby ``#{`` right after other text opens an expression, in a regular expression for example.
+    kinds += [r"(?:(?<!\S)#|#(?!\{)).*"] if path.endswith(_HASH) else ["//.*", r"/\*(?s:.*?)\*/"]
     if path.endswith(_JS):
-        kinds += [r"`(?:\\(?s:.)|[^`\\])*`", _REGEX]
+        kinds += ["[`{}]", _REGEX]
     elif path.endswith(".go"):
         kinds.append("`[^`]*`")
-
-    def blank(found: re.Match) -> str:  # the line count stays, and so do the expressions in a template
-        kept = " ".join(re.findall(r"\$\{([^}]*)", found[0])) if found[0][0] == "`" else ""
-        return f" {kept} ".replace("\n", " ") + "\n" * found[0].count("\n")
-    return re.sub("|".join(kinds), blank, source).split("\n")
+    kind, kept, at = re.compile("|".join(kinds)), [], 0
+    braces: list[int] = []  # the open braces in each template expression around ``at``, the outermost first
+    while found := kind.search(source, at):
+        kept.append(source[at:found.start()])
+        text, at = found[0], found.end()
+        if braces and text in "{}":
+            braces[-1] += 1 if text == "{" else -1
+            if not braces[-1]:  # the end of the expression; the text of the template goes on
+                braces.pop()
+                text = "`"
+        if text == "`" and (rest := _TEMPLATE.match(source, at)):
+            text, at = rest[0], rest.end()
+            if rest[1] == "${":
+                braces.append(1)
+        kept.append(text if text in "{}" else " " + "\n" * text.count("\n"))  # the line count stays
+    return "".join([*kept, source[at:]])
 
 
 def index(inventory: dict[str, dict], edges: dict[str, dict], sources: dict[str, str]) -> dict[str, list[dict]]:

@@ -1,6 +1,8 @@
 """Names a test only mentions, and functions it cannot have called that way, link no test."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from cbe import tested
@@ -82,14 +84,19 @@ REACHED = ["src/amount.js::function::computeAmount"]
 
 @pytest.mark.parametrize("comment", [
     "/* computeAmount(7) */", "/*\n * computeAmount(7)\n */", "/** see computeAmount(7) */", "/* it's \"x */ /* computeAmount(7) */",
-    "// computeAmount(7)", "done();// computeAmount(7)", "// src/*.js\n  /* computeAmount(7) */"])
+    "// computeAmount(7)", "done();// computeAmount(7)", "// src/*.js\n  /* computeAmount(7) */", "const x = 1// computeAmount(7)",
+    "done()// computeAmount(7)", "const x = y// computeAmount(7)", "const x = a[0]// computeAmount(7)",
+    "const x = 'a'// computeAmount(7)", "const x = `a`// computeAmount(7)", "const x = /a/// computeAmount(7)",
+    "const s = 'a \\\n computeAmount(7)';"])
 def test_a_name_inside_a_comment_of_another_language_links_nothing(comment):
     assert _links(JS, f"it('x', () => {{\n  {comment}\n  return 3;\n}});\n", "src/amount.test.js") == []
 
 
 @pytest.mark.parametrize("before", [
     "", "/* a */ ", "glob('src/*.js'); ", 'glob("/*"); ', "glob(`${dir}/*.js`); ", "const half = total / 2 / count; ",
-    "const slashes = /[/*]+/g; ", "const star = /\\/*x/; ", "const url = 'http://x/*'; ", "f(`${computeAmount(7)} text`); // "])
+    "const slashes = /[/*]+/g; ", "const star = /\\/*x/; ", "const url = 'http://x/*'; ", "f(`${computeAmount(7)} text`); // ",
+    'const url = "https://example.com"; ', "const url = `https://example.com/${path}`; ", "const ratio = a / b; ",
+    "const ratio = a/b/c; ", "const isUrl = (s) => /^https?:\\/\\//.test(s); ", "const tick = /`/; ", "f(`a \\` ${b} \\${`); "])
 def test_a_call_beside_what_looks_like_a_comment_still_links(before):
     """Every body ends in a real comment, so an opening that is none would swallow the call."""
     body = f"it('x', () => {{\n  {before}computeAmount(7);\n  /* end */\n}});\n"
@@ -101,9 +108,47 @@ def test_the_text_of_a_template_is_no_code_and_its_expressions_are():
     assert _links(JS, "it('x', () => { say(`a\n ${computeAmount(7)} b`); });\n", "src/amount.test.js") == REACHED
 
 
+@pytest.mark.parametrize("inside", [
+    "1 /* computeAmount(7) */", '"computeAmount(7)"', "'computeAmount(7)'", "1 // computeAmount(7)\n", "1// computeAmount(7)\n",
+    "`computeAmount(7)`", "`a ${1 /* computeAmount(7) */} computeAmount(7)`", "{ a: { b: 1 } } /* computeAmount(7) */",
+    "'}' + 'computeAmount(7)'", "a /* } computeAmount(7) */", "/}/.test(a) /* computeAmount(7) */", "a} computeAmount(7) ${b"])
+def test_a_comment_or_string_inside_the_expression_of_a_template_is_no_code(inside):
+    assert _links(JS, f"it('x', () => {{ say(`x ${{{inside}}}`); }});\n", "src/amount.test.js") == []
+
+
+@pytest.mark.parametrize("inside", [
+    "computeAmount(7)", "f({ a: { b: 1 } }, computeAmount(7))", "'}' + computeAmount(7)", "/* } */ computeAmount(7)",
+    "`a ${`b ${computeAmount(7)}`}`", "`a ${1}` + computeAmount(7)", "// }\n computeAmount(7)", "() => { return computeAmount(7); }",
+    "a}` + computeAmount(7) + `${b", "/[`}]/.test(a) + computeAmount(7)"])
+def test_a_call_inside_the_expression_of_a_template_still_links(inside):
+    assert _links(JS, f"it('x', () => {{ say(`x ${{{inside}}} y`); }});\n", "src/amount.test.js") == REACHED
+
+
+def test_a_template_with_many_levels_is_read_to_its_end():
+    deep = "`${" * 3000 + "'computeAmount(7)'" + "}`" * 3000
+    assert _links(JS, f"it('x', () => {{ say({deep}); }});\n", "src/amount.test.js") == []
+    assert _links(JS, f"it('x', () => {{ say({deep}); computeAmount(7); }});\n", "src/amount.test.js") == REACHED
+
+
+def test_a_raw_string_of_go_has_no_expressions():
+    code, test = {"src/amount.go": [("function", "computeAmount")]}, "src/amount_test.go"
+    body = "func TestX(t *testing.T) {{\n\tsay(`foo ${{computeAmount(7)}}`)\n\t{}\n}}\n"
+    assert _links(code, body.format("x := 1// computeAmount(7)"), test) == []
+    assert _links(code, body.format("computeAmount(7)"), test) == ["src/amount.go::function::computeAmount"]
+
+
+def test_a_ruby_comment_right_after_code_links_nothing():
+    code, test = {"lib/amount.rb": [("function", "compute_amount")]}, "test/amount_test.rb"
+    assert _links(code, "def test_x\n  a = 1# compute_amount(7)\nend\n", test) == []
+    assert _links(code, "def test_x\n  a =~ /x#{compute_amount(7)}/\nend\n", test) == ["lib/amount.rb::function::compute_amount"]
+
+
 def test_a_comment_over_several_lines_keeps_the_lines_of_what_follows():
     lines = tested._code_only("src/amount.test.js", "a();\n/* b();\n\n c(); */ d();\ne(`\n`);\nf();\n")
     assert [line.split("(")[0].strip() for line in lines] == ["a", "", "", "d", "e", ");", "f", ""]
+    source = "a(`x\n ${b(1 /* c()\n */, `\n${d()}`)\n} y\n`);\ne(); // f()\ng();\n"
+    lines = tested._code_only("src/amount.test.js", source)
+    assert [re.findall(r"\w(?=\()", line) for line in lines] == [["a"], ["b"], [], ["d"], [], [], ["e"], ["g"], []]
 
 
 @pytest.mark.parametrize("name, body", [
@@ -123,7 +168,7 @@ def test_a_ruby_glob_is_no_comment():
         "lib/amount.rb::function::compute_amount"]
 
 
-def test_a_block_comment_makes_no_tested_by_line_in_a_map(tmp_path, capsys):
+def test_a_comment_or_string_makes_no_tested_by_line_in_a_map(tmp_path, capsys):
     """The whole way: a repository without a graph, a finished run, and what `cbe query` prints."""
     from cbe import cli, host_run
     from test_growth import _run
@@ -131,11 +176,14 @@ def test_a_block_comment_makes_no_tested_by_line_in_a_map(tmp_path, capsys):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "amount.js").write_text("function computeAmount(n) {\n  return n;\n}\n")
-    for number, inside in enumerate(("/* computeAmount(7) */ return 3;", "return computeAmount(7);")):
+    for number, (inside, linked) in enumerate({
+            "/* computeAmount(7) */ return 3;": False, "return computeAmount(7);": True,
+            "const x = 1// computeAmount(7)\n  return x;": False, "return `x ${1 /* computeAmount(7) */}`;": False,
+            'return `x ${"computeAmount(7)"}`;': False, "return `x ${computeAmount(7)}`;": True}.items()):
         (repo / "amount.test.js").write_text(f"function testCase() {{\n  {inside}\n}}\n")
         run = tmp_path / f"run{number}"
         host_run.plan(repo, run, review="none", jobs=8)
         _run(run)
         capsys.readouterr()
         assert cli.main(["query", "--run-dir", str(run), "computeAmount"]) == 0
-        assert ("tested_by: amount.test.js::function::testCase [name]" in capsys.readouterr().out) is bool(number)
+        assert ("tested_by: amount.test.js::function::testCase [name]" in capsys.readouterr().out) is linked
