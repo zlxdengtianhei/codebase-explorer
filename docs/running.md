@@ -343,7 +343,7 @@ model returns only additional units. After the last answer (3 for module and
 repair tasks) the symbols that are still unexplained are indexed without prose and
 flagged `unexplained`; the task still completes. `STATUS.md` and `summary.json`
 (`unexplained_count`, `unexplained`) list them, and the RUN.md notes name the
-affected modules. A run directory from a different CBE version is refused with
+affected modules. A run directory with an incompatible run format is refused with
 `this run directory was made by a different version of cbe; start a new plan`.
 Catalog lookups require the current `symbol_index` format.
 
