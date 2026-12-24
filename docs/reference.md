@@ -298,7 +298,7 @@ These are deprecated in 4.6.1 and removed in the next release. Until then they w
 |---|---|
 | `cbe host render --pages sections-checked`, `cbe host name-check` | `cbe host render --pages sections` |
 | `cbe host render --pages wide` | `cbe host render --pages budget` (the default) or `--pages sections` |
-| `cbe host update-graph` | `cbe graph build REPO --output GRAPH`, then `cbe generate REPO --update RUN --graph GRAPH` or `cbe host plan REPO --update RUN --graph GRAPH` |
+| `cbe host update-graph` | `cbe graph build REPO --output GRAPH`, then `cbe generate REPO --model MODEL --update RUN --graph GRAPH` or `cbe host plan REPO --update RUN --graph GRAPH` |
 | `cbe generate --explain-depth` | `cbe generate` without it |
 | `cbe build-facts`, `--build-facts` on `cbe generate` and `cbe host plan` | `--build-page` on `cbe generate` and `cbe host plan` (one model task) |
 | `cbe ask WORDS` | `cbe query WORDS` |

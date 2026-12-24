@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib
 import json
 import re
+import shlex
+from pathlib import Path
 
 import pytest
 
@@ -19,7 +21,7 @@ USES = {
     "render wide": ([*RENDER, "--pages", "wide"], "`--pages wide`", "`--pages budget`"),
     "render sections-checked": ([*RENDER, "--pages=sections-checked"], "`--pages sections-checked`", "`--pages sections`"),
     "name-check": (["host", "name-check", "--run-dir", RUN, "--model", "m"], "`cbe host name-check`", "`cbe host render --pages sections`"),
-    "update-graph": (["host", "update-graph", "--run-dir", RUN, "--graph", "{graph}"], "`cbe host update-graph`", "`cbe graph build`"),
+    "update-graph": (["host", "update-graph", "--run-dir", RUN, "--graph", "{graph}"], "`cbe host update-graph`", "`cbe graph build REPO --output GRAPH`"),
     "explain-depth": ([*GENERATE, "--explain-depth"], "`--explain-depth`", "without it"),
     "explain-depth share": ([*GENERATE, "--explain-depth", "0.05"], "`--explain-depth`", "without it"),
     "plan build-facts": (["host", "plan", REPO, "--run-dir", "{new}", "--build-facts"], "`--build-facts`", "`--build-page`"),
@@ -116,3 +118,36 @@ def test_the_token_line_of_build_facts_stays_whole_and_last(call):
     assert out == build_facts.render(call.repo.name, facts)
     code, out, err = call(["build-facts", REPO, "--brief-tokens", "--json"])
     assert code == 0 and json.loads(out)["brief_tokens"] == tokens and err == warning + "\n"
+
+
+ROOT = Path(__file__).resolve().parent.parent
+PAGES = ["CHANGELOG.md", "README.md", "README.zh-CN.md", *(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs").glob("*.md"))),
+         *(str(path.relative_to(ROOT)) for path in sorted((ROOT / "plugin").rglob("*.md")))]
+
+
+def _commands(text: str) -> list[str]:
+    """The ``cbe generate`` lines of a text that name a repository: in backquotes, or a line of a code block."""
+    text = re.sub(r"\\\n\s*", " ", text)  # a command written over several lines
+    found = re.findall(r"(?s)`(cbe generate [^`]+)`", re.sub(r"(?ms)^\s*```.*?^\s*```", "", text))
+    found += re.findall(r"(?m)^\s*(cbe generate [^#\n]+)", "\n".join(re.findall(r"(?ms)^\s*```\w*\n(.*?)^\s*```", text)))
+    return [" ".join(command.split()) for command in found if not command.split()[2].startswith("-")]
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_every_update_command_of_the_docs_can_be_run_as_it_is_written(page):
+    commands = [command for command in _commands((ROOT / page).read_text(encoding="utf-8")) if "--update" in command]
+    parser = cli.build_parser()
+    for command in commands:
+        words = [f"/abs/{word}" if word in {"RUN", "GRAPH"} else word for word in shlex.split(command)[1:]]
+        args = parser.parse_args(words)
+        assert args.command == "generate" and args.model, f"{page}: {command}"
+    assert commands or page not in {"CHANGELOG.md", "README.md", "README.zh-CN.md", "docs/reference.md", "docs/running.md"}
+
+
+def test_the_line_and_the_two_tables_name_the_same_commands_for_update_graph(call):
+    told = call(USES["update-graph"][0])[2].split("; use ", 1)[1].removesuffix(" instead\n")
+    assert all(command in told for command in ("`cbe graph build REPO --output GRAPH`",
+                                               "`cbe generate REPO --model MODEL --update RUN --graph GRAPH`",
+                                               "`cbe host plan REPO --update RUN --graph GRAPH`"))
+    for page in ("CHANGELOG.md", "docs/reference.md"):
+        assert told in (ROOT / page).read_text(encoding="utf-8").replace("Build the graph again with ", "")

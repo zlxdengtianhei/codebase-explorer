@@ -588,7 +588,8 @@ def _warn_deprecated_uses(args: argparse.Namespace) -> None:
             (given.get("pages") == "wide", "`--pages wide`", "`--pages budget` (the default) or `--pages sections`"),
             (command == "host name-check", "`cbe host name-check`", "`cbe host render --pages sections`"),
             (command == "host update-graph", "`cbe host update-graph`",
-             "`cbe graph build`, then `cbe generate --update` or `cbe host plan --update`"),
+             "`cbe graph build REPO --output GRAPH`, then `cbe generate REPO --model MODEL --update RUN --graph GRAPH` "
+             "or `cbe host plan REPO --update RUN --graph GRAPH`"),
             (given.get("explain_depth") is not None, "`--explain-depth`", "`cbe generate` without it"),
             (given.get("build_facts"), "`--build-facts`", "`--build-page`"),
             (command == "build-facts", "`cbe build-facts`", "`cbe generate --build-page` or `cbe host plan --build-page`"),
