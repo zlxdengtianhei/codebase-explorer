@@ -29,7 +29,7 @@ After installing, confirm that `cbe --version` prints the version of the release
 
 ## Host-driven generation
 
-Build the code graph, if you want one, before you plan: a plan cannot take a graph later. Run `cbe graph build . --output /abs/path/graph.json`. It uses `codegraph` when it finds it (`CBE_CODEGRAPH_BIN`, `--codegraph-bin` or `PATH`), then `codebase-memory-mcp`, else a smaller built-in tree-sitter graph; `cbe graph setup --check` says which it found and downloads nothing. codegraph keeps its index in `.codegraph/` in the repository. Do not install a backend for the user unless they ask. Without a graph the run still completes and records that no graph was given.
+Build the code graph, if you want one, before you plan: a plan cannot take a graph later. Run `cbe graph build . --output /abs/path/graph.json`. It uses `codegraph` when it finds it (`CBE_CODEGRAPH_BIN`, `--codegraph-bin` or `PATH`), then `codebase-memory-mcp`, else a smaller built-in tree-sitter graph; `cbe graph setup --check` says which it found and downloads nothing. For Python it also asks pyright, where that is installed, which definition each name means (`--overlay auto`); a `names were not resolved by type` line says why it did not. `--overlay pyright` drops the size and time limits, `--no-overlay` turns it off. codegraph keeps its index in `.codegraph/` in the repository. Do not install a backend for the user unless they ask. Without a graph the run still completes and records that no graph was given.
 
 1. **Plan.** From the repository root:
 

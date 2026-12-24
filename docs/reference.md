@@ -53,7 +53,7 @@ CBE does not analyze code itself beyond tree-sitter: `cbe graph build` runs one 
 | `cbm` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp), MIT license; CBE is tested with 0.13.0. CBE runs `codebase-memory-mcp cli --quiet index_repository` with its index in `$XDG_CACHE_HOME/cbe/cbm-cache`. | `curl -fsSL https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/install.sh \| bash -s -- --skip-config` installs the binary into `~/.local/bin` (`--dir PATH` for another place); without `--skip-config` the installer also configures the coding agents it finds. Or download a release archive from its [releases page](https://github.com/DeusData/codebase-memory-mcp/releases). | `--cbm-bin PATH`, then `CBE_CBM_BIN`, then `codebase-memory-mcp` on `PATH`, then `$XDG_CACHE_HOME/cbe/tools/cbm/codebase-memory-mcp` |
 | `ast` | Built in. A small graph from the tree-sitter grammars CBE installs. | Nothing to install. | Always available |
 
-`cbe graph setup` downloads nothing. It prints the backends, whether each is available, and its version; `--check` makes it exit 2 when neither `codegraph` nor `cbm` is found. `--codegraph-bin`, `--cbm-bin` and `--pyright-bin` check a binary at another path. `overlays` says whether the optional [pyright overlay](#optional-pyright-for-python) can run, and if not, why; it does not change the exit code:
+`cbe graph setup` downloads nothing. It prints the backends, whether each is available, and its version; `--check` makes it exit 2 when neither `codegraph` nor `cbm` is found. `--codegraph-bin`, `--cbm-bin` and `--pyright-bin` check a binary at another path. `overlays` says whether the [pyright overlay](#pyright-for-python) can run, and if not, why; it does not change the exit code:
 
 ```text
 $ cbe graph setup --check
@@ -76,28 +76,38 @@ What a missing backend costs:
 
 On one small Python repository (`responses`, 4 source files) the three backends gave, by edge kind: codegraph 531 calls, 11 imports, 329 contains, 52 references, 3 extends (1.3 s); codebase-memory-mcp 150 calls, 0 imports, 45 contains, 123 references, 7 extends (5.0 s); `ast` 221 calls, 1 import (0.5 s).
 
-### Optional: pyright for Python
+### pyright for Python
 
-`cbe graph build REPO --output GRAPH --overlay pyright` refines the graph of a Python repository. codegraph links names by spelling and imports, so it misses most type annotations and many methods and properties, and it can pick the wrong one of two methods with the same name. The overlay asks pyright's language server where each such name is defined. Where pyright names a symbol of the graph, its answer replaces the backend's edges for that name on that line; where it has none (a test argument without a type, for example), the backend's edge stays. It is off by default.
+With pyright installed, `cbe graph build REPO --output GRAPH` refines the graph of a Python repository. codegraph links names by spelling and imports, so it misses most type annotations and many methods and properties, and it can pick the wrong one of two methods with the same name. The overlay asks pyright's language server where each such name is defined. Where pyright names a symbol of the graph, its answer replaces the backend's edges for that name on that line; where it has none (a test argument without a type, for example), the backend's edge stays. A method that a class only declares under `if TYPE_CHECKING:` stands for the member that runs: the first one with a body among its base classes.
+
+| Option | What it does |
+|---|---|
+| `--overlay auto` (default) | Runs when the graph has Python files, `pyright-langserver` is found and there are at most 100,000 names to ask about; stops after 180 seconds. When it does not run or does not finish, the backend's graph is written, the exit code is 0, one `cbe: note:` line on stderr says why with the numbers, and the graph has the diagnostic `overlay_left_out`. |
+| `--overlay pyright` | Runs without these two limits. |
+| `--no-overlay` (or `--overlay none`) | Leaves the backend's graph as it is; pyright is not looked for. |
+
+`cbe host plan` and `cbe generate` take the same options for their `--graph`. There `auto` refines only a graph from before 4.6; it leaves one alone whose build had the choice. An update with a more precise graph asks for no explanation again when the source is the same.
+
+Every edge says how it was found: `verification` is `typed` when pyright named that target, also for an edge the backend had, and `name` when only spelling and imports speak for it. `relation` is `calls`, `instantiates`, `decorates`, `extends`, `implements`, `references`, `imports` or `contains`; `lines` holds every line of the source that uses the target this way and `line` the first. `backend.overlay_versions` and the graph's `fingerprint` name the pyright version.
 
 - **Install:** `npm install -g pyright` (needs Node.js; tested with pyright 1.1.414). CBE looks at `--pyright-bin PATH` only when it is given, else at `CBE_PYRIGHT_BIN`, then at `pyright-langserver` on `PATH`.
 - **The repository is only read.** Its dependencies need not be installed, and installed packages are not looked at, so the edges do not depend on what is installed on the machine.
-- **When it cannot run,** or its server stops, reports an error, stays silent or sends an answer CBE cannot read, the graph is written without it: the command prints a warning that says why and exits 0, the graph has the diagnostic `overlay_unavailable` or `overlay_failed`, and `backend.overlay_sources` is empty. CBE checks that it can read pyright's answers, not that they are right.
-- **Limits:** Python only. It is for Linux and macOS (tested on Linux); on Windows the graph is written without it. Several uses of one symbol in one function are one added edge, with the line of the first. It adds edges, not nodes, so a name the backend has no node for (a `type X = ...` alias, an instance attribute) gets no edge.
+- **When it was asked for by name and cannot run,** or its server stops, reports an error, stays silent or sends an answer CBE cannot read, the graph is written without it: the command prints a warning that says why and exits 0, the graph has the diagnostic `overlay_unavailable` or `overlay_failed`, and `backend.overlay_sources` is empty. CBE checks that it can read pyright's answers, not that they are right.
+- **Limits:** Python only. It is for Linux and macOS (tested on Linux); on Windows the graph is written without it. It adds edges, not nodes, so a name the backend has no node for (a `type X = ...` alias, an instance attribute) gets no edge.
 
 On flask, pint and tox, 163 of 168 cross-file references that one person had marked by hand in 48 sampled functions were in the graph with the overlay, against 81 without it, and none of the edges it had in those functions was wrong. Other repositories can differ.
 
 The other readings on the same three repositories (codegraph 1.6.7, pyright 1.1.414, their dependencies not installed):
 
-- **Which tests reach a symbol: mixed.** Compared with what running the tests reached:
+- **Which tests reach a symbol.** Compared with what running the tests reached:
 
   | Repository | Wrong links, without → with | Missed links, without → with |
   |---|---|---|
   | tox | 111 → 10 | 199 → 4 |
   | flask | 19 → 21 | 43 → 16 |
-  | pint | **64 → 87** | 407 → 309 |
+  | pint | 59 → 61 | 406 → 287 |
 
-- **Time:** building the graph took 18 to 34 s instead of 2 to 4 s.
+- **Time:** about 8 s and 1 s more for every thousand names, on five repositories of 7,000 to 301,000 names (flask 16 s, pint 29 s, django 322 s), on a machine with other work.
 - **Not measured:** whether explanations, or answers given with the map, get better with it.
 
 ## Generate and query code graphs
@@ -116,7 +126,7 @@ cbe context build /absolute/path/to/repo \
   --graph /absolute/path/to/graph.json --output /absolute/path/to/context.json
 ```
 
-`graph build` options: `--backend auto|codegraph|cbm|ast` (default `auto`); `--codegraph-bin PATH` and `--cbm-bin PATH`; `--overlay pyright` and `--pyright-bin PATH` ([optional](#optional-pyright-for-python)); `--language NAME` (repeatable) to limit the languages; `--full` to rebuild the backend's index instead of syncing it (for codegraph it deletes `.codegraph/` first); `--timeout SECONDS` for the backend run (default 300); `--header-language c|cpp` for `.h` files. It prints a compact result (backend, file, node and edge counts, the `quality` audit, capabilities and diagnostics); the full graph is in the output file. A backend failure keeps its cause in the diagnostics, prints a line to stderr and exits 2.
+`graph build` options: `--backend auto|codegraph|cbm|ast` (default `auto`); `--codegraph-bin PATH` and `--cbm-bin PATH`; `--overlay auto|pyright|none`, `--no-overlay` and `--pyright-bin PATH` ([pyright for Python](#pyright-for-python)); `--language NAME` (repeatable) to limit the languages; `--full` to rebuild the backend's index instead of syncing it (for codegraph it deletes `.codegraph/` first); `--timeout SECONDS` for the backend run (default 300); `--header-language c|cpp` for `.h` files. It prints a compact result (backend, file, node and edge counts, the `quality` audit, capabilities and diagnostics); the full graph is in the output file. A backend failure keeps its cause in the diagnostics, prints a line to stderr and exits 2.
 
 codegraph keeps its index in `.codegraph/` at the repository root; it writes its own `.gitignore` there, so `git status` stays clean. CBE runs both external backends with a reduced environment (`PATH`, `HOME`, locale and temporary-directory variables) and with codegraph's telemetry off (`CODEGRAPH_TELEMETRY=0`, `DO_NOT_TRACK=1`). Backend-native IDs are never stored: every node gets a CBE `canonical_key` from its path, kind and qualified name, so the same symbol has the same key whichever backend indexed it.
 
@@ -162,6 +172,7 @@ signature: CJSON_PUBLIC(cJSON *) cJSON_Parse(const char *value)
 ranges: cJSON.c:L1227-L1230
 explain: `cJSON_Parse` parses a NUL-terminated string with default options.
 internal_edge_counts: {'cfg': 0, 'dataflow': 0}
+calls: 1 place(s), 1 link(s)
 outgoing: call cJSON_ParseWithOpts cJSON.c::function::cJSON_ParseWithOpts [resolved] cJSON.c:L1229 id=cJSON.c::function::cJSON_Parse->calls->cJSON.c::function::cJSON_ParseWithOpts
 incoming: contains cJSON.c cJSON.c::module_residual::residual::f7a000be [resolved] cJSON.c:L id=cJSON.c::module::cJSON.c->contains->cJSON.c::function::cJSON_Parse
 live_source:
@@ -172,7 +183,7 @@ live_source:
 1230: }
 ```
 
-Each edge line gives its kind, the other end's name and ID, its status, and the line of the call. A 4.0 graph stores only edges the backend linked, so every status is `resolved`; maps made with 3.x keep their `unresolved`, `external` and `ambiguous` edges. CFG and dataflow edges inside the unit are only counted in `internal_edge_counts`; the 4.0 backends export none, so the counts are 0. `--edges all` (or a list such as `--edges call,import`) lists the unit's raw outgoing edges from the frozen graph in `context.json`.
+Each edge line gives its kind, the other end's name and ID, its status, and every line that uses it. Calls come first, then uses as a type, a base class or a value, each under its own heading. When pyright checked the links by type, `links:` says so at the end and a `?` marks the ones it had no answer for; a map without that check says once that its links are by name and imports. A 4.0 graph stores only edges the backend linked, so every status is `resolved`; maps made with 3.x keep their `unresolved`, `external` and `ambiguous` edges. CFG and dataflow edges inside the unit are only counted in `internal_edge_counts`; the 4.0 backends export none, so the counts are 0. `--edges all` (or a list such as `--edges call,import`) lists the unit's raw outgoing edges from the frozen graph in `context.json`.
 
 **Live source and fact check.** `live_source` is the unit's code as the working tree has it now, not the frozen copy: `query` reads the repository recorded in the run (or `--repo PATH`), parses the file again with tree-sitter and finds the symbol by its name and scope, so lines inserted above it do not shift the slice. A class attribute or a top-level constant (for example `Flask.default_config`) prints as its own assignment lines. `--context N` adds N lines on each side. `--json` adds `live_ranges`, and a `fact_check` that compares the constants, defaults and literal values the explanation names with the same live source (Python, JavaScript, TypeScript, TSX, Go, Java, C and C++), so a drifted value shows up. If the repository or the file cannot be read, `query` stops with `SourceUnavailableError` and never falls back to the frozen copy; `--docs-only` returns the explanation and catalogue fields without reading the working tree. A published example has no reachable repository: use `--docs-only`, or `--repo` with a checkout of that repository.
 
@@ -224,7 +235,7 @@ explain: not explained; indexed without prose
 
 What it catches and what it does not, from a replay on the seven example runs (no model call): in the one run where a model had attached explanations to the wrong symbols (27 wrong out of 46), 22 of the 37 explanations of that answer were suspect (21 of the 27 wrong ones), so the answer would have been refused; in the 56 answers of the other six runs at most 14% were suspect, so none would have been refused. Taken one at a time, 53 of the 1,790 explanations in those six runs (3.0%) were suspect, which is why a single suspect is not acted on. The check does not catch an explanation that uses the right names and describes the behaviour wrongly, and it has been measured on one wrong answer only.
 
-`cbe query ID --brief` prints one short card instead: the place, the explanation with its open points, production callers by file, callees, tests by file, and up to 60 lines of code. Every list has a limit and every cut says how much it leaves out. `--full` names the complete text, which is the default.
+`cbe query ID --brief` prints one short card instead: the place, the explanation with its open points, production callers by file, uses as a type, base or value by file, callees, tests by file, and up to 60 lines of code. Every list has a limit and every cut says how much it leaves out. `--full` names the complete text, which is the default.
 
 Two instructions to an agent were compared once: use the card (and `--full` when needed), or use `--full`. Claude Sonnet 5.6 answered the same 44 questions on tox, pint, walker and flask with each. Told to use the card, it did so in 24 of the 44 sessions; on the 12 questions about who calls a symbol it chose `--full` every time. Its sessions used 8.9% fewer new input and output tokens (input not read from the cache, plus output; 95% interval −16.0% to −1.4%). With cache reads counted too, the total was 1.7% higher, not clearly different (−12.1% to +17.1%). That the answers are as good was not shown by the line set beforehand, so the full text stays the default and the card an option. Maps: `explain-tests=on` for 35 questions (0 test files skipped), `explain-tests=off` for 9 (skipped: 141 test files in tox, 45 in pint, the tests inside one file in walker). More in the [changelog](../CHANGELOG.md).
 
@@ -260,6 +271,8 @@ live repository directory not found or inaccessible: /absolute/path/to/missing [
 
 `cbe stale --run-dir RUN [--repo REPO] [--json]` (or `cbe stale --repo REPO` for the repository's newest finished run; a newer run that is planned but not finished is passed over and named on stderr) says which parts of a generated map no longer match the source. It calls no model. It compares each planned file's SHA-256 with the checkout and lists source files added since the plan (by the same rules `plan` uses). Inside a changed file it compares every symbol by three hashes: its signature, its body with comments and whitespace removed (the bodies of nested declarations excluded), and its outgoing calls. Only the symbols whose hashes changed are stale, with the units that hold them and those units' pages; a comment or blank line added at the top of a file marks nothing, and a moved or renamed symbol is reported as moved (`moved_symbols` in `--json`), not as removed and added. It exits 0 when the map is fresh and 3 when something is stale; published examples carry no run state, so it cannot run on them.
 
+With a code graph it ends with who directly uses the changed code (`possibly_affected` in the JSON): for each changed or removed function, method, class or constant, who calls it, who uses it as a type, a base class or a value, who imports it and which tests reach it, each with its lines, its page and, after a `?`, whether the link was made by name only. The links are those of the graph frozen with the run. These users are not stale: they are not in `stale_units`, do not change the exit code, and `--update` does not ask for them again. `users_known` is false for a map without a graph.
+
 After one function body in a 4-file Python repository changed and a comment line was added at the top of its file:
 
 ```text
@@ -287,7 +300,7 @@ To refresh the stale parts, plan with `--update RUN` ([running.md](running.md#up
 
 `cbe video --run-dir RUN --out DIR` makes a narrated film from a finished run's map: no model call, the script assembled from the map's own text. Options and outputs are in [videos.md](videos.md).
 
-`cbe site --run-dir RUN --out DIR` writes a static HTML site for people from a finished run or a published example: no model call, and the Markdown pages agents read are not changed. Pages sit two levels under the top groups: a section page per group one level above the page level and a page per group at it; the groups below print as sections inside their page. The page level is the shallowest level from 2 down whose groups, at the median, fit `--page-budget` tokens (default 2,500; `--page-level N` sets it); a run made with `generate --groups files` brings its own sections and pages (its cut folders and its folder and file pages), so the budget does not move them, and each page prints its cited overview, its file roles and why it is one page. Every page has a sidebar listing every section and page (sections that are mostly test code fold into "Tests and fixtures"), a name search over pages, units, files and catalog symbols, a Where line, and the pages it calls into and is called from. Each unit is printed on exactly one page. Two buttons on the top band fold the sidebar and the calls rail; the sidebar starts folded on a portrait screen (a phone, a tablet held upright) or one 760 px wide or less, the rail starts folded, and the browser keeps each choice. `DIR` must be new, empty, or one an earlier `cbe site` wrote (its `.cbe-site.json` lists the files it replaces).
+`cbe site --run-dir RUN --out DIR` writes a static HTML site for people from a finished run or a published example: no model call, and the Markdown pages agents read are not changed. Pages sit two levels under the top groups: a section page per group one level above the page level and a page per group at it; the groups below print as sections inside their page. The page level is the shallowest level from 2 down whose groups, at the median, fit `--page-budget` tokens (default 2,500; `--page-level N` sets it); a run made with `generate --groups files` brings its own sections and pages (its cut folders and its folder and file pages), so the budget does not move them, and each page prints its cited overview, its file roles and why it is one page. Every page has a sidebar listing every section and page (sections that are mostly test code fold into "Tests and fixtures"), a name search over pages, units, files and catalog symbols, a Where line, and the pages it uses and is used by, with calls, type uses and imports counted apart. Under each unit a folded panel lists who uses it, what it uses and the tests that reach it; `by name` marks a link that was not checked by type. The panels read `relations-data.js`, so a new caller elsewhere does not change the page of the code it calls. Each unit is printed on exactly one page. Two buttons on the top band fold the sidebar and the calls rail; the sidebar starts folded on a portrait screen (a phone, a tablet held upright) or one 760 px wide or less, the rail starts folded, and the browser keeps each choice. `DIR` must be new, empty, or one an earlier `cbe site` wrote (its `.cbe-site.json` lists the files it replaces).
 
 `update-graph` swaps only the dataflow layer of a run made with a 3.x Joern graph. The run must be complete, planned with a graph, with an intact frozen context; the new graph must pass the source and quality checks, have the same `source_manifest`, and, after its dataflow nodes and edges are removed, have exactly the same nodes and edges as the old one. Otherwise the command exits 2 without changing the run. An identical graph prints `nothing to update`. Since 4.0 no backend exports dataflow, so for a new run there is nothing to swap; build a new graph and plan again (or plan with `--update RUN`).
 

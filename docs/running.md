@@ -40,6 +40,7 @@ Then ask the agent in that project, for example: "Use the codebase-explorer skil
 The host uses its existing subagent facility and subscription. It drives the CLI's durable task loop:
 
 ```sh
+cbe graph build /absolute/path/to/repo --output /absolute/path/to/graph.json   # optional
 cbe host plan /absolute/path/to/repo --graph /absolute/path/to/graph.json \
   --run-dir /absolute/path/to/run --review sample --jobs 4 --host claude-code
 cbe host next --run-dir /absolute/path/to/run
@@ -373,5 +374,6 @@ The README lists the current limitations. The items below happened in the evalua
   Reinstall with the extras that you need, for example `uv tool install --python 3.13 --reinstall '.[languages,languages-community]'`, and run `cbe languages` again.
 - **The graph came from the fallback.** `cbe graph build` prints `fallback_backend_used` among the diagnostics when neither codegraph nor codebase-memory-mcp was found; the `ast` graph has call edges by name only. Run `cbe graph setup --check` to see what CBE finds, install codegraph (see [Code graph backends](reference.md#code-graph-backends)) or point `CBE_CODEGRAPH_BIN` at it, and build the graph again before you plan.
 - **`requested graph backend 'codegraph' is not available`.** `--backend codegraph` does not fall back. Check the path with `cbe graph setup --check --codegraph-bin /absolute/path/to/codegraph`.
+- **`names were not resolved by type`** on stderr: the graph is complete, but its Python links come from names and imports only. The line says why pyright did not run. Install it (`npm install -g pyright`) and build the graph again; for a repository over the limit, add `--overlay pyright` ([pyright for Python](reference.md#pyright-for-python)); `--no-overlay` makes the line go away.
 - **A `.codegraph/` directory appeared in the repository.** That is codegraph's index; it carries its own `.gitignore`. Delete it when you no longer build graphs there; `cbe graph build --full` rebuilds it from scratch.
 - **`cbe source` says `live repository directory not found`.** `source` and `query` read the working tree recorded in the run and never fall back to the frozen copy. Pass `--repo /absolute/path/to/checkout`, or use `cbe query --docs-only` for the explanation alone.
