@@ -32,6 +32,11 @@ def _read(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def is_update(run_dir: Path) -> bool:
+    """Whether a run updates another one; one planned before 4.6 says so in its state only."""
+    return (run_dir / "host" / EARLIER).is_file() or bool(_read(run_dir / "host" / "state.json").get("update_from"))
+
+
 def snapshot(previous: Path) -> dict[str, Any]:
     """What a finished run published, for the run that updates it. A run made before ``docs/symbol_map.json``
     is read from its catalog and its pages."""

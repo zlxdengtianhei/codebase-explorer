@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Mapping, Sequence
 
 from cbe import page_budget, treename
+from cbe.page_budget import FILE_OVER, KEPT_WHOLE, TEXT_OVER
 
 MODE = "files"
 PAGE_MAX = 5000
@@ -42,10 +43,6 @@ LINK_KINDS = ("call", "import", "references", "extends", "implements")
 #: Edge kinds that say one unit uses another (what a page's calls in and out count).
 USE_KINDS = ("call", "references", "extends")
 CALL_ROWS = 4
-#: Why a page in the plan is over ``page_max`` (``page_budget.Page.over_budget``).
-KEPT_WHOLE = "folder_kept_whole_no_clean_cut"
-FILE_OVER = "single_file_over_page"
-TEXT_OVER = "headings_and_overview_over_page"
 CLASS_KINDS = ("class", "interface", "struct", "type", "enum")
 
 

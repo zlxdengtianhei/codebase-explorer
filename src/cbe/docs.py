@@ -1281,9 +1281,9 @@ def _verify_catalog(checks: list[dict], run_dir: Path, inventory: dict, units: d
             _add_check(checks, "moved_symbols_reachable", *old_addresses.check_moves(run_dir, page_texts))
         plan_pages = (catalog.get("pages") or {}).get("pages") or []
         budget = (catalog.get("pages") or {}).get("budget") or 0
+        is_update = old_addresses.is_update(run_dir)
         over = [f"{row['root']}: {row['tokens']} tokens" for row in plan_pages
-                if budget and row.get("tokens", 0) > budget
-                and not page_budget.over_reason(row["tokens"], budget, row.get("over_budget"))]
+                if budget and not page_budget.respects_budget(row.get("tokens", 0), budget, row.get("over_budget"), is_update)]
         _add_check(checks, "pages_respect_budget", not over,
                    {"budget": budget, "pages": len(plan_pages), "over_budget_without_reason": over[:12],
                     "pages_over_budget_with_reason": [row["root"] for row in plan_pages

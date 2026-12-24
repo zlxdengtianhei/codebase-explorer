@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from cbe import host_run, page_budget
+from cbe import file_groups, host_run, old_addresses, page_budget
+from cbe.run_records import write_json
 from test_growth import _file, _repo, _run, _update
 
 #: A root with four groups; each group weighs what its units weigh, a page the sum of its nodes.
@@ -73,8 +74,28 @@ def test_verify_takes_the_band_and_still_reports_a_page_past_it(tmp_path, monkey
         (run / "catalog.json").write_text(json.dumps(catalog))
         return next(row["ok"] for row in host_run.verify(run)["checks"] if row["check"] == "pages_respect_budget")
 
-    assert budget_check(720, page_budget.GROWN_WITHIN_BAND)
-    assert not budget_check(721, page_budget.GROWN_WITHIN_BAND) and not budget_check(601, None)
+    band, moved = page_budget.GROWN_WITHIN_BAND, page_budget.MOVES_OVER_BUDGET
+    # a run that updates nothing has no kept page and no moved symbol, so these reasons are none of its own
+    assert not budget_check(720, band) and not budget_check(601, moved)
+    assert budget_check(600, None) and budget_check(5000, page_budget.UNSPLITTABLE_LEAF)
+
+    state = json.loads((run / "host/state.json").read_text())
+    for mark in ("state", "copy"):  # an update planned before 4.6 has no copy of the earlier pages
+        if mark == "state":
+            write_json(run / "host/state.json", {**state, "update_from": {"run_dir": "gone", "run_tag": "r0"}})
+        else:
+            write_json(run / "host/state.json", state)
+            write_json(run / "host" / old_addresses.EARLIER, {})
+        assert budget_check(720, band) and budget_check(5000, moved)
+        assert not budget_check(721, band) and not budget_check(601, None)
+        assert not budget_check(601, "bogus") and not budget_check(5000, "bogus")
+
+
+def test_every_reason_the_program_gives_is_known_to_verify():
+    given = {value for module in (page_budget, file_groups) for name, value in vars(module).items()
+             if name.isupper() and isinstance(value, str) and name not in ("DEFAULT_PAGE_MODE", "MODE")}
+    assert given == page_budget.REASONS - {"briefed_over_budget"} and page_budget.UPDATE_REASONS < given
+    assert all(page_budget.respects_budget(101, 100, reason, True) for reason in page_budget.REASONS)
 
 
 def test_a_new_group_is_printed_with_its_parent_and_a_deleted_one_leaves_no_page():

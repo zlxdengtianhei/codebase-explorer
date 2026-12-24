@@ -65,6 +65,13 @@ KEPT_PAGE_BAND = 1.2
 GROWN_WITHIN_BAND = "grown_within_band"
 #: The list of the symbols that left a page (``cbe.old_addresses``) pushed it past the budget it was cut by.
 MOVES_OVER_BUDGET = "moved_symbols_listed"
+#: The reasons of a ``--groups files`` page (``cbe.file_groups``).
+KEPT_WHOLE, FILE_OVER, TEXT_OVER = "folder_kept_whole_no_clean_cut", "single_file_over_page", "headings_and_overview_over_page"
+#: Every reason a page may be over the budget for, and those only the pages of an update can have. Runs made
+#: with 4.1 to 4.3 can hold ``briefed_over_budget``, from an option that is gone.
+UPDATE_REASONS = frozenset({GROWN_WITHIN_BAND, MOVES_OVER_BUDGET})
+REASONS = UPDATE_REASONS | {UNSPLITTABLE_LEAF, OWN_CONTENT_OVER_BUDGET, LINKS_OVER_BUDGET, SECTIONED_GROUP,
+                            DEEPENED_OVER_BUDGET, KEPT_WHOLE, FILE_OVER, TEXT_OVER, "briefed_over_budget"}
 
 
 @dataclass(frozen=True)
@@ -87,6 +94,13 @@ def over_reason(tokens: int, budget: int, reason: str | None, otherwise: str | N
     if reason == GROWN_WITHIN_BAND and tokens > KEPT_PAGE_BAND * budget:
         reason = None
     return reason or (otherwise if tokens > budget else None)
+
+
+def respects_budget(tokens: int, budget: int, reason: str | None, is_update: bool) -> bool:
+    """Whether a published page fits the budget or says why not, with a reason that this program gives and
+    that a page of such a run can have."""
+    known = REASONS if is_update else REASONS - UPDATE_REASONS
+    return tokens <= budget or over_reason(tokens, budget, reason) in known
 
 
 @dataclass
