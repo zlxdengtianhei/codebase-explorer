@@ -145,7 +145,7 @@ class CbmBackend:
         repo_str = str(repo)
         for db_file in sorted(cache_dir.glob("*.db")):
             try:
-                con = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+                con = sqlite3.connect(f"{db_file.absolute().as_uri()}?mode=ro", uri=True)
                 try:
                     cols = {r[1] for r in con.execute("PRAGMA table_info(projects)").fetchall()}
                     if "root_path" in cols:
@@ -238,7 +238,7 @@ class CbmBackend:
         wanted_langs = {lang.lower() for lang in languages} if languages else None
         suffix_map = grammars.suffix_languages()
 
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        con = sqlite3.connect(f"{Path(db_path).absolute().as_uri()}?mode=ro", uri=True)
         try:
             tables = {
                 row[0]

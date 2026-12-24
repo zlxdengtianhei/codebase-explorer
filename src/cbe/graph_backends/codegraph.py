@@ -189,7 +189,7 @@ class CodeGraphBackend:
         """Strictly read-only ingestion of ``.codegraph/codegraph.db`` into a ``GraphSnapshot``."""
         repo = Path(repo_root).expanduser().resolve()
         wanted_langs = {lang.lower() for lang in languages} if languages else None
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        con = sqlite3.connect(f"{Path(db_path).absolute().as_uri()}?mode=ro", uri=True)
         try:
             tables = {
                 row[0]
