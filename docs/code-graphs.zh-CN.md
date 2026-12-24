@@ -57,7 +57,7 @@
 
 ## 4. 语言
 
-`cbe languages` 对 CBE 能解析的每种语言都报 `call_graph: works`、后端 `codegraph`。这是 codegraph 自己的语言清单。我们核过的：codegraph 在真实仓上建图没有 diagnostics 的有 Python（7 个仓）、JavaScript（2）、TypeScript（1）、Go（1）、Rust（1）、C#（1）和 C（cJSON 的 4 个文件）。不管图怎样，CBE 能解析的每种语言都能解析和切块（Ruby、Rust、PHP、C# 要 `languages` extra；Kotlin、Swift 要 `languages-community`）。
+`cbe languages` 对下面在真实仓上核过的 7 种语言报 `call_graph: works`、后端 `codegraph`，对 CBE 能解析的其余语言报 `untested`。我们核过的：codegraph 在真实仓上建图没有 diagnostics 的有 Python（7 个仓）、JavaScript（2）、TypeScript（1）、Go（1）、Rust（1）、C#（1）和 C（cJSON 的 4 个文件）。不管图怎样，CBE 能解析的每种语言都能解析和切块（Ruby、Rust、PHP、C# 要 `languages` extra；Kotlin、Swift 要 `languages-community`）。
 
 | 语言 | 在真实仓上用 codegraph 核过 |
 |---|---|

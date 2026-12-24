@@ -57,7 +57,7 @@ Every edge is stored with status `resolved`: the backends export only the calls 
 
 ## 4. Languages
 
-`cbe languages` reports `call_graph: works` with backend `codegraph` for every language CBE parses. That is codegraph's own language list. What we have checked: codegraph built graphs with no diagnostics on real repositories in Python (7 repositories), JavaScript (2), TypeScript (1), Go (1), Rust (1), C# (1) and C (cJSON, four files). Parsing and chunking work for every language CBE parses, whatever the graph (Ruby, Rust, PHP and C# need the `languages` extra; Kotlin and Swift need `languages-community`).
+`cbe languages` reports `call_graph: works` with backend `codegraph` for the 7 languages checked on real repositories below and `untested` for the remaining languages CBE parses. What we have checked: codegraph built graphs with no diagnostics on real repositories in Python (7 repositories), JavaScript (2), TypeScript (1), Go (1), Rust (1), C# (1) and C (cJSON, four files). Parsing and chunking work for every language CBE parses, whatever the graph (Ruby, Rust, PHP and C# need the `languages` extra; Kotlin and Swift need `languages-community`).
 
 | Language | Checked with codegraph on a real repository |
 |---|---|
