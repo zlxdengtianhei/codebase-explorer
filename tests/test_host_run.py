@@ -271,7 +271,8 @@ def test_import_claude_and_codex_usage_and_cost_report(tmp_path: Path) -> None:
     estimate = usage.cost(run_dir, model="claude-sonnet-5-5")
     assert estimate["basis"] == "estimate" and "ESTIMATES" in estimate["statement"]
     assert estimate["totals"]["usd"] > 0 and (run_dir / "host" / "COST.md").is_file()
-    assert "excludes graph evidence files read by host authors" in (run_dir / "host" / "COST.md").read_text()
+    report = (run_dir / "host" / "COST.md").read_text()
+    assert "counts each task's instructions, the source files it lists, its answer" in report and "graph" not in report
 
     session = tmp_path / "claude" / "proj" / "session" / "subagents"
     session.mkdir(parents=True)

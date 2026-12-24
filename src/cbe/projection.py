@@ -1,8 +1,7 @@
-"""Unit-level graph evidence for detail authors, shared by both drivers.
+"""The graph around a set of files as text: which units call which, within a token budget.
 
-The inventory defines identity; chunks define call-site ownership. Rendering and
-budget selection live here so host files and all detail/review/repair prompts
-cannot acquire different projection rules.
+A formatting helper that no task uses now: the tasks that explain code read their own
+source and get no graph. The inventory defines identity; chunks define call-site ownership.
 """
 from __future__ import annotations
 

@@ -276,7 +276,8 @@ def _statement(basis: str, priced: bool) -> str:
                "One or more model prices are unknown, so dollar totals are unknown. "
                "Pass --price with current rates to calculate a price equivalent.")
     return (tokens + " " + pricing + " This is not a bill: a subscription uses plan quota. "
-            "The token-use estimate excludes graph evidence files read by host authors. "
+            "The token-use estimate counts each task's instructions, the source files it lists, its answer and a fixed "
+            "allowance for the harness's own start, or the context size the harness reported; other reading is not in it. "
             "The host agent's own orchestration turns are not included; quote the harness session total for those.")
 
 
