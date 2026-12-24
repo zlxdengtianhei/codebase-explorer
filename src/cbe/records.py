@@ -111,11 +111,14 @@ def edge_lines(edge: dict) -> list[int]:
 
 
 def _join_places(row: dict, earlier: dict) -> None:
-    """All lines of both; checked by type only if every one of them is."""
+    """All lines of both; checked by type only if every one of them is. A row without a line adds no place."""
+    sides = earlier, row
+    typed = {line for side in sides if side.get("verification") == "typed" for line in edge_lines(side)}
+    by_name = [edge_lines(side) for side in sides if side.get("verification") == "name"]
     if lines := sorted({*(earlier.get("lines") or ()), *(row.get("lines") or ())}):
         row.update(line=lines[0], lines=lines)
-    if "name" in (earlier.get("verification"), row.get("verification")):
-        row["verification"] = "name"
+    if by_name:
+        row["verification"] = "typed" if typed and typed.issuperset(*by_name) else "name"
 
 
 def build_records(units: dict, dispositions: dict, inventory: dict, ranges: dict,

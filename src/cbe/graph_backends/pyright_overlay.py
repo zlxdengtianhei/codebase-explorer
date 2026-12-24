@@ -482,7 +482,8 @@ def _past_declarations(snapshot: GraphSnapshot, symbols: _Symbols,
 
 def _merge(snapshot: GraphSnapshot, symbols: _Symbols,
            answers: list[tuple[str, _Site, list[GraphNode]]]) -> GraphSnapshot:
-    """Answered places take pyright's targets; every other edge of the base graph stays, and says so."""
+    """Answered places take pyright's targets; every other edge of the base graph stays, and says so. An edge the
+    base graph has without a line gives way to pyright's edge for the same relation, which has them all."""
     answers = _past_declarations(snapshot, symbols, answers)
     told: dict[tuple[str, int, str], set[str]] = defaultdict(set)
     silent: set[tuple[str, int, str]] = set()  # a line can use one name twice, and only one be known
@@ -525,7 +526,12 @@ def _merge(snapshot: GraphSnapshot, symbols: _Symbols,
             edges[at] = replace(edges[at], **every)
         else:
             edges.append(GraphEdge(*relation, provenance="pyright", rel_path=path, verification="typed", **every))
-    return replace(snapshot, edges=edges)
+
+    def use_of(edge: GraphEdge) -> tuple[str, str, str]:  # a backend without lines calls a class where pyright sees an instance
+        return edge.source_key, edge.target_key, "calls" if edge.kind == "instantiates" else edge.kind
+
+    confirmed = {use_of(edge) for edge in edges if edge.verification == "typed"}
+    return replace(snapshot, edges=[edge for edge in edges if edge.line is not None or use_of(edge) not in confirmed])
 
 
 class PyrightOverlay:

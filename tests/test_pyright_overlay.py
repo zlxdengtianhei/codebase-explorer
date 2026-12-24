@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from cbe import cli, host_run
+from cbe import cli, host_run, records
 from cbe.graph_backends import pyright_overlay
 from cbe.graph_backends.canonical_key import RawSymbol, assign_canonical_keys
 from cbe.graph_backends.pyright_overlay import PyrightOverlay
@@ -628,6 +628,43 @@ def test_a_confirmed_base_edge_is_typed_gets_the_other_lines_and_one_without_an_
     after = PyrightOverlay(server({f"test_it.py:{n}:route": ["app.py", 2, "route"] for n in (2, 3)})).overlay(snapshot, repo)
     assert [(e.target_key, e.provenance, e.verification, e.all_lines) for e in after.edges] == [
         (ROUTE, "extracted", "typed", (2, 3)), ("run.py::method::ToxRunOutcome.assert_success", "extracted", "name", (4,))]
+
+
+def test_a_base_edge_without_a_line_gives_way_to_the_confirmed_one(repo, server) -> None:
+    snapshot = _twice(repo, "a.route(); a.route(); Flask(); b.assert_success()")
+    call = dict(source_key=TEST + "test_run", kind="calls", rel_path="test_it.py")
+    other = "run.py::method::ToxRunOutcome.assert_success"
+    snapshot.edges = [GraphEdge(target_key=target, **call) for target in (ROUTE, FLASK, other)]
+    answers = {**{f"test_it.py:{n}:route": ["app.py", 2, "route"] for n in (2, 3)}, "test_it.py:4:Flask": ["app.py", 1, "Flask"]}
+    after = PyrightOverlay(server(answers)).overlay(snapshot, repo)
+    assert {(e.target_key, e.kind, e.verification, e.all_lines) for e in after.edges} == {
+        (ROUTE, "calls", "typed", (2, 3)), (FLASK, "instantiates", "typed", (4,)), (other, "calls", "name", ())}
+
+
+@pytest.mark.parametrize("rows, state, lines", [
+    ([([4, 5], "typed"), (None, "name")], "typed", [4, 5]),   # a row without a line adds no place
+    ([([4, 5], "typed"), ([5], "name")], "typed", [4, 5]),    # the place is confirmed
+    ([([4], "typed"), ([5], "name")], "name", [4, 5]),        # one place is not
+    ([(None, "name"), (None, "name")], "name", None),
+    ([([4], None), ([5], "name")], "name", [4, 5]),
+])
+def test_rows_of_one_relation_are_typed_when_every_place_is(rows, state, lines) -> None:
+    for first, second in (rows, rows[::-1]):
+        earlier, row = ({key: value for key, value in (("line", at and at[0]), ("lines", at), ("verification", said)) if value}
+                        for at, said in (first, second))
+        records._join_places(row, earlier)
+        assert (row["verification"], row.get("lines")) == (state, lines)
+
+
+def test_a_call_confirmed_on_every_line_has_no_mark_with_the_built_in_backend(tmp_path, server, capsys) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "lib.py").write_text("def load():\n    return 1\n")
+    (repo / "use.py").write_text("from lib import load\n\n\ndef go():\n" + "    load()\n" * 5)
+    code, _, graph, _ = _build(repo, tmp_path, capsys, "--pyright-bin", str(server({f"use.py:{n}:load": ["lib.py", 1, "load"] for n in range(5, 10)})))
+    assert code == 0
+    [edge] = [edge for edge in graph["edges"] if edge["relation"] == "calls"]
+    assert (edge["lines"], edge["verification"]) == ([5, 6, 7, 8, 9], "typed")
 
 
 def test_a_call_and_a_type_annotation_of_one_class_are_two_relations(repo, server) -> None:
