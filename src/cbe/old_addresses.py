@@ -205,14 +205,14 @@ def write_moves(docs_dir: Path, now: dict[str, dict], rows: list[dict[str, Any]]
 def _rounds(kept: dict):
     """Yield the most recent publication first. Older plans have just one dated snapshot."""
     pages = {sid: row["page"] for sid, row in kept.get("symbols", {}).items()}
-    yield pages
+    yield dict(pages)
     for changes in reversed(kept.get("page_history") or []):
         for sid, page in changes.items():
             if page is None:
                 pages.pop(sid, None)
             else:
                 pages[sid] = page
-        yield pages
+        yield dict(pages)
 
 
 def _links(text: str) -> set[tuple[str, str]]:

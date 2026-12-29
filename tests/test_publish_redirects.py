@@ -162,3 +162,47 @@ def test_a_re_render_that_changes_no_redirect_writes_the_same_file() -> None:
     retired = build(gone, "2026-12-12T10:00:02Z")
     assert retired["redirects"]["old"]["target_page"] == "INDEX.md"
     assert retired["redirects"]["old"]["updated_at"] == "2026-12-12T10:00:02Z"
+
+
+def test_absorbed_punctuation_titles_use_github_heading_anchors(tmp_path: Path) -> None:
+    from cbe import old_addresses
+
+    titles = {
+        "http-websocket": "HTTP & WebSocket",
+        "storage-cache": "Storage / Cache",
+        "io-pipeline": "I/O Pipeline",
+        "pkg-helpers": "my_pkg: Helpers",
+    }
+    for title in titles.values():
+        assert treename._heading_anchor(title) == old_addresses.page_anchors(f"## {title}\n")[title]
+
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg/a.py").write_text("\n".join(f"def f_{i}():\n    return {i}" for i in range(4)) + "\n", encoding="utf-8")
+    units, dispositions, syms = {}, {}, []
+    nodes = [{"id": "root", "parent": None, "title": "Root", "capability": "Top.", "summary": "Top.", "unit_ids": []}]
+    for i, (slug, title) in enumerate(titles.items()):
+        uid = f"pkg/a.py::function::f_{i}"
+        units[uid] = {"id": uid, "kind": "function", "explain": f"Implements {title}."}
+        dispositions[uid] = {"how": "unit", "unit": uid}
+        syms.append({"id": uid, "name": f"f_{i}", "kind": "function", "lines": [[2 * i + 1, 2 * i + 2]]})
+        nodes.append({"id": slug, "parent": "root", "title": title, "capability": title, "summary": title, "unit_ids": [uid]})
+    inventory = {"pkg/a.py": {"tokens": 80, "nlines": 8, "symbols": syms}}
+    tree = {"nodes": nodes, "depends_on": []}
+    run = tmp_path / "run"
+    run.mkdir()
+    docs.render(run_dir=run, source_root=repo, inventory=inventory, units=units, dispositions=dispositions,
+                tree=tree, languages={"pkg/a.py": "python"}, pages="group", page_budget_tokens=2500)
+    docs.render(run_dir=run, source_root=repo, inventory=inventory, units=units, dispositions=dispositions,
+                tree=tree, languages={"pkg/a.py": "python"}, pages="budget", page_budget_tokens=10_000)
+
+    root_anchors = set(old_addresses.page_anchors((run / "docs/nodes/root.md").read_text(encoding="utf-8")).values())
+    redirects = json.loads((run / "docs/redirects.json").read_text(encoding="utf-8"))["redirects"]
+    index_text = (run / "docs/INDEX.md").read_text(encoding="utf-8")
+    for slug, title in titles.items():
+        expected = old_addresses.page_anchors(f"## {title}\n")[title]
+        assert expected in root_anchors
+        assert redirects[slug]["anchor"] == expected
+        assert f"nodes/root.md#{expected}" in index_text
+        assert f"root.md#{expected}" in (run / "docs/nodes" / f"{slug}.md").read_text(encoding="utf-8")
+    assert not [c for c in docs.verify(run, inventory, units, dispositions, tree) if not c["ok"]]

@@ -321,3 +321,12 @@ def test_a_returning_declaration_cannot_be_treated_as_deleted(tmp_path):
     del data["symbols"][move["symbol_id"]]
     write_json(path, data)
     assert not _reachable(c)[0]
+
+
+def test_rounds_yields_distinct_snapshots(tmp_path):
+    a = _render(tmp_path, "r0", {"a": ["example", "stay"], "b": ["other"]})
+    b = _render(tmp_path, "r1", {"a": ["stay"], "b": ["other", "example"]}, a)
+    c = _render(tmp_path, "r2", {"a": ["stay"], "b": ["other"], "c": ["example"]}, b)
+    rounds = list(old_addresses._rounds(old_addresses.snapshot(c)))
+    sid = "pkg/a.py::function::example"
+    assert [r[sid] for r in rounds] == ["nodes/c.md", "nodes/b.md", "nodes/a.md"]

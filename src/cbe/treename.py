@@ -175,8 +175,7 @@ def _subtree_units(nid: str, nodes: dict[str, dict], children: dict[str, list[st
 
 def _heading_anchor(title: str) -> str:
     """GitHub-style Markdown heading slug matching ``## <title>`` without raw HTML tags."""
-    ascii_title = unicodedata.normalize("NFKD", str(title or "")).encode("ascii", "ignore").decode()
-    return re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
+    return re.sub(r"[^\w\- ]", "", str(title or "").strip().lower()).replace(" ", "-")
 
 
 def build_slug_map(
