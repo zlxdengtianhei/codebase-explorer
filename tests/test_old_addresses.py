@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from cbe import docs, host_run, old_addresses, page_budget
 from cbe.run_records import write_json
 from test_growth import _file, _first, _repo, _run, _update
@@ -189,8 +191,11 @@ def test_verify_reports_a_move_that_leads_nowhere(tmp_path, monkeypatch):
     uid, row = next(iter(json.loads((second / "docs/symbol_map.json").read_text())["symbols"].items()))
     move = {"symbol_id": uid, "name": row["name"], "old_page": "nodes/x.md", "old_anchor": "", "old_unit": uid,
             "new_page": row["page"], "new_anchor": row["anchor"], "new_unit": uid}
+    # Give the synthetic move a real source page and a link a reader could follow.
+    (second / "docs/nodes/x.md").write_text(old_addresses.moved_section([move], "nodes/x.md",
+                                              {Path(row["page"]).stem: "Destination"}))
     for change, ok in (({}, True), ({"new_anchor": "nowhere"}, False), ({"new_page": "nodes/gone.md"}, False),
-                       ({"new_page": "nodes/gone.md", "deleted": True}, True)):
+                       ({"new_page": "nodes/gone.md", "deleted": True}, False)):
         path.write_text(json.dumps({"moves": [{**move, **change}]}))
         assert _check(second, "moved_symbols_reachable")["ok"] == ok, change
     # a function whose page changed without a word in the table is found from the copy of the earlier run
@@ -198,7 +203,7 @@ def test_verify_reports_a_move_that_leads_nowhere(tmp_path, monkeypatch):
     kept = json.loads((second / "host" / old_addresses.EARLIER).read_text())
     kept["symbols"][uid]["page"] = "nodes/before.md"
     write_json(second / "host" / old_addresses.EARLIER, kept)
-    assert _check(second, "moved_symbols_reachable")["detail"]["broken"] == [f"{uid}: left nodes/before.md without a word"]
+    assert _check(second, "moved_symbols_reachable")["detail"]["broken"] == [f"{uid}: nodes/before.md: left without a word"]
 
 
 def test_a_run_made_before_the_symbol_map_is_read_from_its_catalog_and_pages(tmp_path):
@@ -231,3 +236,88 @@ def test_the_note_that_functions_moved_is_a_reason_to_be_over_the_budget():
     band, moved = page_budget.GROWN_WITHIN_BAND, page_budget.MOVES_OVER_BUDGET
     assert reason(110, 100, band, moved) == band and reason(121, 100, band, moved) == moved
     assert reason(100, 100, None, moved) is None and reason(101, 100, None, moved) == moved
+
+
+def _reachable(run):
+    texts = {f"nodes/{slug}.md": text for slug, text in _pages(run).items()}
+    return old_addresses.check_moves(run, texts)
+
+
+@pytest.mark.parametrize("damage", ["link", "missing", "both", "map", "unit", "deleted"])
+def test_move_must_reach_its_own_section_even_when_another_anchor_exists(tmp_path, damage):
+    a = _render(tmp_path, "r0", {"a": ["example", "stay"], "b": ["other"]})
+    b = _render(tmp_path, "r1", {"a": ["stay"], "b": ["example", "other"]}, a)
+    page = b / "docs/nodes/a.md"
+    link = page.read_text()
+    table = b / "docs/symbol_moves.json"
+    good = json.loads(table.read_text())
+    assert _reachable(b)[0] and "b.md#example" in link
+    row, = good["moves"]
+    if damage in {"link", "missing", "both", "map"}:
+        page.write_text(link.replace("b.md#example", "" if damage == "missing" else "b.md#other"))
+    if damage in {"both", "map"}:
+        row["new_anchor"] = "other"
+    if damage == "map":  # even if both files and the link agree
+        mapping = b / "docs/symbol_map.json"
+        data = json.loads(mapping.read_text())
+        data["symbols"][row["symbol_id"]]["anchor"] = "other"
+        write_json(mapping, data)
+    if damage == "unit":
+        row["new_unit"] = "pkg/a.py::function::other"
+    if damage == "deleted":
+        row["deleted"] = True
+    write_json(table, good)
+    assert not _reachable(b)[0]
+
+
+def _omit_move(run, page):
+    path = run / "docs/symbol_moves.json"
+    rows = json.loads(path.read_text())["moves"]
+    ok, detail = _reachable(run)
+    assert ok and detail["all_published_old_link_ok"] and len(detail["published_rounds"]) == 2
+    assert detail["published_rounds"][-1] == {"checked": 3, "reached": 3}
+    kept = [row for row in rows if row["old_page"] != f"nodes/{page}.md"]
+    assert len(kept) == len(rows) - 1
+    write_json(path, {"moves": kept})
+    ok, detail = _reachable(run)
+    assert not ok and "example" in str(detail["broken"])
+    assert not detail["all_published_old_link_ok"]
+    assert sum(r["checked"] - r["reached"] for r in detail["published_rounds"]) == 1
+
+
+def test_move_from_a_page_first_published_midway_is_required(tmp_path):
+    a = _render(tmp_path, "r0", {"a": ["stay"], "b": ["other"]})
+    b = _render(tmp_path, "r1", {"a": ["stay", "example"], "b": ["other"]}, a)
+    c = _render(tmp_path, "r2", {"a": ["stay"], "b": ["other", "example"]}, b)
+    _omit_move(c, "a")
+
+
+def test_return_to_original_page_still_requires_the_intermediate_move(tmp_path):
+    a = _render(tmp_path, "r0", {"a": ["example", "stay"], "b": ["other"]})
+    b = _render(tmp_path, "r1", {"a": ["stay"], "b": ["other", "example"]}, a)
+    c = _render(tmp_path, "r2", {"a": ["example", "stay"], "b": ["other"]}, b)
+    _omit_move(c, "b")
+
+
+def test_two_moves_still_require_the_first_address(tmp_path):
+    a = _render(tmp_path, "r0", {"a": ["example", "stay"], "b": ["other"]})
+    b = _render(tmp_path, "r1", {"a": ["stay"], "b": ["other", "example"]}, a)
+    c = _render(tmp_path, "r2", {"a": ["stay"], "b": ["other"], "c": ["example"]}, b)
+    _omit_move(c, "a")
+
+
+def test_a_returning_declaration_cannot_be_treated_as_deleted(tmp_path):
+    a = _render(tmp_path, "r0", {"a": ["example", "stay"]})
+    b = _render(tmp_path, "r1", {"a": ["stay"]}, a)
+    c = _render(tmp_path, "r2", {"a": ["stay"], "b": ["example"]}, b)
+    assert _reachable(c)[0]
+    table = c / "docs/symbol_moves.json"
+    move, = json.loads(table.read_text())["moves"]
+    move["deleted"] = True
+    write_json(table, {"moves": [move]})
+    assert not _reachable(c)[0]
+    path = c / "docs/symbol_map.json"
+    data = json.loads(path.read_text())
+    del data["symbols"][move["symbol_id"]]
+    write_json(path, data)
+    assert not _reachable(c)[0]

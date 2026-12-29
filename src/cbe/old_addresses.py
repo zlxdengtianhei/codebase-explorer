@@ -51,7 +51,13 @@ def snapshot(previous: Path) -> dict[str, Any]:
     before = _read(previous / "host" / EARLIER)
     files = _read(previous / "host" / "state.json").get("inventory") or {}
     known = {*(catalog.get("symbol_index") or {}), *inventory.inventory_ids(files)}
-    return {"slug_map": _read(docs / "slug_map.json"), "redirects": _read(docs / "redirects.json"),
+    # Store only page changes needed to walk back one publication, not another full map per update.
+    history = before.get("page_history") or []
+    if "symbols" in before:
+        older = before["symbols"]
+        history.append({sid: older.get(sid, {}).get("page") for sid in sorted(older.keys() | symbols.keys())
+                        if older.get(sid, {}).get("page") != symbols.get(sid, {}).get("page")})
+    return {"page_history": history, "slug_map": _read(docs / "slug_map.json"), "redirects": _read(docs / "redirects.json"),
             "symbols": symbols, "unexplained": sorted(known - set(symbols)), "files": sorted(files),
             "moves": _read(docs / MOVES).get("moves") or [],
             "unit_members": _unit_members(symbols, before.get("unit_members") or {}),
@@ -147,6 +153,15 @@ def live_ids(symbols: dict[str, dict], dispositions: dict[str, dict]) -> set[str
             and dispositions.get(sid, {}).get("reason") != tested.NOT_EXPLAINED}
 
 
+def _addresses(kept: dict) -> dict[tuple[str, str], dict]:
+    """The last publication on each page, including addresses carried through previous moves."""
+    was = {(row["symbol_id"], row["old_page"]): {key: row[key] for key in ("old_anchor", "old_unit", "name")}
+           for row in kept.get("moves") or []}
+    was |= {(sid, row["page"]): {"old_anchor": row["anchor"], "old_unit": row["unit"], "name": row["name"]}
+            for sid, row in (kept.get("symbols") or {}).items()}
+    return was
+
+
 def moves(run_dir: Path, now: dict[str, dict], live: set[str]) -> list[dict[str, Any]] | None:
     """One row per symbol and page it was on in an earlier run and is not on now, ``None`` when this run
     updates none. A symbol that is gone is kept as ``deleted``: it may come back on another page."""
@@ -154,10 +169,7 @@ def moves(run_dir: Path, now: dict[str, dict], live: set[str]) -> list[dict[str,
     if not path.is_file():
         return None
     kept = _read(path)
-    was = {(row["symbol_id"], row["old_page"]): {key: row[key] for key in ("old_anchor", "old_unit", "name")}
-           for row in kept.get("moves") or []}
-    was |= {(sid, row["page"]): {"old_anchor": row["anchor"], "old_unit": row["unit"], "name": row["name"]}
-            for sid, row in (kept.get("symbols") or {}).items()}
+    was = _addresses(kept)
     rows = []
     for (sid, page), old in sorted(was.items()):
         new = now.get(sid)
@@ -174,8 +186,6 @@ def moved_section(rows: list[dict[str, Any]], page: str, titles: dict[str, str],
     """What a page says about the symbols that left it, one line per page they are on now; "" when none did.
     ``otherwise`` is the page its reader is sent to anyway (a redirect)."""
     left = [row for row in rows if row["old_page"] == page and row.get("new_page") and row["new_page"] != otherwise]
-    # A group unit is named by what it groups: the symbols of the group are rows of their own.
-    left = [row for row in left if not row["symbol_id"].startswith("grp:")] or left
     lines: dict[str, dict[str, None]] = {}
     for row in left:
         file = row["new_page"].removeprefix("nodes/")
@@ -192,26 +202,94 @@ def write_moves(docs_dir: Path, now: dict[str, dict], rows: list[dict[str, Any]]
             (docs_dir / name).write_text(json.dumps(value, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
+def _rounds(kept: dict):
+    """Yield the most recent publication first. Older plans have just one dated snapshot."""
+    pages = {sid: row["page"] for sid, row in kept.get("symbols", {}).items()}
+    yield pages
+    for changes in reversed(kept.get("page_history") or []):
+        for sid, page in changes.items():
+            if page is None:
+                pages.pop(sid, None)
+            else:
+                pages[sid] = page
+        yield pages
+
+
+def _links(text: str) -> set[tuple[str, str]]:
+    """Only links in the final move list count, never an example or a navigation link."""
+    section = text.rpartition(f"\n{SECTION}\n")[2]
+    return set(re.findall(r"\[`([^\n]*?)`\]\(([^)]+)\)", section))
+
+
 def check_moves(run_dir: Path, page_texts: dict[str, str], catalog: dict | None = None) -> tuple[bool, dict[str, Any]] | None:
-    """Whether every symbol of the earlier run that is still explained is where it was, or in the table with
-    a page and a heading that exist; ``None`` when this run updates none."""
+    """Check all published addresses against the actual unit headings and the links readers follow."""
     path = run_dir / "host" / EARLIER
     if not path.is_file():
         return None
+    kept = _read(path)
     rows = _read(run_dir / "docs" / MOVES).get("moves") or []
     now = _read(run_dir / "docs" / SYMBOLS).get("symbols") or {}
     if catalog is None:
         catalog = _read(run_dir / "catalog.json")
-    live = live_ids(catalog["symbols"], catalog["symbol_index"])
-    active = [row for row in rows if row.get("new_page") and not row.get("deleted")]
-    broken = [f"{row['symbol_id']}: {row['new_page']}#{row['new_anchor']} is not there" for row in active
-              if treename.is_redirect_stub(text := page_texts.get(row["new_page"], treename.REDIRECT_MARKER))
-              or row["new_anchor"] not in page_anchors(text).values()]
-    broken += [f"{sid}: no longer explained" for sid in _read(path).get("symbols", {}) if sid in live and sid not in now]
-    told = {(row["symbol_id"], row["old_page"]) for row in active}
-    broken += [f"{sid}: left {old['page']} without a word" for sid, old in (_read(path).get("symbols") or {}).items()
-               if sid in now and now[sid]["page"] != old["page"] and (sid, old["page"]) not in told]
-    return not broken, {"moved": len(active), "broken": broken[:12]}
+    symbols, index = catalog.get("symbols", {}), catalog.get("symbol_index", {})
+    live = live_ids(symbols, index)
+    actual = symbol_map(index, page_texts, {sid: row.get("name") for sid, row in symbols.items()},
+                        catalog.get("short_names", {}))
+    redirects = _read(run_dir / "docs" / "redirects.json").get("redirects") or {}
+    links = {page: _links(text) for page, text in page_texts.items() if SECTION in text}
+    published = set(_addresses(kept))
+    table, broken = {}, {}
+    for row in rows:
+        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("symbol_id", "old_page")):
+            broken["?", "?"] = "invalid move"
+            continue
+        key = row["symbol_id"], row["old_page"]
+        if key in table:
+            broken[key] = "duplicate move"
+        table[key] = row
+
+    def problem(sid, page):
+        row, target = table.get((sid, page)), now.get(sid)
+        if not target:
+            if sid in live or sid in actual or (row and not row.get("deleted")):
+                return "missing explanation"
+            return None
+        if (target != actual.get(sid) or not target.get("anchor")
+                or treename.is_redirect_stub(page_texts.get(target["page"], ""))):
+            return "wrong unit heading"
+        if row and (row.get("deleted") or row.get("unexplained")):
+            return "still present"
+        if target["page"] == page and not row:
+            return None
+        if not row:
+            return "left without a word"
+        if any(row.get("new_" + field) != target[field] for field in ("page", "anchor", "unit")):
+            return "wrong move destination"
+        text = page_texts.get(page, "")
+        if treename.is_redirect_stub(text):
+            redirect = redirects.get(Path(page).stem, {})
+            if (redirect.get("target_page") == target["page"]
+                    and redirect.get("relative_target") == target["page"].removeprefix("nodes/")
+                    and text.startswith(treename.render_redirect_stub(Path(page).stem, redirect))):
+                return None
+        href = target["page"].removeprefix("nodes/") + "#" + target["anchor"]
+        if (target["name"], href) not in links.get(page, ()):
+            return f"missing link to {href}"
+        return None
+
+    for key in sorted(published | table.keys()):
+        if why := problem(*key):
+            broken[key] = why
+    rounds = []
+    for pages in _rounds(kept):
+        addresses = [(sid, page) for sid, page in pages.items() if sid in live]
+        for key in addresses:
+            if key not in published:
+                broken[key] = "missing historical address"
+        rounds.append({"checked": len(addresses), "reached": sum(key not in broken for key in addresses)})
+    errors = [f"{sid}: {page}: {why}" for (sid, page), why in broken.items()]
+    return not broken, {"moved": sum(bool(row.get("new_page")) for row in rows), "broken": errors[:12],
+                        "published_rounds": rounds[::-1], "all_published_old_link_ok": not broken}
 
 
 def new_declaration(row: dict, known: Collection[str]) -> bool:
