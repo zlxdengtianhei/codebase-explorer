@@ -743,7 +743,7 @@ def _note_moves(prep: _RenderPrep) -> None:
     texts = {f"nodes/{page.root}.md": _printed_text(prep, page) for page in prep.pages.pages}
     now = old_addresses.symbol_map(prep.symbol_index, texts,
                                    {sid: row.get("name") for sid, row in prep.symbol_records.items()}, prep.names)
-    rows = old_addresses.moves(prep.run_dir, now)
+    rows = old_addresses.moves(prep.run_dir, now, old_addresses.live_ids(prep.symbol_records, prep.dispositions))
     old_addresses.write_moves(prep.docs_dir, now, rows)
     prep.moves = rows or []
     prep.moved = {page.root: text for page in prep.pages.pages
@@ -1278,7 +1278,7 @@ def _verify_catalog(checks: list[dict], run_dir: Path, inventory: dict, units: d
                    {"redirects": redirect_count, "broken": broken_redirects[:12]})
         if (reach := old_addresses.check_pages(run_dir, page_texts)) is not None:
             _add_check(checks, "earlier_pages_reachable", *reach)
-            _add_check(checks, "moved_symbols_reachable", *old_addresses.check_moves(run_dir, page_texts))
+            _add_check(checks, "moved_symbols_reachable", *old_addresses.check_moves(run_dir, page_texts, catalog))
         plan_pages = (catalog.get("pages") or {}).get("pages") or []
         budget = (catalog.get("pages") or {}).get("budget") or 0
         is_update = old_addresses.is_update(run_dir)

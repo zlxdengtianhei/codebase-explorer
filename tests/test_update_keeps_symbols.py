@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from cbe import host_run
+from cbe import cli, host_run
 from cbe.api_completion import Completion, _csv_row
 from test_generate import _semantic_answer
 
@@ -119,22 +119,37 @@ def test_a_declaration_new_to_a_known_file_is_asked_about(tmp_path, monkeypatch)
     assert "src/client.d.ts::module::'*?inline'" in _on_a_page(tmp_path / "run2")
 
 
-def test_a_batch_read_from_the_start_is_asked_again_for_what_its_answer_left_out(tmp_path, monkeypatch):
+def test_a_batch_read_from_the_start_is_asked_again_for_what_its_answer_left_out(tmp_path, monkeypatch, capsys):
     # Nothing of the batch could be kept, so the whole of it is asked; an answer may leave types out, but not
-    # those the earlier run explained. When no answer explains them, the run says so and verify accepts it.
+    # those the earlier run explained. When no answer explains them, the old address is lost.
     repo = _repo(tmp_path, exe__ts=EXE)
     _play(monkeypatch, {"ExeOptions", "SeaConfig", "Platform", "buildExe", "cleanExe"})
     _run(tmp_path, "run1")
     path = repo / "src" / "exe.ts"
     path.write_text(EXE.replace("  main?: string\n", "  main?: string\n  assets?: string\n"), encoding="utf-8")
     prompts = _play(monkeypatch, silent={"ExeOptions"})
-    assert _run(tmp_path, "run2", "run1")["status"] == "complete"
+    assert _run(tmp_path, "run2", "run1")["status"] == "partial"
     assert len(prompts) > 1 and "ExeOptions" in prompts[1].split("SYMBOLS STILL WITHOUT A DETAIL", 1)[1]
     assert "Platform" not in prompts[1]
     tasks = json.loads((tmp_path / "run2/host/state.json").read_text(encoding="utf-8"))["tasks"]
     assert [flag for task in tasks.values() for flag in task["flags"] if flag.startswith("unexplained: ")] == \
         ["unexplained: src/exe.ts::interface::ExeOptions"]
-    assert _check(tmp_path / "run2")["ok"]
+    run = tmp_path / "run2"
+    sid = "src/exe.ts::interface::ExeOptions"
+    capsys.readouterr()
+    assert cli.main(["host", "verify", "--run-dir", str(run)]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert not report["ok"] and _state(run)["status"] == "partial"
+    checks = {row["check"]: row for row in report["checks"]}
+    assert not checks["earlier_symbols_explained"]["ok"]
+    assert checks["earlier_symbols_explained"]["detail"]["lost"] == [sid]
+    assert not checks["moved_symbols_reachable"]["ok"]
+    moves = json.loads((run / "docs/symbol_moves.json").read_text())["moves"]
+    move, = [row for row in moves if row["symbol_id"] == sid]
+    assert move["unexplained"] and "deleted" not in move and "new_page" not in move
+    _play(monkeypatch)
+    assert _run(tmp_path, "fixed", "run1")["status"] == "complete"
+    assert sid in _on_a_page(tmp_path / "fixed") and host_run.verify(tmp_path / "fixed")["ok"]
 
 
 def test_a_repair_is_asked_again_for_what_it_left_out(tmp_path, monkeypatch):
@@ -179,7 +194,8 @@ def test_what_no_answer_of_a_repair_explains_is_listed_once(tmp_path, monkeypatc
     (repo / "src" / "exe.ts").write_text(EXE + "\nexport interface SignOptions {\n  key?: string\n}\n", encoding="utf-8")
     _play(monkeypatch, silent={"SignOptions", "ExeOptions"}, not_in_repair={"SignOptions", "ExeOptions"})
     result = _run(tmp_path, "run2", "run1", review="all")
-    assert result["status"] == "complete" and _check(tmp_path / "run2")["ok"]
+    assert result["status"] == "partial"
+    assert _check(tmp_path / "run2")["detail"]["lost"] == ["src/exe.ts::interface::ExeOptions"]
     # module_1 did not explain SignOptions either, but it is the repair's answer that stands.
     assert result["unexplained"] == [{"task": "repair_1", "symbol": f"src/exe.ts::interface::{name}"} for name in ("ExeOptions", "SignOptions")]
 
@@ -248,7 +264,9 @@ def test_an_update_planned_by_460_goes_on_with_its_questions(tmp_path, monkeypat
     prompts = _play(monkeypatch, silent=silent, not_in_repair=silent if review == "all" else ())
     result = _run(tmp_path, "run2", "run1", review=review)
     assert "SeaConfig" in prompts[0].split("SYMBOLS STILL WITHOUT A DETAIL", 1)[1]
-    assert result["status"] == "complete" and _check(tmp_path / "run2")["ok"]
+    new_only = silent == {"SignOptions"}
+    assert result["status"] == ("complete" if new_only else "partial")
+    assert _check(tmp_path / "run2")["ok"] is new_only
     assert [row["symbol"] for row in result["unexplained"]] == [f"src/exe.ts::interface::{name}" for name in lost]
 
 

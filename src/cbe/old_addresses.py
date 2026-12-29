@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Collection
 
-from cbe import checks, symbols as inventory, treename
+from cbe import checks, symbols as inventory, tested, treename
 
 EARLIER = "earlier_docs.json"
 SYMBOLS = "symbol_map.json"
@@ -141,7 +141,13 @@ def symbol_map(index: dict[str, dict], texts: dict[str, str], names: dict[str, s
             for sid, row in sorted(index.items()) if row.get("page")}
 
 
-def moves(run_dir: Path, now: dict[str, dict]) -> list[dict[str, Any]] | None:
+def live_ids(symbols: dict[str, dict], dispositions: dict[str, dict]) -> set[str]:
+    """Named declarations that still need prose if they had it, excluding tests now only indexed."""
+    return {sid for sid, row in symbols.items() if inventory.is_named(row["kind"], row["name"])
+            and dispositions.get(sid, {}).get("reason") != tested.NOT_EXPLAINED}
+
+
+def moves(run_dir: Path, now: dict[str, dict], live: set[str]) -> list[dict[str, Any]] | None:
     """One row per symbol and page it was on in an earlier run and is not on now, ``None`` when this run
     updates none. A symbol that is gone is kept as ``deleted``: it may come back on another page."""
     path = run_dir / "host" / EARLIER
@@ -160,14 +166,14 @@ def moves(run_dir: Path, now: dict[str, dict]) -> list[dict[str, Any]] | None:
         rows.append({"symbol_id": sid, "name": (new or old)["name"], "old_page": page,
                      "old_anchor": old["old_anchor"], "old_unit": old["old_unit"],
                      **({"new_page": new["page"], "new_anchor": new["anchor"], "new_unit": new["unit"]}
-                        if new is not None else {"deleted": True})})
+                        if new is not None else {"unexplained" if sid in live else "deleted": True})})
     return rows
 
 
 def moved_section(rows: list[dict[str, Any]], page: str, titles: dict[str, str], otherwise: str = "") -> str:
     """What a page says about the symbols that left it, one line per page they are on now; "" when none did.
     ``otherwise`` is the page its reader is sent to anyway (a redirect)."""
-    left = [row for row in rows if row["old_page"] == page and not row.get("deleted") and row["new_page"] != otherwise]
+    left = [row for row in rows if row["old_page"] == page and row.get("new_page") and row["new_page"] != otherwise]
     # A group unit is named by what it groups: the symbols of the group are rows of their own.
     left = [row for row in left if not row["symbol_id"].startswith("grp:")] or left
     lines: dict[str, dict[str, None]] = {}
@@ -186,7 +192,7 @@ def write_moves(docs_dir: Path, now: dict[str, dict], rows: list[dict[str, Any]]
             (docs_dir / name).write_text(json.dumps(value, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
-def check_moves(run_dir: Path, page_texts: dict[str, str]) -> tuple[bool, dict[str, Any]] | None:
+def check_moves(run_dir: Path, page_texts: dict[str, str], catalog: dict | None = None) -> tuple[bool, dict[str, Any]] | None:
     """Whether every symbol of the earlier run that is still explained is where it was, or in the table with
     a page and a heading that exist; ``None`` when this run updates none."""
     path = run_dir / "host" / EARLIER
@@ -194,10 +200,14 @@ def check_moves(run_dir: Path, page_texts: dict[str, str]) -> tuple[bool, dict[s
         return None
     rows = _read(run_dir / "docs" / MOVES).get("moves") or []
     now = _read(run_dir / "docs" / SYMBOLS).get("symbols") or {}
-    active = [row for row in rows if not row.get("deleted")]
+    if catalog is None:
+        catalog = _read(run_dir / "catalog.json")
+    live = live_ids(catalog["symbols"], catalog["symbol_index"])
+    active = [row for row in rows if row.get("new_page") and not row.get("deleted")]
     broken = [f"{row['symbol_id']}: {row['new_page']}#{row['new_anchor']} is not there" for row in active
               if treename.is_redirect_stub(text := page_texts.get(row["new_page"], treename.REDIRECT_MARKER))
               or row["new_anchor"] not in page_anchors(text).values()]
+    broken += [f"{sid}: no longer explained" for sid in _read(path).get("symbols", {}) if sid in live and sid not in now]
     told = {(row["symbol_id"], row["old_page"]) for row in active}
     broken += [f"{sid}: left {old['page']} without a word" for sid, old in (_read(path).get("symbols") or {}).items()
                if sid in now and now[sid]["page"] != old["page"] and (sid, old["page"]) not in told]
@@ -222,8 +232,11 @@ def owed(run_dir: Path, rows: list[dict]) -> list[str] | None:
 
 def check_explained(run_dir: Path, rows: list[dict], dispositions: dict[str, dict],
                     flagged: Collection[str]) -> tuple[bool, dict[str, Any]] | None:
-    """Whether each symbol an update owes (``owed``) is explained now or flagged ``unexplained``."""
+    """Only a declaration without a published address may be flagged instead of explained."""
     if (ids := owed(run_dir, rows)) is None:
         return None
-    lost = [sid for sid in ids if sid not in flagged and (dispositions.get(sid) or {}).get("how") == "index_only"]
+    earlier = _read(run_dir / "host" / EARLIER).get("symbols") or {}
+    now = _read(run_dir / "docs" / SYMBOLS).get("symbols") or {}
+    lost = [sid for sid in ids if (sid in earlier or sid not in flagged)
+            and (sid not in now or dispositions.get(sid, {}).get("how") not in {"unit", "grouped"})]
     return not lost, {"checked": len(rows), "lost": lost[:12]}

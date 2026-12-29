@@ -41,6 +41,10 @@ def test_the_test_units_go_and_the_production_units_stay_word_for_word(tmp_path,
     assert _units(second) == before
     pages = "".join(page.read_text() for page in (second / "docs/nodes").glob("*.md"))
     assert "test_step_0" not in pages
+    moves = json.loads((second / "docs/symbol_moves.json").read_text())["moves"]
+    removed = [row for row in moves if row["symbol_id"].startswith("tests/")]
+    assert removed and all(row["deleted"] for row in removed)
+    assert host_run.verify(second)["ok"]
     record = catalog_query.query(second, "step_00_0")
     assert record["tested_by"][0]["test"] == "tests/test_part_00.py::function::test_step_0"
     third = Path(host_run.plan(repo, tmp_path / "third", review="none", update_from=second)["run_dir"])
