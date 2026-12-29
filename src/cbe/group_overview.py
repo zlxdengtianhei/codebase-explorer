@@ -32,7 +32,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
-from cbe.deepen import _numbered
 from cbe.limits import (
     LABEL_MAX_TOKENS,
     OVERVIEW_CAPABILITY_MAX_TOKENS,
@@ -43,6 +42,7 @@ from cbe.limits import (
     REPO_OVERVIEW_MAX_TOKENS,
     SECTION_OVERVIEW_MAX_TOKENS,
     TITLE_MAX_TOKENS,
+    numbered_by_tokens,
     truncate_tokens,
 )
 from cbe.page_entries import call_edges, entries, is_side_unit
@@ -248,7 +248,7 @@ class PageInput:
             if total >= MAX_SOURCE_TOKENS:
                 break
             for row in units[u].get("ranges") or []:
-                text, got, _ = _numbered(graph.sources.get(row["path"], ""), row.get("lines") or [],
+                text, got, _ = numbered_by_tokens(graph.sources.get(row["path"], ""), row.get("lines") or [],
                                          min(MAX_ENTRY_TOKENS, MAX_SOURCE_TOKENS - total))
                 if text:
                     blocks.append(f"--- {self.handle[u]} `{name(u)}` in {row['path']}\n{text}")
@@ -267,7 +267,7 @@ class PageInput:
         self.repo = graph.repo
         # The page's own source, line by line: a unit whose code changed asks again even when its
         # explanation reads the same (the prompt shows only the entry units' source).
-        self.basis = _digest("\n".join(f"{u}:{_numbered(graph.sources.get(r['path'], ''), r.get('lines') or [], 10**6)[0]}"
+        self.basis = _digest("\n".join(f"{u}:{numbered_by_tokens(graph.sources.get(r['path'], ''), r.get('lines') or [], 10**6)[0]}"
                                        for u in self.uids for r in units[u].get("ranges") or []))
 
     def _far(self, uid: str) -> str:
@@ -624,4 +624,3 @@ def totals_of(data: dict) -> dict[str, int]:
     reports += [s.get("report") or {} for s in (data.get("sections") or {}).values()]
     reports += [(data.get("repo") or {}).get("report") or {}]
     return {"sentences": sum(r.get("sentences", 0) for r in reports), "kept": sum(r.get("kept", 0) for r in reports)}
-

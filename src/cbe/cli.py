@@ -51,14 +51,6 @@ def _overlay_options(parser: argparse.ArgumentParser, what: str) -> None:
                         help="explicit path to the pyright-langserver binary")
 
 
-def _build_facts_option(parser: argparse.ArgumentParser, *, on_resume: bool = False) -> None:
-    parser.add_argument("--build-facts", action="store_true",
-                        help="write docs/BUILD.md from facts the program reads in build manifests, packaging, "
-                             "CI and change-note files, with no model call; the alternative to --build-page "
-                             "(not both); off unless given"
-                             + ("; with --resume, re-read them on the existing run" if on_resume else ""))
-
-
 def _run_dir(value: str) -> Path:
     """Read-only lookups (find, query, source, stale) accept a relative run directory."""
     return Path(value).expanduser().resolve()
@@ -78,7 +70,7 @@ def _require_frozen_context(run_dir: Path, action: str, *, published_only: bool 
 class _UsageParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         command = getattr(self, "example_command", self.prog.rsplit(" ", 1)[-1])
-        if command in {"find", "query", "ask"} and "example:" not in message:
+        if command in {"find", "query"} and "example:" not in message:
             value = "ID" if command == "query" else "NAME"
             message += f"; example: cbe {command} --run-dir RUN_DIR {value}"
         super().error(message)
@@ -108,8 +100,7 @@ def _find_run(args: argparse.Namespace) -> Path:
 
 
 def _lookup_parsers(sub) -> None:
-    """The read-side commands: find, ask, query, stale and source."""
-    from cbe.ask import SLICE_LINES
+    """The read-side commands: find, query, stale and source."""
 
     find_p = sub.add_parser("find", help="Search the generated symbol catalogue")
     _found_run_option(find_p)
@@ -118,19 +109,6 @@ def _lookup_parsers(sub) -> None:
     find_p.add_argument("--term")
     find_p.add_argument("--limit", type=int, default=25)
     find_p.add_argument("--json", action="store_true", help="machine-readable locator fields")
-
-    ask_p = sub.add_parser("ask", description="Print the few places most likely to answer, with their numbered code")
-    _found_run_option(ask_p)
-    ask_p.add_argument("term_pos", nargs="*", metavar="WORDS", help="identifiers or words from the question")
-    ask_p.add_argument("--term")
-    ask_p.add_argument("--repo", type=lambda value: Path(value).expanduser(), default=None,
-                       help="live workspace repository path (default: the one recorded in the run)")
-    ask_p.add_argument("--count", type=int, default=3, help="places to print with code (default: 3)")
-    ask_p.add_argument("--lines", type=int, default=SLICE_LINES, help=f"most lines of code per place (default: {SLICE_LINES})")
-    ask_p.add_argument("--list", action="store_true",
-                       help="list the matches instead, best first (name and ID hits above prose and edge hits; "
-                            "every word of a term no entry holds whole), with the likely places and no code")
-    ask_p.add_argument("--limit", type=int, default=10, help="matches to list with --list (default: 10)")
 
     query_p = sub.add_parser("query", help="Return explanation, live workspace source slice, fact check and 1-hop neighbors")
     _found_run_option(query_p)
@@ -194,7 +172,6 @@ def _host_parsers(sub) -> argparse.ArgumentParser:
                            help="an earlier run of this repository: keep the detail and grouping the code "
                                 "change did not touch, and ask only for changed or new code")
     _build_page_option(host_plan)
-    _build_facts_option(host_plan)
     _explain_tests_option(host_plan)
     _exclude_option(host_plan)
     _overlay_options(host_plan, "refine a --graph that was built before this option was the default")
@@ -211,33 +188,18 @@ def _host_parsers(sub) -> argparse.ArgumentParser:
                        ("release", "Return leased tasks to the queue"),
                        ("render", "Render docs now; pending parts get placeholder pages"),
                        ("verify", "Coverage, link, catalogue, and source-drift checks"),
-                       ("name-check", "Group-name check for `--pages sections-checked`: a model sorts sampled "
-                                      "units back into the subgroups of each section group a `sections` render "
-                                      "kept whole past the budget; writes name_check.json"),
                        ("import-usage", "Read exact per-subagent usage recorded by Claude Code or Codex"),
                        ("cost", "Write the cost report: exact where imported, otherwise labelled estimates")):
-        part = host_sub.add_parser(name, **({"description": text} if name == "name-check" else {"help": text}))
+        part = host_sub.add_parser(name, help=text)
         part.add_argument("--run-dir", type=_abs, default=None)
         part.add_argument("--repo", type=_abs, default=None, help="use the latest run of this repository")
         if name == "render":
             part.add_argument("--pages", choices=page_budget.PAGE_MODES, default=None,
                               help="page boundary: `budget` (default) cuts pages from the frozen unit "
                                    "explanations by --page-budget tokens; `group` is one page per tree node; "
-                                   "`wide` cuts by the budget with fewer navigation levels; `sections` keeps "
-                                   "a group of code-holding subgroups on one page as sections; "
-                                   "`sections-checked` does so unless a subgroup passed `host name-check`")
+                                   "`sections` keeps a group of code-holding subgroups on one page")
             part.add_argument("--page-budget", type=int, default=None, metavar="TOKENS",
                               help="tokens one page may use before it is split (default: 2500)")
-        if name == "name-check":
-            part.add_argument("--model", required=True, help="model id at the endpoint; best not the "
-                              "model family that wrote the group names")
-            part.add_argument("--config", type=_abs, default=None,
-                              help="API configuration file (base_url, api_key_env), as for generate")
-            part.add_argument("--sample", type=int, default=10, help="units sampled per subgroup (default 10)")
-            part.add_argument("--threshold", type=float, default=0.8,
-                              help="share sorted back that lets a subgroup stand as its own page (default 0.8)")
-            part.add_argument("--seed", type=int, default=20261212)
-            part.add_argument("--workers", type=int, default=4)
         if name == "next":
             part.add_argument("--max", type=int, default=None)
             part.add_argument("--owner", default=None)
@@ -268,10 +230,6 @@ def _host_parsers(sub) -> argparse.ArgumentParser:
             part.add_argument("--overhead", type=int, default=None,
                               help="estimated harness tokens per subagent turn context")
 
-    update_graph = host_sub.add_parser(
-        "update-graph", description="Replace a completed run's graph when only its dataflow layer changed")
-    update_graph.add_argument("--run-dir", type=_abs, required=True)
-    update_graph.add_argument("--graph", type=_abs, required=True, help="rebuilt graph for the same source snapshot")
     return host_plan
 
 
@@ -312,15 +270,6 @@ def build_parser() -> argparse.ArgumentParser:
                             default=DEFAULT_REVIEW,
                             help="separate reviewer and rewriter; off unless given (bare --review = sample)")
     _build_page_option(generate_p, on_resume=True)
-    from cbe.deepen import DEFAULT_SHARE, MAX_SHARE
-    generate_p.add_argument("--explain-depth", nargs="?", const=DEFAULT_SHARE, type=float, default=None,
-                            metavar="SHARE",
-                            help="after the run, rewrite the key units (most used from other files, then "
-                                 "public; at most SHARE of all units, bare: "
-                                 f"{DEFAULT_SHARE}, cap {MAX_SHARE}) with their values, conditions and "
-                                 "partners, citing line numbers; grouping and page boundaries stay as they "
-                                 "are; with --resume, add the pass to an existing run; off unless given")
-    _build_facts_option(generate_p, on_resume=True)
     _explain_tests_option(generate_p)
     _exclude_option(generate_p)
     _overlay_options(generate_p, "refine a --graph that was built before this option was the default")
@@ -342,12 +291,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     host_plan = _host_parsers(sub)
 
-    facts_p = sub.add_parser("build-facts", description="Print the build, packaging, release and integration facts "
-                             "the program reads from a repository's manifests, CI and change notes (no model)")
-    facts_p.add_argument("repo", type=_abs)
-    facts_p.add_argument("--json", action="store_true", help="print the facts as JSON instead of BUILD.md text")
-    facts_p.add_argument("--brief-tokens", action="store_true",
-                         help="also report the input tokens of the one optional model call over these facts")
     sub.add_parser("languages", help="Show source grammars, extensions, and availability")
 
     graph_p = sub.add_parser("graph", help="Build and query source-linked code graphs")
@@ -431,12 +374,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _facts_wanted(args: argparse.Namespace) -> bool:
-    if getattr(args, "build_facts", False) and args.build_page is not None:
-        raise ValueError("--build-facts and --build-page are alternatives; give one")
-    return bool(getattr(args, "build_facts", False))
-
-
 def _host(args: argparse.Namespace):
     from cbe import host_run, usage
 
@@ -444,11 +381,9 @@ def _host(args: argparse.Namespace):
     if command == "plan":
         return host_run.plan(args.repo, args.run_dir, review=args.review, jobs=args.jobs, host=args.host,
                              graph_path=args.graph, build_tokens=args.build_page, update_from=args.update,
-                             build_facts_page=_facts_wanted(args), explain_tests=args.explain_tests,
+                             explain_tests=args.explain_tests,
                              exclude=args.exclude, overlay=args.overlay, pyright_bin=args.pyright_bin,
                              say=host_run.run_report.stderr_line)
-    if command == "update-graph":
-        return host_run.update_graph(args.run_dir, args.graph)
     run_dir = args.run_dir or (host_run.latest_run(args.repo) if args.repo else None)
     if run_dir is None:
         raise host_run.HostRunError("pass --run-dir, or --repo to use the repository's latest run")
@@ -476,10 +411,6 @@ def _host(args: argparse.Namespace):
         return host_run.release(run_dir, args.task)
     if command == "render":
         return host_run.render(run_dir, pages=args.pages, page_budget_tokens=args.page_budget)
-    if command == "name-check":
-        from cbe import group_check
-        return group_check.run(run_dir, model=args.model, config=args.config, sample=args.sample,
-                               threshold=args.threshold, seed=args.seed, workers=args.workers)
     if command == "verify":
         return host_run.verify(run_dir)
     if command == "import-usage":
@@ -574,31 +505,6 @@ def _graph(args: argparse.Namespace) -> tuple[dict, int]:
     return value, 2 if build_error else 0
 
 
-def _warn_deprecated(what: str, replacement: str) -> None:
-    print(f"warning: {what} is deprecated and will be removed in the next release; use {replacement} instead", file=sys.stderr)
-
-
-def _warn_deprecated_uses(args: argparse.Namespace) -> None:
-    """One line for each thing on this command line that the next release removes (CHANGELOG, 4.6.1). It reads what
-    was given, not what the run holds, so a run made with one of them says nothing until it is asked for again."""
-    given = vars(args)
-    command = " ".join(filter(None, (args.command, given.get("host_command"))))
-    for used, what, replacement in (
-            (given.get("pages") == "sections-checked", "`--pages sections-checked`", "`--pages sections`"),
-            (given.get("pages") == "wide", "`--pages wide`", "`--pages budget` (the default) or `--pages sections`"),
-            (command == "host name-check", "`cbe host name-check`", "`cbe host render --pages sections`"),
-            (command == "host update-graph", "`cbe host update-graph`",
-             "`cbe graph build REPO --output GRAPH`, then `cbe generate REPO --model MODEL --update RUN --graph GRAPH` "
-             "or `cbe host plan REPO --update RUN --graph GRAPH`"),
-            (given.get("explain_depth") is not None, "`--explain-depth`", "`cbe generate` without it"),
-            (given.get("build_facts"), "`--build-facts`", "`--build-page`"),
-            (command == "build-facts", "`cbe build-facts`", "`cbe generate --build-page` or `cbe host plan --build-page`"),
-            (command == "ask" and not given["list"], "`cbe ask`", "`cbe query`"),
-            (command == "ask" and given["list"], "`cbe ask --list`", "`cbe find`")):
-        if used:
-            _warn_deprecated(what, replacement)
-
-
 def main(argv: list[str] | None = None) -> int:
     from cbe.grammars import ContextError
 
@@ -606,8 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser.example_command = argv[0] if argv else ""
     args = parser.parse_args(argv)
-    _warn_deprecated_uses(args)
-    if args.command in {"find", "query", "ask"}:
+    if args.command in {"find", "query"}:
         field = "id" if args.command == "query" else "term"
         positional, flagged = getattr(args, field + "_pos"), getattr(args, field)
         if isinstance(positional, list):  # several words, quoted or not
@@ -617,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
         if positional is not None and flagged is not None and positional != flagged:
             args.usage_parser.error(f"positional {field} conflicts with --{field}")
         setattr(args, field, flagged if flagged is not None else positional)
-    if args.command in {"find", "query", "ask", "source", "stale"}:
+    if args.command in {"find", "query", "source", "stale"}:
         args.run_dir = args.run_dir or _find_run(args)
     try:
         header_language = getattr(args, "header_language", None)
@@ -627,18 +532,6 @@ def main(argv: list[str] | None = None) -> int:
 
             spec = next(spec for spec in GRAMMARS if spec.name == header_language)
             register_language(replace(spec, suffixes=tuple(dict.fromkeys((*spec.suffixes, ".h")))))
-        if args.command == "build-facts":
-            from cbe import build_facts
-            extracted = build_facts.extract(args.repo)
-            if args.json:
-                if args.brief_tokens:
-                    extracted["brief_tokens"] = build_facts.brief_tokens(args.repo.name, extracted)
-                print(json.dumps(extracted, ensure_ascii=False, indent=2))
-            else:
-                print(build_facts.render(args.repo.name, extracted), end="")
-                if args.brief_tokens:
-                    print(json.dumps(build_facts.brief_tokens(args.repo.name, extracted)), file=sys.stderr)
-            return 0
         if args.command == "languages":
             from cbe.grammars import available_languages
 
@@ -687,8 +580,7 @@ def main(argv: list[str] | None = None) -> int:
                              effort=args.effort,
                              resume=args.resume, graph_path=args.graph, build_tokens=args.build_page,
                              api_base_url=args.base_url, api_key_env=args.api_key_env, update_from=args.update,
-                             explain_depth=args.explain_depth,
-                             build_facts=_facts_wanted(args), groups=args.groups, explain_tests=args.explain_tests,
+                             groups=args.groups, explain_tests=args.explain_tests,
                              exclude=args.exclude, overlay=args.overlay, pyright_bin=args.pyright_bin)
             print(json.dumps(value, ensure_ascii=False, indent=2))
             # 3 means docs were rendered but some tasks are still pending.
@@ -724,12 +616,6 @@ def main(argv: list[str] | None = None) -> int:
                          whole_file=args.whole_file), end="")
             return 0
 
-        if args.command == "ask":
-            from cbe import ask
-            print(ask.find_report(args.run_dir, args.term, args.repo, max(args.limit, 1)) if args.list else
-                  ask.ask_report(args.run_dir, args.term, args.repo, max(args.count, 1),
-                                 slice_lines=max(args.lines, 1)), end="")
-            return 0
         if args.command == "find":
             found = ranked(args.run_dir, args.term, args.limit)
             results = found["results"]

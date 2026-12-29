@@ -19,7 +19,7 @@ def mapped(tmp_path, monkeypatch) -> tuple[Path, Path]:
     return repo, run
 
 
-COMMANDS = [["query", "step_00_0"], ["find", "step_00_0"], ["source", "--id", "step_00_0"], ["stale"], ["ask", "step_00_0"]]
+COMMANDS = [["query", "step_00_0"], ["find", "step_00_0"], ["source", "--id", "step_00_0"], ["stale"]]
 
 
 @pytest.mark.parametrize("command", COMMANDS, ids=lambda command: command[0])

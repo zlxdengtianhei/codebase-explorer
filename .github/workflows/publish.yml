@@ -49,7 +49,7 @@ jobs:
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/venv/bin/cbe" --version
           "$RUNNER_TEMP/venv/bin/cbe" languages > /dev/null
-          "$RUNNER_TEMP/venv/bin/cbe" ask --help > /dev/null
+          "$RUNNER_TEMP/venv/bin/cbe" query --help > /dev/null
           "$RUNNER_TEMP/venv/bin/cbe" find --help > /dev/null
           mkdir project
           "$RUNNER_TEMP/venv/bin/cbe-install" install --host claude-code --scope project --project project

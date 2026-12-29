@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 from cbe import (
-    ask,
     concrete_facts,
-    deepen,
     grammars,
-    group_overview,
     layers,
     limits,
     source_context,
@@ -92,9 +89,9 @@ def test_layers_length_signals_use_tokens() -> None:
     assert all("tokens (soft signal" in f for f in flags if "length_signal:" in f)
 
 
-def test_deepen_uses_a_token_budget() -> None:
+def test_numbered_source_uses_a_token_budget() -> None:
     source = "\n".join(f"x_{i} = compute_something({i}, mode='fast')" for i in range(1, 51))
-    text, used_tokens, shown = deepen._numbered(source, [[1, 50]], 80)
+    text, used_tokens, shown = limits.numbered_by_tokens(source, [[1, 50]], 80)
     assert text and used_tokens <= 80 and shown[0][0] == 1 and shown[0][1] < 50
     assert "not shown" in text
 

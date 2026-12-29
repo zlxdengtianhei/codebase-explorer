@@ -177,19 +177,14 @@ def _csv_task(task_id: str, review: str) -> str:
 
 
 def _check_run_request(run_dir: Path, *, model: str, resume: bool, update_from: Path | None,
-                       explain_depth: float | None = None, groups: str | None = None,
+                       groups: str | None = None,
                        at_start: bool = False) -> None:
-    """Refuse a run that cannot start: no model, a run directory that does not fit the request,
-    or an explain-depth share out of range."""
+    """Refuse a run that cannot start: no model, a run directory that does not fit the request."""
     if not model:
         raise GenerateError("generate needs a model name (--model)")
     has_state = (run_dir / "host" / "state.json").is_file()
     if resume and not has_state:
         raise GenerateError("nothing to resume: the run directory has no run state")
-    if explain_depth is not None:
-        from cbe import deepen
-        if not 0 < explain_depth <= deepen.MAX_SHARE:
-            raise GenerateError(f"--explain-depth takes a share of units in (0, {deepen.MAX_SHARE}]")
     if resume and at_start:
         raise GenerateError("--explain-tests and --exclude are chosen when a run starts; they cannot be combined with --resume")
     if resume and update_from is not None:
@@ -301,11 +296,11 @@ def _write_summary(run_dir: Path, result: dict[str, Any], *, stopped: str | None
 
 
 def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
-               graph_path: Path | None, build_tokens: int | None, build_facts: bool,
+               graph_path: Path | None, build_tokens: int | None,
                update_from: Path | None, groups: str | None = None,
                explain_tests: bool | None = None, exclude: list[str] | None = None, overlay: str | None = None,
                pyright_bin: Path | None = None) -> tuple[str, bool]:
-    """Plan a new run, or resume one (re-reading the build page's or the build facts' inputs first
+    """Plan a new run, or resume one (re-reading the build page's inputs first
     when asked). Returns the run's review mode and whether it groups by folders and files.
 
     ``groups="files"`` makes the pages follow the repository's folders and files instead of the
@@ -314,14 +309,14 @@ def _start_run(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: b
     from cbe import host_run
 
     _plan_or_resume(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
-                    build_tokens=build_tokens, build_facts=build_facts, update_from=update_from, groups=groups,
+                    build_tokens=build_tokens, update_from=update_from, groups=groups,
                     explain_tests=explain_tests, exclude=exclude, overlay=overlay, pyright_bin=pyright_bin)
     state = json.loads((run_dir / "host" / "state.json").read_text(encoding="utf-8"))
     return state["review"], host_run.groups_by_files(state)
 
 
 def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resume: bool, review: str, jobs: int,
-                    graph_path: Path | None, build_tokens: int | None, build_facts: bool,
+                    graph_path: Path | None, build_tokens: int | None,
                     update_from: Path | None, groups: str | None, explain_tests: bool | None, exclude: list[str] | None,
                     overlay: str | None, pyright_bin: Path | None) -> None:
     from cbe import host_run
@@ -329,52 +324,17 @@ def _plan_or_resume(repo: Path, run_dir: Path, settings: dict[str, Any], *, resu
     if resume:
         if build_tokens is not None:
             host_run.refresh_build(run_dir, build_tokens)
-        elif build_facts:
-            host_run.refresh_build_facts(run_dir)
         host_run.use_groups(run_dir, groups)
         host_run.resume(run_dir, owner="api", graph_path=graph_path)
         return
     if build_tokens is None:
         build_tokens = build_page_tokens(settings)
-        if build_facts and build_tokens is not None:
-            raise GenerateError("--build-facts and the config key build_page are alternatives; "
-                                "set build_page to false or drop --build-facts")
     host_run.plan(repo, run_dir, review=review, jobs=jobs, host="api", driver="script",
                   graph_path=graph_path, build_tokens=build_tokens,
                   batch_target_tokens=settings.get("batch_target_tokens", batching.TARGET_TOKENS),
                   batch_max_tokens=settings.get("batch_max_tokens", batching.MAX_TOKENS),
-                  update_from=update_from, build_facts_page=build_facts, groups=groups, explain_tests=explain_tests, exclude=exclude,
+                  update_from=update_from, groups=groups, explain_tests=explain_tests, exclude=exclude,
                   overlay=overlay, pyright_bin=pyright_bin, say=host_run.run_report.stderr_line)
-
-
-def _after_passes(run_dir: Path, *, model: str, config: Path, timeout: int, jobs: int,
-                  overrides: dict[str, Any], effort: str | None, explain_depth: float | None,
-                  forms: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The optional passes after a finished run; each re-renders the docs. Returns the run's
-    summary after them and their own results.
-
-    ``explain_depth`` (a share of all units, ``cbe.deepen``) runs first: the key units are
-    rewritten deeper. Off when ``None``; with ``resume=True`` on ``generate`` it is added to a
-    finished run. ``forms`` (a ``--groups files`` run, ``cbe.group_overview``) runs last: each page's name and overview, each
-    section's and the repository's overview; answers already given are kept.
-    """
-    from cbe import host_run
-
-    extra: dict[str, Any] = {}
-    if explain_depth is not None:
-        from cbe import deepen
-        extra["explain_depth"] = deepen.run(
-            run_dir, invoke=invoke, model=model, config=config, timeout=timeout,
-            overrides={**overrides, **task_overrides(model, "deepen", effort)} or None,
-            share=explain_depth, jobs=jobs)
-        host_run.render(run_dir)
-    if forms:
-        from cbe import group_overview
-        extra["groups_files"] = group_overview.run(
-            run_dir, invoke=invoke, model=model, config=config, timeout=timeout,
-            overrides={**overrides, **task_overrides(model, "forms", effort)} or None, jobs=jobs)
-        host_run.render(run_dir)
-    return host_run.finish(run_dir), extra
 
 
 def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = None, jobs: int = 4,
@@ -383,13 +343,12 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
              graph_path: Path | None = None, api_base_url: str | None = None,
              api_key_env: str | None = None, default_timeout: int = 360, overlay: str | None = None,
              build_tokens: int | None = None, update_from: Path | None = None,
-             explain_depth: float | None = None, build_facts: bool = False, pyright_bin: Path | None = None,
+             pyright_bin: Path | None = None,
              groups: str | None = None, explain_tests: bool | None = None) -> dict[str, Any]:
     """Script driver: the shared run state, with each task as one tool-free completion.
 
     ``build_tokens`` (or the config key ``build_page``: true or a token count) adds the
-    BUILD.md task; off when both are unset. ``build_facts`` (only without a build page) writes
-    BUILD.md from the program-read facts alone, with no task and no model call. With
+    BUILD.md task. With
     ``resume=True``, an explicit ``build_tokens`` re-reads the build page's inputs and reruns only
     that task. A task failure never voids the run. Finished modules render; failed parts stay
     pending in the run state, and ``resume=True`` continues the same run.
@@ -398,8 +357,6 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     really embeds its module's source (``SourceNotEmbedded`` stops the run
     before the call is spent), and a per-call token check that rejects answers
     whose reported input is under half the embedded source.
-
-    ``explain_depth`` adds a pass after the run (``_after_passes``); ``explain_tests`` and ``overlay`` (``host_run.plan``) start one.
     """
     from cbe import host_run
 
@@ -409,7 +366,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
         raise GenerateError("repository root is not a directory")
     if jobs < 1 or default_timeout < 1 or review not in host_run.REVIEW_MODES or (timeout is not None and timeout < 1):
         raise GenerateError("jobs and timeout must be positive; review must be none, sample, or all")
-    _check_run_request(run_dir, model=model, resume=resume, update_from=update_from, explain_depth=explain_depth,
+    _check_run_request(run_dir, model=model, resume=resume, update_from=update_from,
                        groups=(groups := groups or _groups_of(update_from)), at_start=explain_tests is not None or bool(exclude))
     config = _run_config(run_dir, config)
     settings = load_config(config, model)
@@ -425,7 +382,7 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
         previous_wall = json.loads((run_dir / "summary.json").read_text(encoding="utf-8")).get("wall_seconds", 0)
     started = time.monotonic()
     review, forms = _start_run(repo, run_dir, settings, resume=resume, review=review, jobs=jobs, graph_path=graph_path,
-                               build_tokens=build_tokens, build_facts=build_facts, update_from=update_from, groups=groups,
+                               build_tokens=build_tokens, update_from=update_from, groups=groups,
                                explain_tests=explain_tests, exclude=exclude, overlay=overlay, pyright_bin=pyright_bin)
     csv_path = run_dir / "calls.csv"
     stopped: str | None = None
@@ -487,15 +444,16 @@ def generate(repo: Path, run_dir: Path, *, model: str, config: Path | None = Non
     if preflight is None:
         host_run.mark_partial(run_dir, *_delivery_problem(run_dir))
     result, extra = host_run.finish(run_dir), {}
-    if stopped is None and preflight is None and (explain_depth is not None or forms):
-        result, extra = _after_passes(run_dir, model=model, config=config, timeout=timeout, jobs=jobs,
-                                      overrides=api_overrides, effort=chosen_effort,
-                                      explain_depth=explain_depth, forms=forms)
+    if stopped is None and preflight is None and forms:
+        from cbe import group_overview
+        extra["groups_files"] = group_overview.run(
+            run_dir, invoke=invoke, model=model, config=config, timeout=timeout,
+            overrides={**api_overrides, **task_overrides(model, "forms", chosen_effort)} or None, jobs=jobs)
+        host_run.render(run_dir)
+        result = host_run.finish(run_dir)
         cost = usage.script_cost(run_dir, price=settings.get("price_per_million"))
     summary = _write_summary(run_dir, result, stopped=stopped, model=model, cost=cost,
                              wall_seconds=round(previous_wall + time.monotonic() - started, 3), extra=extra)
     if preflight is not None:
         raise preflight
     return summary
-
-

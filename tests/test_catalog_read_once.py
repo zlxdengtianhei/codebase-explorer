@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from cbe import ask, catalog_query, cli
+from cbe import catalog_query, cli
 from test_layers_o4 import _run
 
 
@@ -17,8 +17,7 @@ def reads(monkeypatch):
     return count
 
 
-@pytest.mark.parametrize("words", [["ask", "NAME"], ["ask", "NAME", "qqqq"], ["ask", "--list", "NAME"], ["ask", "qqqq", "zzzz"],
-                                   ["find", "NAME"], ["query", "ID"], ["source", "--id", "ID"], ["source", "--id", "FILE"]])
+@pytest.mark.parametrize("words", [["find", "NAME"], ["query", "ID"], ["source", "--id", "ID"], ["source", "--id", "FILE"]])
 def test_a_lookup_reads_the_catalogue_once(tmp_path, capsys, reads, words):
     run, ids, _, _, _ = _run(tmp_path)
     reads.clear()
@@ -34,6 +33,5 @@ def test_a_catalogue_read_once_answers_like_one_read_for_each_question(tmp_path)
         name = sid.split("::")[-1]
         assert catalog_query.find_ranked(run, name, catalog=shared) == catalog_query.find_ranked(run, name)
         assert catalog_query.query(run, sid, catalog=shared) == catalog_query.query(run, sid)
-        assert ask.ask_report(run, name) == ask.ask_report(run, name)
     again = catalog_query.query_catalog(run)
     assert json.dumps({key: shared[key] for key in again}, sort_keys=True) == json.dumps(again, sort_keys=True)

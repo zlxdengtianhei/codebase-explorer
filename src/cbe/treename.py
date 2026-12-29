@@ -179,11 +179,6 @@ def _heading_anchor(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")
 
 
-def _printed(page_plan: Any, nid: str) -> bool:
-    """Whether a page prints ``nid`` as a heading; only the ``wide`` mode leaves nodes unprinted."""
-    return page_plan is None or not hasattr(page_plan, "prints") or page_plan.prints(nid)
-
-
 def build_slug_map(
     nodes: dict[str, dict],
     children: dict[str, list[str]],
@@ -204,7 +199,7 @@ def build_slug_map(
         units = sorted(_subtree_units(nid, nodes, children))
         page_root = page_plan.page_of(nid) if page_plan is not None else nid
         title = str(node.get("title") or nid)
-        anchor_id = "" if page_root == nid or not _printed(page_plan, nid) else _heading_anchor(title)
+        anchor_id = "" if page_root == nid else _heading_anchor(title)
         logical_id = (
             prev_nodes.get(nid, {}).get("logical_id")
             or ("n-" + hashlib.sha1("\n".join(units or [nid]).encode("utf-8")).hexdigest()[:12])
@@ -219,8 +214,6 @@ def build_slug_map(
             "anchor": anchor_id,
             "absorbed": page_root != nid,
         }
-        if not _printed(page_plan, nid):
-            slug_entries[nid]["printed"] = False
         for uid in node.get("unit_ids") or []:
             unit_to_slug[uid] = nid
     return {
@@ -309,8 +302,7 @@ def build_redirects(
             redirects[old_slug] = {
                 "target_page": f"nodes/{target_root}.md",
                 "relative_target": f"{target_root}.md",
-                "anchor": (_heading_anchor(str(nodes[old_slug].get("title") or old_slug))
-                           if _printed(page_plan, old_slug) else ""),
+                "anchor": _heading_anchor(str(nodes[old_slug].get("title") or old_slug)),
                 "reason": "absorbed_by_budget",
                 "updated_at": updated_at,
             }
@@ -325,7 +317,7 @@ def build_redirects(
                 target_root = page_plan.page_of(best_nid)
                 cur_units = _subtree_units(best_nid, nodes, children)
                 reason = "renamed" if (old_units and old_units == cur_units) else "reclustered"
-                anchor_id = ("" if target_root == best_nid or not _printed(page_plan, best_nid)
+                anchor_id = ("" if target_root == best_nid
                              else _heading_anchor(str(nodes[best_nid].get("title") or best_nid)))
                 redirects[old_slug] = {
                     "target_page": f"nodes/{target_root}.md",
@@ -356,8 +348,7 @@ def build_redirects(
                     redirects[old_slug] = {
                         "target_page": f"nodes/{target_root}.md",
                         "relative_target": f"{target_root}.md",
-                        "anchor": (_heading_anchor(str(nodes[prev_target_slug].get("title") or prev_target_slug))
-                                   if _printed(page_plan, prev_target_slug) else ""),
+                        "anchor": _heading_anchor(str(nodes[prev_target_slug].get("title") or prev_target_slug)),
                         "reason": "absorbed_by_budget",
                         "updated_at": updated_at,
                     }

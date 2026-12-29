@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import re
 
-from cbe.deepen import USE_KINDS, is_side_path
 from cbe.limits import ENTRY_MAX_TOKENS, ENTRY_FIELDS_MAX_TOKENS, ENTRY_PAGE_MAX_TOKENS, TOKENS_PER_NUMBERED_LINE
+from cbe.tested import is_test_path
 
+USE_KINDS = ("call", "references", "extends")
+_DEMO_DIR = re.compile(r"(?i)^(benchmarks?|examples?|samples?|demos?)$")
 MAX_ENTRIES = 3
 ENTRY_KINDS = ("function", "method", "class", "interface", "struct", "type", "enum", "group")
 CLASS_KINDS = ("class", "interface", "struct", "type", "group")
@@ -47,6 +49,11 @@ def call_edges(catalog: dict) -> set[tuple[str, str]]:
 
 def _paths(unit: dict) -> list[str]:
     return [row["path"] for row in unit.get("ranges") or []]
+
+
+def is_side_path(path: str) -> bool:
+    """Test, example or benchmark code: not what a reader of the product comes for."""
+    return is_test_path(path) or any(_DEMO_DIR.search(part) for part in path.split("/")[:-1])
 
 
 def is_side_unit(unit: dict) -> bool:

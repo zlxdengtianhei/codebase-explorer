@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Updates ask again about new named declarations even in new files. Verification reports silent omissions. If a surviving declaration loses a published explanation, an `unexplained` flag now leaves the run partial and `cbe host verify` exits with code 3.
+- Verification follows Markdown addresses from earlier updates, checks the destination unit and its actual heading, and checks the move links on old pages. A flag for missing prose no longer records a deletion.
+
+### Removed
+
+The options and commands deprecated in 4.6.1 have been removed.
+
+- Use `--pages sections` in place of `--pages sections-checked` and `cbe host name-check`.
+- Use `--pages budget` in place of `--pages wide`. Rendering migrates both retired page settings and reports the change on stderr.
+- Replace `cbe host update-graph` with `cbe graph build REPO --output GRAPH` followed by `cbe generate REPO --model MODEL --update RUN --graph GRAPH`.
+- Omit `--explain-depth`. Rendering uses the original explanations.
+- Use `--build-page` for a build guide in place of `--build-facts` or `cbe build-facts`. This adds a model task.
+- Use `cbe query` for an explanation and source or `cbe find` for ranked matches in place of `cbe ask` and `cbe ask --list`.
+
 ## 4.6.1 (2026-12-24)
 
 Fixes to `--update`, most of them found by going through a five-commit update of tsdown symbol by symbol. Of a full run only the list of unexplained symbols changes, and only when a review had a batch written again. No command or option is removed. Six features that were hardly used or not shown to help now print a deprecation line on stderr when you use them, and the next release removes them.

@@ -49,12 +49,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from cbe import (batching, build_facts, build_page, carry_over, checks, detail_answers, docs, file_groups, layer_tree,
+from cbe import (batching, build_page, carry_over, checks, detail_answers, docs, file_groups, layer_tree,
                  old_addresses, page_budget, parts, prompts, run_report, source_context, symbols, tested)
 from cbe import __version__
 from cbe.detail_answers import DETAIL_KINDS
-from cbe.grammars import ContextError
-from cbe.graph import read_graph_quality, refine_graph
+from cbe.graph import refine_graph
 from cbe.graph_backends.registry import fallback_warning, overlay_warnings
 from cbe.run_records import (FALLBACK_CODES, RUN_VERSION_ERROR, HostRunError, RunState, detail_units, done_modules,
                              epoch, indexed_tests, log_event, module_output, module_task, new_task, read_accepted, read_files,
@@ -295,9 +294,6 @@ def _build_inputs(run_dir: Path) -> dict[str, Any]:
 def _build_markdown(run_dir: Path, state: dict[str, Any]) -> str | None:
     """BUILD.md when the run asked for it; None (no page, no link) otherwise."""
     if "build_page" not in state:
-        if "build_facts" in state:                     # --build-facts: the program-only page, no task
-            extracted = json.loads((state_dir(run_dir) / "build_facts.json").read_text(encoding="utf-8"))
-            return build_facts.render(repo_name(state), extracted)
         return None
     inputs = _build_inputs(run_dir)
     task, answer = state["tasks"].get("build"), read_accepted(run_dir, "build")
@@ -374,7 +370,7 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
          host: str = "other", driver: str = "host",
          graph_path: Path | None = None, batch_target_tokens: int = batching.TARGET_TOKENS,
          batch_max_tokens: int = batching.MAX_TOKENS, build_tokens: int | None = None,
-         update_from: Path | None = None, build_facts_page: bool = False,
+         update_from: Path | None = None,
          groups: str | None = None, explain_tests: bool | None = None, exclude: list[str] | None = None,
          say: Callable[[str], None] | None = None, overlay: str | None = None,
          pyright_bin: Path | None = None) -> dict[str, Any]:
@@ -461,8 +457,6 @@ def plan(repo: Path, run_dir: Path | None = None, *, review: str = DEFAULT_REVIE
         state["build_page"] = build_page.summary(inputs)
         if inputs["files"]:
             tasks["build"] = new_task("build", "build")
-    if build_facts_page and build_tokens is None:
-        _freeze_build_facts(repo, host_dir, state)
     write_json(run_dir / "context.json", context)
     state["context"]["raw_digest"] = hashlib.sha256((run_dir / "context.json").read_bytes()).hexdigest()
     write_json(host_dir / "state.json", state)
@@ -503,15 +497,6 @@ def _earlier(update_from: Path | None) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8")) if path is not None and path.is_file() else {}
 
 
-def _freeze_build_facts(repo: Path, host_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
-    """Read the program-only build facts (``--build-facts``) into the run; no task is queued."""
-    extracted = build_facts.extract(repo)
-    write_json(host_dir / "build_facts.json", extracted)
-    state["build_facts"] = {"facts": len(extracted["facts"]), "files": len(extracted["files"]),
-                            "problems": extracted["problems"]}
-    return state["build_facts"]
-
-
 def use_groups(run_dir: Path, mode: str | None) -> None:
     """Switch a planned or finished run to ``--groups files`` (``set_groups``); render when it was rendered."""
     if mode != file_groups.MODE:
@@ -521,21 +506,6 @@ def use_groups(run_dir: Path, mode: str | None) -> None:
             set_groups(run_dir, state, mode)
             if state.get("rendered"):
                 _render(run_dir, state)
-
-
-def refresh_build_facts(run_dir: Path) -> dict[str, Any]:
-    """Re-read the program-only build facts of an existing run (``generate --resume --build-facts``).
-
-    Nothing else changes and no model is asked; the next render writes BUILD.md from them. A run
-    that has the model-written page keeps it: the two pages are alternatives, not layers."""
-    with locked_state(run_dir) as state:
-        if "build_page" in state:
-            raise ValueError("this run has the model-written build page (--build-page); "
-                             "--build-facts is its program-only alternative, not an addition")
-        summary = _freeze_build_facts(Path(state["repo"]), state_dir(run_dir), state)
-        log_event(run_dir, "build_facts", f"build facts read by the program: {summary['facts']} fact(s) "
-                  f"from {summary['files']} file(s), no model call", **summary)
-        return summary
 
 
 def refresh_build(run_dir: Path, build_tokens: int) -> dict[str, Any]:
@@ -564,57 +534,6 @@ def refresh_build(run_dir: Path, build_tokens: int) -> dict[str, Any]:
                   + ("a fresh build task is queued" if inputs["files"] else "no file, so no task"),
                   files=len(inputs["files"]), read_tokens=inputs["read_tokens"])
         return build_page.summary(inputs)
-
-
-def update_graph(run_dir: Path, graph_path: Path) -> dict[str, Any]:
-    """Replace only the dataflow layer of a completed run's frozen graph."""
-    render_error = None
-    with locked_state(run_dir) as state:
-        if state["status"] != "complete" or any(task["status"] != "done" for task in state["tasks"].values()):
-            raise HostRunError("only a completed run with no pending or failed tasks can update its graph")
-        frozen = state["context"]
-        if not frozen.get("graph_present"):
-            raise HostRunError("this run was planned without a graph; start a new plan with --graph")
-        context = verified_context(run_dir, state)
-        try:
-            graph = source_context._load_graph(
-                graph_path, Path(state["repo"]), {row["path"]: row["digest"] for row in state["files"]})
-            read_graph_quality(graph)
-        except (ContextError, ValueError, OSError) as exc:
-            raise HostRunError(f"cannot read the new graph: {exc}") from exc
-        old_graph = context["graph"]
-        old_digest = frozen["graph_digest"]
-        new_digest = context_digest(graph)
-        if new_digest == old_digest:
-            return {"status": "nothing to update", "graph_digest": old_digest}
-        if graph.get("source_manifest") != old_graph.get("source_manifest"):
-            raise HostRunError("the new graph has a different source_manifest; start a new plan")
-        old_structure = ([n for n in old_graph["nodes"] if n.get("kind") != "dataflow_node"],
-                         [e for e in old_graph["edges"] if e.get("kind") != "dataflow"])
-        new_structure = ([n for n in graph["nodes"] if n.get("kind") != "dataflow_node"],
-                         [e for e in graph["edges"] if e.get("kind") != "dataflow"])
-        if new_structure != old_structure:
-            raise HostRunError("the new graph differs from this run's graph in more than dataflow; start a new plan")
-        stamp = utc_now()
-        context["graph"] = graph
-        write_json(run_dir / "context.json", context)
-        frozen["raw_digest"] = hashlib.sha256((run_dir / "context.json").read_bytes()).hexdigest()
-        frozen["graph_digest"] = new_digest
-        state.context = context
-        state.setdefault("graph_updates", []).append(
-            {"at": stamp, "old_graph_digest": old_digest, "new_graph_digest": new_digest})
-        # context.json and its digest in the state change together: save now, so that a failure
-        # while rendering cannot leave a new context beside the old digest.
-        write_json(state_dir(run_dir) / "state.json", state)
-        log_event(run_dir, "graph", "replaced the frozen graph without rerunning tasks",
-                  old_graph_digest=old_digest, new_graph_digest=new_digest)
-        _render(run_dir, state)
-        render_error = state.get("render_error")
-        result = {"status": "updated", "old_graph_digest": old_digest,
-                  "new_graph_digest": new_digest, "updated_at": stamp}
-    if render_error:
-        raise HostRunError(f"graph was updated but rendering failed: {render_error}")
-    return result
 
 
 def latest_run(repo: Path) -> Path:
@@ -1229,6 +1148,10 @@ def _render(run_dir: Path, state: dict[str, Any]) -> None:
     basis = run_report.basis(run_dir, state, context)
     clustering = run_report.clustering_report(run_dir, state, context)
     pages_mode, page_budget_tokens = _pages_setting(state)
+    fallback = {"wide": "budget", "sections-checked": "sections"}.get(pages_mode)
+    if fallback:
+        print(f"cbe: saved page mode '{pages_mode}' was retired. Rendering with '{fallback}'.", file=sys.stderr)
+        state["pages"]["mode"] = pages_mode = fallback
     if groups_by_files(state):
         pages_mode, page_budget_tokens = file_groups.MODE, int(state["groups"].get("page_max") or file_groups.PAGE_MAX)
     try:

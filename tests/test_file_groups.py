@@ -214,9 +214,37 @@ def _fake(prompts: list):
     return fake_invoke
 
 
-def _run(tmp_path, monkeypatch, run_name="run", **options):
-    from test_deepen import _repo
+SOURCES = {
+    "src/pkg/core.py": (
+        "LIMIT = 3\n\n\n"
+        "def reserve(value, retries=LIMIT):\n"
+        "    if value < 0:\n"
+        "        raise ValueError('negative')\n"
+        "    return value\n"
+    ),
+    "src/pkg/api.py": (
+        "from pkg.core import reserve\n\n\n"
+        "def book(value):\n"
+        "    return reserve(value)\n\n\n"
+        "def cancel(value):\n"
+        "    return reserve(-value)\n"
+    ),
+    "src/pkg/util.py": "def _helper(value):\n    return value\n",
+}
 
+
+def _repo(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "src" / "pkg").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    for path, text in SOURCES.items():
+        (repo / path).write_text(text, encoding="utf-8")
+    (repo / "tests" / "test_core.py").write_text(
+        "from pkg.core import reserve\n\n\ndef test_reserve():\n    assert reserve(1) == 1\n", encoding="utf-8")
+    return repo
+
+
+def _run(tmp_path, monkeypatch, run_name="run", **options):
     prompts: list[tuple[str, str]] = []
     monkeypatch.setattr(generator, "invoke", _fake(prompts))
     repo = tmp_path / "repo"

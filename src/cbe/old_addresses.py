@@ -288,7 +288,7 @@ def check_moves(run_dir: Path, page_texts: dict[str, str], catalog: dict | None 
                 broken[key] = "missing historical address"
         rounds.append({"checked": len(addresses), "reached": sum(key not in broken for key in addresses)})
     errors = [f"{sid}: {page}: {why}" for (sid, page), why in broken.items()]
-    return not broken, {"moved": sum(bool(row.get("new_page")) for row in rows), "broken": errors[:12],
+    return not broken, {"moved": sum(bool(row.get("new_page")) for row in table.values()), "broken": errors[:12],
                         "published_rounds": rounds[::-1], "all_published_old_link_ok": not broken}
 
 

@@ -3,7 +3,7 @@
 All numeric limits here are measured in ``o200k_base`` tokens (the offline
 tokenizer in :mod:`cbe.token_budget`).  Pre-decode/wire-size safety gates
 (``grammars.MAX_FILE_BYTES``, ``api_completion.MAX_RESPONSE_BYTES``,
-``third_party.MAX_BYTES``, ``video.MAX_BYTES``), diagnostic HTTP log slices,
+``video.MAX_BYTES``), diagnostic HTTP log slices,
 non-LLM speech-rate constants (``video.py``), and structural item counts stay
 in their native units.
 
@@ -51,13 +51,6 @@ ENTRY_MAX_TOKENS = 800               # 80 numbered lines * 10 tok/line
 ENTRY_PAGE_MAX_TOKENS = 1_700        # 170 numbered lines * 10 tok/line
 ENTRY_FIELDS_MAX_TOKENS = 700        # 70 numbered lines * 10 tok/line
 
-# --- Explain-depth rewrites (deepen.py) ---
-DEEPEN_UNIT_MAX_TOKENS = 1_600       # 160 numbered lines * 10 tok/line
-DEEPEN_BATCH_MAX_TOKENS = 6_000      # 600 numbered lines * 10 tok/line
-DEEPEN_EXPLAIN_MAX_TOKENS = 520      # 2,400 chars * 0.218 tok/char = 523
-DEEPEN_EXPLAIN_MIN_TOKENS = 8        # 40 chars * 0.2120 tok/char = 8.5
-DEEPEN_SUMMARY_MAX_TOKENS = 48       # 220 chars * 0.2120 tok/char = 46.6
-
 
 def truncate_tokens(text: str, max_tokens: int, *, ellipsis: str = "") -> tuple[str, bool]:
     """Return ``(text, truncated)`` capped at ``max_tokens`` o200k_base tokens."""
@@ -77,15 +70,6 @@ def truncate_tokens(text: str, max_tokens: int, *, ellipsis: str = "") -> tuple[
         head = enc.decode_bytes(tokens[:keep]).decode("utf-8", errors="ignore")
         out = (head + ellipsis) if use_ellipsis else head
     return out, True
-
-
-def cut_sentence_tokens(text: str, max_tokens: int) -> str:
-    """Cut ``text`` to ``max_tokens`` tokens, preferring a sentence boundary."""
-    if count_text_tokens(text) <= max_tokens:
-        return text
-    head, _ = truncate_tokens(text, max_tokens)
-    pos = head.rfind(". ")
-    return head[: pos + 1] if pos >= 0 else head
 
 
 def numbered_by_tokens(

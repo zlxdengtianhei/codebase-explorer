@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from cbe import catalog_query, cli, host_run
-from test_growth import _file, _repo, _run
+from test_growth import _repo, _run
 
 
 @pytest.fixture()

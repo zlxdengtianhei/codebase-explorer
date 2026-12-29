@@ -461,11 +461,9 @@ def _entry_page(*, repo: str, nodes: dict, children: dict, roots: list[str],
         if pages and pages.mode == "budget" and len(pages.pages) < len(nodes):
             lines += [f"Pages are cut by a {pages.budget:,}-token budget: one page may carry several "
                       "groups, printed on it as sections.", ""]
-        elif pages and pages.mode in page_budget.SECTION_MODES:
+        elif pages and pages.mode == "sections":
             lines += ["A group whose subgroups hold the code prints them all on its page as sections, "
-                      "in reading order" + (", unless a subgroup's name proved clear enough to stand "
-                                            "as a page of its own" if pages.mode == "sections-checked" else "")
-                      + f"; other pages are cut by a {pages.budget:,}-token budget.", ""]
+                      f"in reading order; other pages are cut by a {pages.budget:,}-token budget.", ""]
         for nid in top:
             lines += module_lines(nid, 0, shown, compact_children=compact_children)
         if two_level_tokens is not None:
@@ -546,8 +544,6 @@ class _RenderPrep:
     slug_map: dict[str, Any] = field(default_factory=dict)
     redirects_doc: dict[str, Any] = field(default_factory=dict)
     pages: page_budget.PagePlan = None  # type: ignore[assignment]  # set by attach_pages
-    layout: Any = None  # ``wide_pages.Layout`` when the page mode is ``wide``; set by attach_pages
-    deepened: int = 0  # key units printed with their explain-depth rewrite; set by _apply_deepen
     symbol_index: dict[str, dict] = field(default_factory=dict)  # set by _note_moves
     moves: list[dict] = field(default_factory=list)  # rows of docs/symbol_moves.json; set by _note_moves
     moved: dict[str, str] = field(default_factory=dict)  # page root -> its list of the symbols that left it
@@ -681,48 +677,16 @@ def attach_pages(prep: _RenderPrep, *, mode: str, budget: int, keep: Collection[
         prep.pages = file_groups.page_plan(prep.nodes, prep.children, lambda root, members: count_text_tokens(
             page_text(prep, root, members)), budget)
         return prep.pages
-    if mode == "wide":
-        from cbe import wide_pages
-        prep.layout = wide_pages.Layout(prep)
-        plan = page_budget.plan_pages(
-            nodes=prep.nodes, children=prep.children, roots=roots, budget=budget, mode=mode,
-            cost=prep.layout.cost)
-        plan = plan.remeasured(lambda root, members: count_text_tokens(
-            prep.layout.page_text(root, members, plan.page_of)))
-        prep.pages = plan
-        return plan
-    promote: frozenset[str] = frozenset()
-    if mode == "sections-checked":
-        from cbe import group_check
-        promote = group_check.promoted(prep.run_dir)
     plan = page_budget.plan_pages(
         nodes=prep.nodes, children=prep.children, roots=roots, budget=budget, mode=mode,
-        cost=lambda root, members: count_text_tokens(page_text(prep, root, members)), promote=promote,
+        cost=lambda root, members: count_text_tokens(page_text(prep, root, members)),
         keep=keep)
     prep.pages = plan
     return plan
 
 
-def _apply_deepen(prep: _RenderPrep) -> None:
-    """Print the explain-depth rewrites (``cbe.deepen``) in place of the stored answers.
-
-    Applied after the page plan is cut, so the page boundaries are those of the run
-    without the pass; each page's token count is measured again on the new text."""
-    from cbe import deepen
-    from cbe.records import summary_sentence
-
-    deep = {uid: text for uid, text in deepen.explanations(prep.run_dir).items() if uid in prep.units}
-    prep.deepened = len(deep)
-    if not deep:
-        return
-    for uid, text in deep.items():
-        prep.units[uid] = {**prep.units[uid], "explain": text, "summary": summary_sentence({"explain": text})}
-    _recount_pages(prep, page_budget.DEEPENED_OVER_BUDGET)
-
-
 def _printed_text(prep: _RenderPrep, page: page_budget.Page) -> str:
-    return (prep.layout.page_text(page.root, page.members, prep.pages.page_of) if prep.layout is not None
-            else page_text(prep, page.root, page.members)) + prep.moved.get(page.root, "")
+    return page_text(prep, page.root, page.members) + prep.moved.get(page.root, "")
 
 
 def _recount_pages(prep: _RenderPrep, reason_over: str) -> None:
@@ -794,12 +758,6 @@ def _write_node_pages(prep: _RenderPrep) -> None:
 
 def _write_index(prep: _RenderPrep, build: bool = False) -> dict:
     """INDEX.md, the module tree entry page (see ``_entry_page``)."""
-    if prep.layout:
-        index_text, index_meta = prep.layout.entry_page(
-            repo=prep.source_root.name, overview=(prep.overview or {}).get("overview"),
-            plan=prep.pages, budget=prep.pages.budget, build=build)
-        (prep.docs_dir / "INDEX.md").write_text(index_text, encoding="utf-8")
-        return index_meta
     roots = [nid for nid, node in prep.nodes.items() if not node.get("parent")]
     index_text, index_meta = _entry_page(
         repo=prep.source_root.name, nodes=prep.nodes, children=prep.children, roots=roots,
@@ -932,23 +890,15 @@ def _write_run(prep: _RenderPrep) -> None:
     run_lines += [f"- Page boundary: " + (
         f"cut at render time by a {plan.budget:,}-token budget, not written by the model: "
         f"{len(plan.pages)} page(s) for {len(prep.nodes)} tree node(s)" if plan.mode == "budget"
-        else f"wide and shallow, cut at render time by a {plan.budget:,}-token budget, not written "
-             f"by the model: {len(plan.pages)} page(s) for {len(prep.nodes)} tree node(s); "
-             f"{len(prep.nodes) - len(plan.printed)} group(s) without units of their own are not "
-             "pages and are named in the Where line of the pages below them" if plan.mode == "wide"
         else f"sections: a group whose children all hold the code prints them as sections of one page "
-             f"(kept whole past the budget{'; children that passed the group-name check may stand alone' if plan.mode == 'sections-checked' else ''}), "
+             "(kept whole past the budget), "
              f"other pages cut by a {plan.budget:,}-token budget: {len(plan.pages)} page(s) for "
-             f"{len(prep.nodes)} tree node(s)" if plan.mode in page_budget.SECTION_MODES
+             f"{len(prep.nodes)} tree node(s)" if plan.mode == "sections"
         else f"one page per tree node ({len(plan.pages)} page(s))")]
-    if plan.mode in ("budget", "wide", *page_budget.SECTION_MODES):
+    if plan.mode in ("budget", "sections"):
         over = plan.over_budget
         run_lines += [f"- Pages over the budget: {len(over)}" + "".join(
             f"; `{page.root}` {page.tokens:,} tokens ({page.over_budget})" for page in over[:8])]
-    if prep.deepened:
-        run_lines += [f"- Explain depth: {prep.deepened} key unit(s) printed with a deeper rewrite "
-                      "(values, conditions and partners with line numbers; `host/deepen.json`), "
-                      "after the page boundary was cut"]
     if prep.clustering:
         run_lines += ["", "## Clustering", ""] + _clustering_lines(prep.clustering)
     if prep.index_notes:
@@ -1109,8 +1059,8 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
 
     ``pages`` chooses the page boundary: ``budget`` (default) cuts pages by
     ``page_budget_tokens`` from the frozen unit explanations, ``group`` keeps one
-    page per tree node, ``wide`` cuts by the budget with fewer navigation levels
-    (``cbe.wide_pages``). No mode calls a model. ``keep_pages``: the page roots an update keeps.
+    page per tree node and ``sections`` keeps small groups of leaves together.
+    No mode calls a model. ``keep_pages`` names the page roots an update keeps.
 
     Returns metadata the caller stores in run state for verification."""
     prep = _prepare_render(run_dir=run_dir, source_root=source_root, inventory=inventory,
@@ -1120,7 +1070,6 @@ def render(*, run_dir: Path, source_root: Path, inventory: dict, units: dict,
                            clustering=clustering)
     _apply_forms(prep)
     plan = attach_pages(prep, mode=pages, budget=page_budget_tokens, keep=keep_pages)
-    _apply_deepen(prep)
     if build_page is not None:
         (prep.docs_dir / "BUILD.md").write_text(build_page, encoding="utf-8")
     _note_moves(prep)

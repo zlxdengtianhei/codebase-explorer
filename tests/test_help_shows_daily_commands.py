@@ -6,9 +6,8 @@ import re
 import pytest
 
 from cbe import cli
-from test_layers_o4 import _run
 
-HIDDEN = {(): ["ask", "context", "build-facts"], ("graph",): ["query", "capabilities"], ("host",): ["name-check", "update-graph"]}
+HIDDEN = {(): ["context"], ("graph",): ["query", "capabilities"], ("host",): []}
 SHOWN = {(): ["generate", "host", "graph", "languages", "find", "query", "source", "stale", "site", "video"],
          ("graph",): ["setup", "build"], ("host",): ["plan", "next", "submit", "resume", "retry", "render", "verify", "cost"]}
 
@@ -36,13 +35,3 @@ def test_a_command_that_is_not_listed_still_has_its_help(capsys, words):
 
 def test_the_help_says_where_the_rest_is(capsys):
     assert "docs/reference.md" in _help(capsys)
-
-
-def test_ask_prints_as_before_and_names_query_on_stderr(tmp_path, capsys):
-    run, ids, _, _, _ = _run(tmp_path)
-    from cbe.ask import ask_report
-
-    assert cli.main(["ask", "--run-dir", str(run), "reserve"]) == 0
-    captured = capsys.readouterr()
-    assert captured.out == ask_report(run, "reserve")
-    assert len(captured.err.splitlines()) == 1 and "cbe query" in captured.err
