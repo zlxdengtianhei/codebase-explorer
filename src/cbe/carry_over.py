@@ -82,7 +82,7 @@ def _ask_again(rows: list[dict], explained: set[str], kinds: set[tuple[str, str]
     whole batch again, so what a kept unit covers is among them. Functions, methods and classes always must
     (``checks.find_gaps``); this is about types and module code.
 
-    Always those the earlier run explained, and the named declarations new to a file it had. When
+    Always those the earlier run explained, and new named declarations in any file. When
     part of the batch is kept, the rest is asked for by number and not read as a whole, so also the
     module code of a file it did not have, and new or changed code of the ``kinds`` it explained there."""
 
@@ -90,7 +90,7 @@ def _ask_again(rows: list[dict], explained: set[str], kinds: set[tuple[str, str]
         ids, known = row["ids"], row["path"] in files
         if any(sid in explained for sid in ids):
             return True
-        if known and symbols.is_named(row["kind"], row["name"]) and not any(sid in old_ids for sid in ids):
+        if old_addresses.new_declaration(row, old_ids):
             return True
         same = all(sid in old_ids and old_ids[sid]["digest"] == new_ids[sid]["digest"] for sid in ids)
         return partly_kept and (not known or ((row["path"], row["kind"]) in kinds and not same))

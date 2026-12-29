@@ -214,29 +214,42 @@ def check_moves(run_dir: Path, page_texts: dict[str, str], catalog: dict | None 
     return not broken, {"moved": len(active), "broken": broken[:12]}
 
 
-def owed(run_dir: Path, rows: list[dict]) -> list[str] | None:
-    """Which of ``rows`` (the symbols a model reads, ``symbols.batch_table``) an update may not leave out without
-    a flag: the named symbols the earlier run explained, and the named declarations new to a file it had, also when
-    that file was empty. ``None`` when this run updates none. A run planned before 4.6.1 noted neither the files of
-    the earlier one nor what it left without prose, so its new declarations are not among them."""
+def new_declaration(row: dict, known: Collection[str]) -> bool:
+    """A named declaration the previous inventory did not contain, in any file."""
+    return (row["kind"] not in checks.GAP_KINDS and inventory.is_named(row["kind"], row["name"])
+            and not any(sid in known for sid in row["ids"]))
+
+
+def _required(run_dir: Path, rows: list[dict]) -> dict[str, bool] | None:
+    """Map each required row to whether it already had a published address."""
     path = run_dir / "host" / EARLIER
     if not path.is_file():
         return None
     kept = _read(path)
-    explained, files = set(kept.get("symbols") or {}), set(kept.get("files") or [])
-    known = explained | set(kept.get("unexplained") or [])
-    return [row["id"] for row in rows if inventory.is_named(row["kind"], row["name"])
-            and (not explained.isdisjoint(row["ids"])
-                 or (row["kind"] not in checks.GAP_KINDS and row["path"] in files and known.isdisjoint(row["ids"])))]
+    explained = set(kept.get("symbols") or {})
+    # Before 4.6.1 plans did not distinguish an indexed declaration from a new one.
+    known = explained | set(kept["unexplained"]) if "unexplained" in kept and "files" in kept else None
+    required = {}
+    for row in rows:
+        if not explained.isdisjoint(row["ids"]) and inventory.is_named(row["kind"], row["name"]):
+            required[row["id"]] = True
+        elif known is not None and new_declaration(row, known):
+            required[row["id"]] = False
+    return required
+
+
+def owed(run_dir: Path, rows: list[dict]) -> list[str] | None:
+    """Named symbols explained before and new declarations, including those in new files."""
+    required = _required(run_dir, rows)
+    return list(required) if required is not None else None
 
 
 def check_explained(run_dir: Path, rows: list[dict], dispositions: dict[str, dict],
                     flagged: Collection[str]) -> tuple[bool, dict[str, Any]] | None:
     """Only a declaration without a published address may be flagged instead of explained."""
-    if (ids := owed(run_dir, rows)) is None:
+    if (required := _required(run_dir, rows)) is None:
         return None
-    earlier = _read(run_dir / "host" / EARLIER).get("symbols") or {}
     now = _read(run_dir / "docs" / SYMBOLS).get("symbols") or {}
-    lost = [sid for sid in ids if (sid in earlier or sid not in flagged)
+    lost = [sid for sid, published in required.items() if (published or sid not in flagged)
             and (sid not in now or dispositions.get(sid, {}).get("how") not in {"unit", "grouped"})]
     return not lost, {"checked": len(rows), "lost": lost[:12]}

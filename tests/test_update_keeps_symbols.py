@@ -312,13 +312,37 @@ def test_verify_names_the_first_declaration_of_a_file_that_was_empty(tmp_path, m
                                for task in state["tasks"].values()]
     _state(tmp_path / "run2", unflagged)
     row = _check(tmp_path / "run2")
-    assert not row["ok"] and row["detail"]["lost"] == [lost]  # not that of fresh.d.ts, a file the earlier run did not have
+    assert not row["ok"] and row["detail"]["lost"] == [lost, "src/fresh.d.ts::module::'*?url'"]
     # The notes of an update made by 4.6.0 name no files: its new declarations are not looked at.
     _as_460_planned(tmp_path / "run2")
     assert _check(tmp_path / "run2")["ok"]
 
 
 KEYS = "export interface Key {\n  value: string\n}\n\nexport type Name = string\n"
+
+
+def test_new_file_in_a_fully_reread_batch_needs_an_explanation_or_a_flag(tmp_path, monkeypatch, capsys):
+    repo = _repo(tmp_path, keys__d__ts=KEYS)
+    _play(monkeypatch, silent={"Key", "Name"})
+    _run(tmp_path, "first")
+    assert not _on_a_page(tmp_path / "first")
+    (repo / "src/more.d.ts").write_text(KEYS, encoding="utf-8")
+    prompts = _play(monkeypatch, silent={"Key", "Name"})
+    result = _run(tmp_path, "next", "first")
+    run = tmp_path / "next"
+    sid = "src/more.d.ts::interface::Key"
+    assert result["status"] == "complete" and _check(run)["ok"]
+    assert _index(run)[sid]["how"] == "index_only"
+    assert "STILL WITHOUT" not in prompts[0]
+    flags = [row["symbol"] for row in result["unexplained"]]
+    _state(run, lambda state: [task["flags"].remove(f"unexplained: {sid}") for task in state["tasks"].values()
+                               if f"unexplained: {sid}" in task["flags"]])
+    capsys.readouterr()
+    assert cli.main(["host", "verify", "--run-dir", str(run)]) == 3
+    assert not json.loads(capsys.readouterr().out)["ok"]
+    assert _check(run)["detail"]["lost"] == [sid]
+    assert sid in flags and all(flag.startswith("src/more.d.ts::") for flag in flags)
+    assert "Key" in prompts[1].split("SYMBOLS STILL WITHOUT A DETAIL", 1)[1]
 
 
 def _answer_not_done(run: Path) -> None:
