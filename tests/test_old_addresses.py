@@ -369,3 +369,30 @@ def test_same_page_anchor_return_keeps_intermediate_anchor_tracked(tmp_path):
     ok, detail = _reachable(c)
     assert not ok and not detail["all_published_old_link_ok"]
 
+
+def test_same_page_anchor_history_tracks_rounds_without_prior_moves(tmp_path):
+    a = _render(tmp_path, "r0", {"a": ["pair", "stay"], "b": ["z"]}, joined={"pair": ["example", "other"]})
+    b = _render(tmp_path, "r1", {"a": ["example", "other", "stay"], "b": ["z"]}, a)
+    c = _render(tmp_path, "r2", {"a": ["triple", "stay"], "b": ["z"]}, b, joined={"triple": ["example", "other"]})
+    sid = "pkg/a.py::function::example"
+    rounds = list(old_addresses._round_addresses(old_addresses.snapshot(c)))
+    assert [r[sid] for r in rounds] == [
+        ("nodes/a.md", "triple"),
+        ("nodes/a.md", "example"),
+        ("nodes/a.md", "pair"),
+    ]
+    rows = [r for r in json.loads((c / "docs/symbol_moves.json").read_text())["moves"] if r["symbol_id"] == sid]
+    assert {(r["old_anchor"], r["new_anchor"]) for r in rows} == {("pair", "triple"), ("example", "triple")}
+    # Even if prior moves are dropped from earlier_docs.json, anchor_history still catches a missing r0 anchor.
+    earlier = c / "host" / old_addresses.EARLIER
+    kept = json.loads(earlier.read_text())
+    kept["moves"] = []
+    write_json(earlier, kept)
+    table = c / "docs/symbol_moves.json"
+    all_rows = json.loads(table.read_text())["moves"]
+    write_json(table, {"moves": [r for r in all_rows if not (r["symbol_id"] == sid and r["old_anchor"] == "pair")]})
+    ok, detail = _reachable(c)
+    assert not ok and not detail["all_published_old_link_ok"]
+    assert any(sid in err and "#pair" in err for err in detail["broken"])
+
+
