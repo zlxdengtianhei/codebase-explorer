@@ -51,13 +51,18 @@ def snapshot(previous: Path) -> dict[str, Any]:
     before = _read(previous / "host" / EARLIER)
     files = _read(previous / "host" / "state.json").get("inventory") or {}
     known = {*(catalog.get("symbol_index") or {}), *inventory.inventory_ids(files)}
-    # Store only page changes needed to walk back one publication, not another full map per update.
+    # Store only page and anchor changes needed to walk back one publication, not another full map per update.
     history = before.get("page_history") or []
+    anchor_history = before.get("anchor_history") or []
     if "symbols" in before:
         older = before["symbols"]
-        history.append({sid: older.get(sid, {}).get("page") for sid in sorted(older.keys() | symbols.keys())
+        keys = sorted(older.keys() | symbols.keys())
+        history.append({sid: older.get(sid, {}).get("page") for sid in keys
                         if older.get(sid, {}).get("page") != symbols.get(sid, {}).get("page")})
-    return {"page_history": history, "slug_map": _read(docs / "slug_map.json"), "redirects": _read(docs / "redirects.json"),
+        anchor_history.append({sid: older.get(sid, {}).get("anchor") for sid in keys
+                               if older.get(sid, {}).get("anchor") != symbols.get(sid, {}).get("anchor")})
+    return {"page_history": history, "anchor_history": anchor_history, "slug_map": _read(docs / "slug_map.json"),
+            "redirects": _read(docs / "redirects.json"),
             "symbols": symbols, "unexplained": sorted(known - set(symbols)), "files": sorted(files),
             "moves": _read(docs / MOVES).get("moves") or [],
             "unit_members": _unit_members(symbols, before.get("unit_members") or {}),
@@ -153,27 +158,29 @@ def live_ids(symbols: dict[str, dict], dispositions: dict[str, dict]) -> set[str
             and dispositions.get(sid, {}).get("reason") != tested.NOT_EXPLAINED}
 
 
-def _addresses(kept: dict) -> dict[tuple[str, str], dict]:
-    """The last publication on each page, including addresses carried through previous moves."""
-    was = {(row["symbol_id"], row["old_page"]): {key: row[key] for key in ("old_anchor", "old_unit", "name")}
+def _addresses(kept: dict) -> dict[tuple[str, str, str], dict]:
+    """Each published ``(symbol, page, anchor)`` address, including those carried through previous moves."""
+    was = {(row["symbol_id"], row["old_page"], row.get("old_anchor") or ""): {
+               "old_anchor": row.get("old_anchor") or "", "old_unit": row.get("old_unit") or "", "name": row.get("name") or ""}
            for row in kept.get("moves") or []}
-    was |= {(sid, row["page"]): {"old_anchor": row["anchor"], "old_unit": row["unit"], "name": row["name"]}
+    was |= {(sid, row["page"], row.get("anchor") or ""): {
+                "old_anchor": row.get("anchor") or "", "old_unit": row["unit"], "name": row["name"]}
             for sid, row in (kept.get("symbols") or {}).items()}
     return was
 
 
 def moves(run_dir: Path, now: dict[str, dict], live: set[str]) -> list[dict[str, Any]] | None:
-    """One row per symbol and page it was on in an earlier run and is not on now, ``None`` when this run
-    updates none. A symbol that is gone is kept as ``deleted``: it may come back on another page."""
+    """One row per symbol and published ``(page, anchor)`` address it no longer occupies, ``None`` when this
+    run updates none. A symbol that is gone is kept as ``deleted``: it may come back on another page."""
     path = run_dir / "host" / EARLIER
     if not path.is_file():
         return None
     kept = _read(path)
     was = _addresses(kept)
     rows = []
-    for (sid, page), old in sorted(was.items()):
+    for (sid, page, old_anchor), old in sorted(was.items()):
         new = now.get(sid)
-        if new is not None and new["page"] == page:
+        if new is not None and new["page"] == page and (not old_anchor or new["anchor"] == old_anchor):
             continue
         rows.append({"symbol_id": sid, "name": (new or old)["name"], "old_page": page,
                      "old_anchor": old["old_anchor"], "old_unit": old["old_unit"],
@@ -215,6 +222,23 @@ def _rounds(kept: dict):
         yield dict(pages)
 
 
+def _round_addresses(kept: dict):
+    """Yield ``{sid: (page, anchor)}`` most recent publication first; anchor is ``None`` when unrecorded."""
+    pages = {sid: row["page"] for sid, row in (kept.get("symbols") or {}).items()}
+    anchors = {sid: row.get("anchor") or "" for sid, row in (kept.get("symbols") or {}).items()}
+    page_hist = kept.get("page_history") or []
+    anc_hist = kept.get("anchor_history") or []
+    has_anc = len(anc_hist) == len(page_hist) and (bool(anc_hist) or not page_hist)
+    yield {sid: (page, anchors.get(sid, "")) for sid, page in pages.items()}
+    for idx in range(len(page_hist) - 1, -1, -1):
+        for sid, page in page_hist[idx].items():
+            pages.pop(sid, None) if page is None else pages.__setitem__(sid, page)
+        if has_anc:
+            for sid, anc in anc_hist[idx].items():
+                anchors.pop(sid, None) if anc is None else anchors.__setitem__(sid, anc)
+        yield {sid: (page, anchors.get(sid, "") if has_anc else None) for sid, page in pages.items()}
+
+
 def _links(text: str) -> set[tuple[str, str]]:
     """Only links in the final move list count, never an example or a navigation link."""
     section = text.rpartition(f"\n{SECTION}\n")[2]
@@ -222,7 +246,7 @@ def _links(text: str) -> set[tuple[str, str]]:
 
 
 def check_moves(run_dir: Path, page_texts: dict[str, str], catalog: dict | None = None) -> tuple[bool, dict[str, Any]] | None:
-    """Check all published addresses against the actual unit headings and the links readers follow."""
+    """Check all published ``(page, anchor)`` addresses against unit headings and the links readers follow."""
     path = run_dir / "host" / EARLIER
     if not path.is_file():
         return None
@@ -241,15 +265,15 @@ def check_moves(run_dir: Path, page_texts: dict[str, str], catalog: dict | None 
     table, broken = {}, {}
     for row in rows:
         if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("symbol_id", "old_page")):
-            broken["?", "?"] = "invalid move"
+            broken["?", "?", ""] = "invalid move"
             continue
-        key = row["symbol_id"], row["old_page"]
+        key = row["symbol_id"], row["old_page"], row.get("old_anchor") or ""
         if key in table:
             broken[key] = "duplicate move"
         table[key] = row
 
-    def problem(sid, page):
-        row, target = table.get((sid, page)), now.get(sid)
+    def problem(sid, page, old_anchor):
+        row, target = table.get((sid, page, old_anchor)), now.get(sid)
         if not target:
             if sid in live or sid in actual or (row and not row.get("deleted")):
                 return "missing explanation"
@@ -259,7 +283,7 @@ def check_moves(run_dir: Path, page_texts: dict[str, str], catalog: dict | None 
             return "wrong unit heading"
         if row and (row.get("deleted") or row.get("unexplained")):
             return "still present"
-        if target["page"] == page and not row:
+        if target["page"] == page and (not old_anchor or target["anchor"] == old_anchor) and not row:
             return None
         if not row:
             return "left without a word"
@@ -281,13 +305,26 @@ def check_moves(run_dir: Path, page_texts: dict[str, str], catalog: dict | None 
         if why := problem(*key):
             broken[key] = why
     rounds = []
-    for pages in _rounds(kept):
-        addresses = [(sid, page) for sid, page in pages.items() if sid in live]
-        for key in addresses:
-            if key not in published:
-                broken[key] = "missing historical address"
-        rounds.append({"checked": len(addresses), "reached": sum(key not in broken for key in addresses)})
-    errors = [f"{sid}: {page}: {why}" for (sid, page), why in broken.items()]
+    published_pages = {(sid, page) for sid, page, _ in published}
+    broken_pages = {(sid, page) for sid, page, _ in broken}
+    for entries in _round_addresses(kept):
+        addresses = [(sid, page, anc) for sid, (page, anc) in entries.items() if sid in live]
+        reached = 0
+        for sid, page, anc in addresses:
+            if anc is not None:
+                key = (sid, page, anc)
+                if key not in published:
+                    broken[key] = "missing historical address"
+                elif key not in broken:
+                    reached += 1
+            else:
+                if (sid, page) not in published_pages:
+                    broken[(sid, page, "")] = "missing historical address"
+                elif (sid, page) not in broken_pages:
+                    reached += 1
+        rounds.append({"checked": len(addresses), "reached": reached})
+    errors = [f"{sid}: {page}#{anc}: {why}" if anc and (now.get(sid) or {}).get("page") == page else f"{sid}: {page}: {why}"
+              for (sid, page, anc), why in broken.items()]
     return not broken, {"moved": sum(bool(row.get("new_page")) for row in table.values()), "broken": errors[:12],
                         "published_rounds": rounds[::-1], "all_published_old_link_ok": not broken}
 

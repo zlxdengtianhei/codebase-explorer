@@ -330,3 +330,42 @@ def test_rounds_yields_distinct_snapshots(tmp_path):
     rounds = list(old_addresses._rounds(old_addresses.snapshot(c)))
     sid = "pkg/a.py::function::example"
     assert [r[sid] for r in rounds] == ["nodes/c.md", "nodes/b.md", "nodes/a.md"]
+
+
+@pytest.mark.parametrize("joined_name,old_anchor", [("pair", "pair"), ("other", "other")])
+def test_same_page_anchor_change_emits_move_and_rejects_omission(tmp_path, joined_name, old_anchor):
+    a = _render(tmp_path, "r0", {"a": [joined_name, "stay"], "b": ["z"]}, joined={joined_name: ["example", "other"]})
+    b = _render(tmp_path, "r1", {"a": ["example", "other", "stay"], "b": ["z"]}, a)
+    sid = "pkg/a.py::function::example"
+    rows = [r for r in json.loads((b / "docs/symbol_moves.json").read_text())["moves"] if r["symbol_id"] == sid]
+    assert len(rows) == 1
+    assert rows[0]["old_page"] == "nodes/a.md" and rows[0]["old_anchor"] == old_anchor
+    assert rows[0]["new_page"] == "nodes/a.md" and rows[0]["new_anchor"] == "example"
+    assert "[`example`](a.md#example)" in (b / "docs/nodes/a.md").read_text()
+    ok, detail = _reachable(b)
+    assert ok and detail["all_published_old_link_ok"]
+
+    # Omitting the same-page move must fail verification even though example stayed on nodes/a.md.
+    table = b / "docs/symbol_moves.json"
+    all_rows = json.loads(table.read_text())["moves"]
+    write_json(table, {"moves": [r for r in all_rows if r["symbol_id"] != sid]})
+    ok, detail = _reachable(b)
+    assert not ok and not detail["all_published_old_link_ok"]
+    assert any(sid in err for err in detail["broken"])
+
+
+def test_same_page_anchor_return_keeps_intermediate_anchor_tracked(tmp_path):
+    a = _render(tmp_path, "r0", {"a": ["pair", "stay"], "b": ["z"]}, joined={"pair": ["example", "other"]})
+    b = _render(tmp_path, "r1", {"a": ["example", "other", "stay"], "b": ["z"]}, a)
+    c = _render(tmp_path, "r2", {"a": ["pair", "stay"], "b": ["z"]}, b, joined={"pair": ["example", "other"]})
+    sid = "pkg/a.py::function::example"
+    ok, detail = _reachable(c)
+    assert ok and detail["all_published_old_link_ok"]
+    rows = [r for r in json.loads((c / "docs/symbol_moves.json").read_text())["moves"] if r["symbol_id"] == sid]
+    assert [(r["old_anchor"], r["new_anchor"]) for r in rows] == [("example", "pair")]
+    table = c / "docs/symbol_moves.json"
+    all_rows = json.loads(table.read_text())["moves"]
+    write_json(table, {"moves": [r for r in all_rows if r["symbol_id"] != sid]})
+    ok, detail = _reachable(c)
+    assert not ok and not detail["all_published_old_link_ok"]
+

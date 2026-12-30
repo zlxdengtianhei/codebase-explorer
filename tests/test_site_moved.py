@@ -112,8 +112,12 @@ def test_functions_joined_on_the_page_they_were_on_are_one_hop_from_their_old_an
     apart = {"p1": ["f", "keep"], "p2": ["g"], "z": ["stay"]}
     first = _render(tmp_path, "r0", apart, None, "budget")
     joined = _render(tmp_path, "r1", {"p1": ["keep"], "p2": ["pair"], "z": ["stay"]}, first, "budget", {"pair": ["f", "g"]})
-    # one Markdown page all along: nothing to say there, and the page of the site changed all the same
-    assert json.loads((joined / "docs/symbol_moves.json").read_text())["moves"] == []
+    # one Markdown page all along, yet both anchors moved to #pair, and the site page changed too
+    moves = json.loads((joined / "docs/symbol_moves.json").read_text())["moves"]
+    assert {(r["name"], r["old_page"], r["old_anchor"], r["new_page"], r["new_anchor"]) for r in moves} == {
+        ("f", "nodes/root.md", "f", "nodes/root.md", "pair"),
+        ("g", "nodes/root.md", "g", "nodes/root.md", "pair"),
+    }
     later = _render(tmp_path, "r2", {"p1": ["keep"], "p2": ["pair"], "z": ["stay"]}, joined, "budget", {"pair": ["f", "g"]})
     target = f"pages/p2.html{_group('pair')}"
     for run in (joined, later):
@@ -136,10 +140,10 @@ def test_a_divided_group_leads_to_each_part_and_a_renamed_one_straight_on(tmp_pa
     assert _visit(site, tmp_path, [("pages/a.html", _group("many")), ("index.html", _group("many")), ("pages/a.html", _group("two"))]) \
         == [[[], True, parts], [[], True, [[href.removeprefix("../"), text] for href, text in parts]],
             [[f"pages/a.html{_group('other')}"], False, []]]
-    # without the copy of the earlier run, what docs/symbol_moves.json says is still followed
+    # without the copy of the earlier run, symbol_moves.json now preserves same-page anchor splits as well
     (second / "host" / EARLIER).unlink()
     build_site(second, tmp_path / "bare")
-    assert _open(tmp_path / "bare", tmp_path, [("pages/a.html", _group("many"))]) == [[[f"pages/b.html{_anchor('h')}"], True]]
+    assert _visit(tmp_path / "bare", tmp_path, [("pages/a.html", _group("many"))]) == [[[], True, parts]]
 
 
 def test_only_a_place_on_the_site_is_followed(tmp_path: Path) -> None:
