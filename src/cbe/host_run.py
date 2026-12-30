@@ -153,8 +153,9 @@ def _prepare_wholes(run_dir: Path, state: dict[str, Any]) -> bool:
 
 
 def _detail_settled(state: dict[str, Any]) -> bool:
-    return all(settled(state, task) for task in state["tasks"].values()
-               if task["kind"] in {"module", "repair", "review"})
+    # Updates hold carried-over layers until failed detail batches succeed on resume.
+    return all(task["status"] == "done" if state.get("update_from") else settled(state, task)
+               for task in state["tasks"].values() if task["kind"] in {"module", "repair", "review"})
 
 
 def _prepare_layers(run_dir: Path, state: dict[str, Any]) -> None:

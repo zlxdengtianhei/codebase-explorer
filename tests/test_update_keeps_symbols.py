@@ -394,3 +394,77 @@ def test_only_the_indexed_batch_that_changed_is_read_again(tmp_path, monkeypatch
     assert prompts and all("west/rows.d.ts" in prompt and "north/" not in prompt and "east/" not in prompt for prompt in prompts)
     flags = [flag for task in _state(tmp_path / "run2")["tasks"].values() if task["kind"] == "module" for flag in task["flags"]]
     assert any(flag.endswith("indexed without a unit") for flag in flags)
+
+
+def test_failed_module_in_update_holds_carried_over_layers_until_resume(tmp_path, monkeypatch):
+    # A detail batch that fails during --update must not reconcile layers with its units missing
+    # (which would drop the carried-over tree and rewrite page addresses after --resume).
+    repo = tmp_path / "repo"
+    for pkg in ("alpha", "beta", "gamma"):
+        (repo / pkg).mkdir(parents=True)
+        body = "".join(
+            f"def {pkg}_fn_{i}(x: int) -> int:\n"
+            f"    \"\"\"Handle {pkg} stage {i} workflow step.\"\"\"\n"
+            f"    return x + {i}\n\n"
+            for i in range(10)
+        )
+        (repo / pkg / "mod.py").write_text(body, encoding="utf-8")
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"batch_target_tokens": 300, "batch_max_tokens": 500}), encoding="utf-8")
+    _play(monkeypatch)
+    r1 = _run(tmp_path, "run1", config=config)
+    assert r1["status"] == "complete"
+    before_state = _state(tmp_path / "run1")
+    before_layers = {tid for tid, t in before_state["tasks"].items() if t["kind"] == "layer"}
+    assert before_layers and len(before_state["modules"]) >= 2
+    before_pages = {sid: row["page"] for sid, row in _index(tmp_path / "run1").items() if row.get("page")}
+
+    # Modify one function in alpha and one in beta so two modules must be re-read.
+    for pkg in ("alpha", "beta"):
+        p = repo / pkg / "mod.py"
+        p.write_text(p.read_text(encoding="utf-8").replace("return x + 0", "return x + 100", 1), encoding="utf-8")
+
+    # Fail module_1 on every attempt in the first update pass; module_2 succeeds.
+    run2 = tmp_path / "run2"
+    host_run.plan(repo, run2, review="none", jobs=4, update_from=tmp_path / "run1",
+                  batch_target_tokens=300, batch_max_tokens=500)
+    first_pass_handed: list[str] = []
+    for _ in range(30):
+        batch = host_run.next_tasks(run2)["tasks"]
+        if not batch:
+            break
+        for item in batch:
+            first_pass_handed.append(item["task"])
+            if item["task"] == "module_1":
+                host_run.submit(run2, item["task"], error="provider_error:http_400:transient")
+                continue
+            prompt = Path(item["prompt_file"]).read_text(encoding="utf-8")
+            Path(item["output_file"]).write_text(json.dumps(_semantic_answer(prompt)), encoding="utf-8")
+            assert host_run.submit(run2, item["task"])["accepted"]
+
+    mid = _state(run2)
+    assert mid["status"] == "partial" and mid["tasks"]["module_1"]["status"] == "failed"
+    assert not any(tid.startswith("layer_") or tid == "overview" for tid in first_pass_handed), first_pass_handed
+    assert mid["clustering"].get("last_update") is None
+    for tid in before_layers:
+        assert tid in mid["tasks"] and mid["tasks"][tid]["status"] == "done"
+    assert "regrouped:" not in (run2 / "progress.log").read_text(encoding="utf-8")
+
+    # Now resume: module_1 succeeds, reconcile runs once on the complete unit set, pages stay intact.
+    resumed = host_run.resume(run2)
+    assert "module_1" in resumed["retried"]
+    for _ in range(30):
+        batch = host_run.next_tasks(run2)["tasks"]
+        if not batch:
+            break
+        for item in batch:
+            prompt = Path(item["prompt_file"]).read_text(encoding="utf-8")
+            Path(item["output_file"]).write_text(json.dumps(_semantic_answer(prompt)), encoding="utf-8")
+            assert host_run.submit(run2, item["task"])["accepted"]
+
+    after = _state(run2)
+    assert after["status"] == "complete" and after["verify"]["ok"], after["verify"]
+    assert after["clustering"].get("last_update", {}).get("reason") != "regrouped"
+    after_pages = {sid: row["page"] for sid, row in _index(run2).items() if row.get("page")}
+    kept = sum(1 for sid, page in before_pages.items() if after_pages.get(sid) == page)
+    assert kept == len(before_pages), f"lost page addresses after resume: {kept}/{len(before_pages)}"
