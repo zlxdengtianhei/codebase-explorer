@@ -1,18 +1,24 @@
 # Changelog
 
-## [Unreleased]
+## 4.7.0 (2026-12-30)
+
+Closes the remaining update-stability verification gaps from 4.6.1, protects carried-over page trees when a detail batch fails transiently before `--resume`, and removes the six options and commands deprecated in 4.6.1.
 
 ### Fixed
 
-- Updates ask again about new named declarations even in new files. Verification reports silent omissions. If a surviving declaration loses a published explanation, an `unexplained` flag now leaves the run partial and `cbe host verify` exits with code 3.
-- Verification follows Markdown addresses from earlier updates, checks the destination unit and its actual heading, and checks the move links on old pages. A flag for missing prose no longer records a deletion.
+- **Surviving declarations that lose an explanation now fail verification.** When a previously published named declaration still exists in non-skipped production source and loses its explanation on `--update`, flagging it `unexplained` leaves the run `partial` and `cbe host verify` exits with code 3 instead of marking the symbol `deleted` and passing. Deleted declarations and tests moved to index-only remain excluded.
+- **New named declarations are checked in new files as well as existing files.** `--update` asks for and verifies new named declarations (outside gap kinds) across both existing and newly added files, including full-batch re-reads, while keeping zero model calls for unchanged batches (including unchanged index-only batches).
+- **Historical address verification checks every published round and real heading anchors.** `cbe host verify` tracks historical addresses across all prior published rounds (`C0..C(k-1) -> Ck`), checks that each surviving bookmark lands on the destination unit's real Markdown heading anchor with visible body text, verifies old-page `## Moved Symbols` and redirect stub links, and aligns absorbed sub-group heading anchors (`treename._heading_anchor`) with GitHub Flavored Markdown slugs.
+- **Failed detail batches during `--update` no longer drop carried-over layers before `--resume`.** When a detail batch exhausts its retries during an update, `host_run` holds the carried-over grouping layers and overview intact until `--resume` completes all detail batches, avoiding premature regrouping and unnecessary address churn.
+
+Measured on four upstream repositories (`walker` Rust, `tsdown` TypeScript, `docker-py` Python, `tox` Python; `explain-tests=off`, `codegraph 1.6.7`, DeepSeek V4.1 Flash, single run of five consecutive commits `C0..C5` each, 24 steps total; Linux x86_64): `24/24` steps passed `cbe host verify`; independent multi-round Markdown landing verification across all published rounds `C0..C4 -> C5` passed `19,778/19,778` named bookmarks (`22,452/22,452` including anonymous module residuals) with `0` dead links; `35/35` newly added named declarations across existing (`18`) and new (`17`) files were explained with `0` silent omissions; cumulative `C0 -> C5` named address retention was `92.96%` (`tsdown`, `383/412`), `95.50%` (`walker`, `446/467`), `100.00%` (`docker-py`, `854/854`), and `100.00%` (`tox`, `2,209/2,209`); five-step comparable-page unjust rewrite was `0` on `walker` (`37/55` comparable page-steps), `tsdown` (`39/61`), and `docker-py` (`101/115`), and `19/1,844,887` characters on `tox` (`345/355`). Limits: single pass with `explain-tests=off` (not a cross-tool benchmark); browser-side `moved.js` interaction, `pyright-langserver` overlay, and macOS/Windows were not part of this run.
 
 ### Removed
 
-The options and commands deprecated in 4.6.1 have been removed.
+The six options and commands deprecated in 4.6.1 have been removed (net `src/` reduction of 2,457 lines to 27,805).
 
 - Use `--pages sections` in place of `--pages sections-checked` and `cbe host name-check`.
-- Use `--pages budget` in place of `--pages wide`. Rendering migrates both retired page settings and reports the change on stderr.
+- Use `--pages budget` in place of `--pages wide`. Rendering migrates both retired page settings automatically and reports the change on stderr.
 - Replace `cbe host update-graph` with `cbe graph build REPO --output GRAPH` followed by `cbe generate REPO --model MODEL --update RUN --graph GRAPH`.
 - Omit `--explain-depth`. Rendering uses the original explanations.
 - Use `--build-page` for a build guide in place of `--build-facts` or `cbe build-facts`. This adds a model task.
